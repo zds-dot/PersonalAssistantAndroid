@@ -1,0 +1,710 @@
+package com.example.personalassistant
+
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.os.Bundle
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.inputmethod.InputMethodManager
+import android.widget.*
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.min
+
+class PackageCanvasActivity : ComponentActivity() {
+    private data class Element(val kind: String, var value: String, var area: RectF)
+
+    private val cards = mutableListOf<MutableList<Element>>()
+    private var cardIndex = 0
+    private var selected: Element? = null
+    private lateinit var surface: FrameLayout
+    private lateinit var canvas: FrameLayout
+    private lateinit var delete: TextView
+    private var canvasWidth = 0
+    private var canvasHeight = 0
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private var pendingKind = ""
+    private var musicPlayer: MediaPlayer? = null
+    private var activeMusic: Element? = null
+    private var resumeMusic: Element? = null
+    private data class MusicControls(val toggle: TextView, val seek: SeekBar)
+    private val audioControls = java.util.IdentityHashMap<Element, MusicControls>()
+    private val musicPositions = java.util.IdentityHashMap<Element, Int>()
+    private var musicReady = false
+    private var musicPlaying = false
+    private val musicProgress = object : Runnable {
+        override fun run() {
+            updateMusicControls()
+            if (musicPlaying) canvas.postDelayed(this, 250)
+        }
+    }
+    private var pendingX = .1f
+    private var pendingY = .14f
+    private val preferences by lazy { packageCanvasPreferences(this, intent.getStringExtra(PACKAGE_PROJECT_ID)) }
+
+    private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.isSuccess) add(pendingKind, uri.toString(), pendingX, pendingY)
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        pendingKind = state?.getString("kind").orEmpty()
+        pendingX = state?.getFloat("x", .1f) ?: .1f
+        pendingY = state?.getFloat("y", .14f) ?: .14f
+        restore()
+        val root = FrameLayout(this)
+        surface = GestureSurface()
+        canvas = FrameLayout(this).apply {
+            background = border(0xfffff5ce.toInt(), 0xffc49632.toInt(), 2)
+            pivotX = 0f
+            pivotY = 0f
+            isFocusableInTouchMode = true
+            setOnClickListener { clearSelection() }
+        }
+        surface.addView(canvas, FrameLayout.LayoutParams(-1, -1))
+        root.addView(surface, FrameLayout.LayoutParams(-1, -1))
+        val toolbar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val back = tool("‹").apply {
+            contentDescription = "返回"
+            setOnClickListener { finish() }
+        }
+        toolbar.addView(back)
+        toolbar.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
+        delete = tool("删除").apply {
+            visibility = View.GONE
+            setOnClickListener {
+                if (selected === activeMusic) stopMusic()
+                if (selected === resumeMusic) resumeMusic = null
+                musicPositions.remove(selected)
+                cards[cardIndex].remove(selected)
+                selected = null
+                hideKeyboard()
+                render()
+                save()
+            }
+        }
+        toolbar.addView(delete)
+        val addButton = tool("添加").apply { setOnClickListener { showAdd(this, .08f, .12f) } }
+        toolbar.addView(addButton)
+        root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        setContentView(root)
+        surface.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (canvasWidth == 0 && surface.width > 0 && surface.height > 0 &&
+                !ViewCompat.getRootWindowInsets(root).let { it?.isVisible(WindowInsetsCompat.Type.ime()) == true }) {
+                canvasWidth = surface.width
+                canvasHeight = surface.height
+                canvas.layoutParams = FrameLayout.LayoutParams(canvasWidth, canvasHeight)
+                render()
+            }
+        }
+        canvas.setOnLongClickListener {
+            showAdd(canvas, pendingX, pendingY)
+            true
+        }
+    }
+
+    private fun tool(title: String) = TextView(this).apply {
+        text = title
+        textSize = 17f
+        gravity = Gravity.CENTER
+        setTextColor(0xff493715.toInt())
+        minWidth = dp(48)
+        minHeight = dp(48)
+        setPadding(dp(10), 0, dp(10), 0)
+        background = border(0xfafff9e6.toInt(), 0xffd4af5c.toInt(), 1)
+    }
+
+    private fun showAdd(anchor: View, x: Float, y: Float) {
+        PopupMenu(this, anchor).apply {
+            listOf("文本框", "图片", "视频", "音乐").forEach(menu::add)
+            setOnMenuItemClickListener {
+                val kind = when (it.title.toString()) {
+                    "图片" -> "image"
+                    "视频" -> "video"
+                    "音乐" -> "music"
+                    else -> "text"
+                }
+                when (kind) {
+                    "text" -> add(kind, "", x, y)
+                    "music" -> pickMedia(kind, "audio/*", x, y)
+                    "image" -> pickMedia(kind, "image/*", x, y)
+                    else -> pickMedia(kind, "video/*", x, y)
+                }
+                true
+            }
+        }.show()
+    }
+
+    private fun pickMedia(kind: String, mime: String, x: Float, y: Float) {
+        pendingKind = kind
+        pendingX = x
+        pendingY = y
+        pick.launch(arrayOf(mime))
+    }
+
+    private fun add(kind: String, value: String, x: Float, y: Float) {
+        val elements = cards[cardIndex]
+        val width = if (kind == "music") .28f else .36f
+        val height = if (kind == "music") .052f else .16f
+        fun candidate(left: Float, top: Float): RectF {
+            val l = left.coerceIn(0f, 1f - width)
+            val t = top.coerceIn(0f, 1f - height)
+            return RectF(l, t, l + width, t + height)
+        }
+        val area = sequence {
+            yield(candidate(x, y))
+            for (row in 0..16) for (column in 0..12) yield(candidate(column / 16f, row / 20f))
+        }.firstOrNull { rect -> elements.none { RectF.intersects(it.area, rect) } }
+        if (area == null) {
+            Toast.makeText(this, "当前卡片空间不足", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val element = Element(kind, value, area)
+        elements.add(element)
+        selected = element
+        render(openEditor = kind == "text")
+        if (kind == "music") playMusic(element)
+        save()
+    }
+
+    private fun render(openEditor: Boolean = false) {
+        canvas.removeAllViews()
+        audioControls.clear()
+        delete.visibility = if (selected != null) View.VISIBLE else View.GONE
+        for (element in cards[cardIndex]) {
+            val frame = FrameLayout(this)
+            val editor = when (element.kind) {
+                "text" -> EditText(this).apply {
+                    setText(element.value)
+                    setTextColor(0xff302617.toInt())
+                    setTextSize(17f)
+                    setPadding(dp(6), dp(3), dp(6), dp(3))
+                    includeFontPadding = false
+                    gravity = Gravity.TOP or Gravity.START
+                    background = null
+                    isLongClickable = false
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                            element.value = s.toString()
+                            fitText(this@apply)
+                        }
+                        override fun afterTextChanged(s: android.text.Editable?) = Unit
+                    })
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitText(this) }
+                    setOnFocusChangeListener { _, focus -> if (focus) select(element) }
+                }
+                "image" -> ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setImageURI(Uri.parse(element.value))
+                    setOnClickListener { select(element) }
+                }
+                "music" -> musicControl(element)
+                else -> video(element)
+            }
+            frame.addView(editor, FrameLayout.LayoutParams(-1, -1))
+            frame.background = border(Color.TRANSPARENT, 0xff25924d.toInt(), if (element === selected) 2 else 0)
+            frame.tag = element
+            canvas.addView(frame, layout(element.area))
+            if (element === selected) addHandles(frame, element)
+            if (openEditor && element === selected && editor is EditText) {
+                editor.requestFocus()
+                editor.post { getSystemService(InputMethodManager::class.java).showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT) }
+            }
+        }
+    }
+
+    private fun musicControl(element: Element): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(4), 0, dp(4), 0)
+        val titleRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        val uri = Uri.parse(element.value)
+        val fileName = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: "音乐"
+        val name = TextView(context).apply {
+            text = fileName
+            textSize = 12f
+            includeFontPadding = false
+            setTextColor(0xff493715.toInt())
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        titleRow.addView(name, LinearLayout.LayoutParams(0, -2, 1f))
+        val toggle = tool("播放").apply {
+            textSize = 12f
+            includeFontPadding = false
+            minWidth = dp(36)
+            setPadding(dp(4), 0, dp(4), 0)
+            minHeight = 0
+            setOnClickListener {
+                select(element)
+                if (activeMusic === element && musicPlaying) pauseMusic()
+                else playMusic(element)
+            }
+        }
+        titleRow.addView(toggle, LinearLayout.LayoutParams(-2, -1))
+        addView(titleRow, LinearLayout.LayoutParams(-1, 0, 1f))
+        val seek = SeekBar(context).apply {
+            contentDescription = "音乐播放进度"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && activeMusic === element && musicReady) {
+                        musicPositions[element] = progress
+                        musicPlayer?.seekTo(progress)
+                    }
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+            })
+        }
+        addView(seek, LinearLayout.LayoutParams(-1, dp(18)))
+        audioControls[element] = MusicControls(toggle, seek)
+        updateMusicControls()
+    }
+
+    private fun updateMusicControls() {
+        audioControls.forEach { (element, controls) ->
+            val active = activeMusic === element
+            controls.toggle.text = if (active && musicPlaying) "暂停" else "播放"
+            controls.seek.isEnabled = active && musicReady
+            if (active && musicReady) {
+                musicPlayer?.let { player ->
+                    controls.seek.max = player.duration.coerceAtLeast(1)
+                    if (!controls.seek.isPressed) controls.seek.progress = player.currentPosition
+                }
+            } else {
+                controls.seek.progress = 0
+            }
+        }
+    }
+
+    private fun playMusic(element: Element) {
+        if (activeMusic === element) {
+            musicPlaying = true
+            if (musicReady) musicPlayer?.start()
+            trackMusic()
+            return
+        }
+        stopMusic()
+        val player = MediaPlayer()
+        musicPlayer = player
+        activeMusic = element
+        musicPlaying = true
+        updateMusicControls()
+        val prepared = runCatching {
+            player.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            player.setDataSource(this, Uri.parse(element.value))
+            player.isLooping = true
+            player.setOnPreparedListener {
+                if (musicPlayer === it) {
+                    musicReady = true
+                    musicPositions[element]?.takeIf { position -> position > 0 }?.let(it::seekTo)
+                    if (musicPlaying) it.start()
+                    trackMusic()
+                }
+            }
+            player.setOnErrorListener { failed, _, _ ->
+                if (musicPlayer === failed) musicFailed()
+                true
+            }
+            player.prepareAsync()
+        }
+        if (prepared.isFailure) musicFailed()
+    }
+
+    private fun trackMusic() {
+        canvas.removeCallbacks(musicProgress)
+        musicProgress.run()
+    }
+
+    private fun pauseMusic() {
+        if (musicReady) musicPlayer?.pause()
+        musicPlaying = false
+        trackMusic()
+    }
+
+    private fun musicFailed() {
+        stopMusic(rememberPosition = false)
+        Toast.makeText(this, "无法播放该音乐文件", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopMusic(rememberPosition: Boolean = true) {
+        canvas.removeCallbacks(musicProgress)
+        val player = musicPlayer
+        val element = activeMusic
+        if (rememberPosition && musicReady && player != null && element != null) {
+            runCatching { player.currentPosition }.getOrNull()?.let { musicPositions[element] = it }
+        }
+        musicPlayer = null
+        activeMusic = null
+        musicReady = false
+        musicPlaying = false
+        player?.release()
+        updateMusicControls()
+    }
+
+    private fun video(element: Element): View = FrameLayout(this).apply {
+        val player = VideoView(this@PackageCanvasActivity)
+        player.setVideoURI(Uri.parse(element.value))
+        addView(player, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        val play = tool("▶").apply { contentDescription = "播放视频" }
+        addView(play, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        val seek = SeekBar(this@PackageCanvasActivity)
+        addView(seek, FrameLayout.LayoutParams(-1, dp(28), Gravity.BOTTOM))
+        play.setOnClickListener {
+            select(element)
+            if (player.isPlaying) { player.pause(); play.text = "▶" }
+            else { player.start(); play.text = "Ⅱ" }
+        }
+        player.setOnPreparedListener { seek.max = it.duration }
+        player.setOnCompletionListener { play.text = "▶" }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) player.seekTo(progress)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(bar: SeekBar?) = Unit
+        })
+        seek.post(object : Runnable {
+            override fun run() {
+                if (!seek.isAttachedToWindow) return
+                if (player.isPlaying && !seek.isPressed) seek.progress = player.currentPosition
+                seek.postDelayed(this, 250)
+            }
+        })
+    }
+
+    private fun fitText(editor: EditText) {
+        val width = editor.width - editor.totalPaddingLeft - editor.totalPaddingRight
+        val height = editor.height - editor.totalPaddingTop - editor.totalPaddingBottom
+        if (width <= 0 || height <= 0) return
+        val paint = android.text.TextPaint(editor.paint)
+        val text = editor.text
+        var low = 1f
+        var high = dp(34).toFloat()
+        repeat(12) {
+            val size = (low + high) / 2
+            paint.textSize = size
+            val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+                .setIncludePad(false).build()
+            if (layout.height <= height) low = size else high = size
+        }
+        editor.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, low)
+    }
+
+    private fun select(element: Element) {
+        if (selected === element) return
+        selected = element
+        delete.visibility = View.VISIBLE
+        for (index in 0 until canvas.childCount) {
+            val frame = canvas.getChildAt(index) as FrameLayout
+            while (frame.childCount > 1) frame.removeViewAt(frame.childCount - 1)
+            val active = frame.tag === element
+            frame.background = border(Color.TRANSPARENT, 0xff25924d.toInt(), if (active) 2 else 0)
+            if (active) addHandles(frame, element)
+        }
+    }
+
+    private fun clearSelection() {
+        if (selected == null) return
+        selected = null
+        canvas.requestFocus()
+        hideKeyboard()
+        save()
+        render()
+    }
+
+    private fun addHandles(frame: FrameLayout, element: Element) {
+        val handleSize = dp(if (element.kind == "music") 12 else 20)
+        val minimumHeight = if (element.kind == "music") .045f else .06f
+        for (corner in 0..3) {
+            val left = corner % 2 == 0
+            val top = corner < 2
+            val handle = View(this).apply { background = border(0xff2b9957.toInt(), Color.WHITE, 1) }
+            val gravity = (if (left) Gravity.LEFT else Gravity.RIGHT) or (if (top) Gravity.TOP else Gravity.BOTTOM)
+            frame.addView(handle, FrameLayout.LayoutParams(handleSize, handleSize, gravity))
+            var x = 0f
+            var y = 0f
+            var start = RectF()
+            handle.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { x = event.rawX; y = event.rawY; start = RectF(element.area) }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (event.rawX - x) / (canvasWidth * zoom)
+                        val dy = (event.rawY - y) / (canvasHeight * zoom)
+                        val next = RectF(start)
+                        if (left) next.left = (start.left + dx).coerceIn(0f, start.right - .06f)
+                        else next.right = (start.right + dx).coerceIn(start.left + .06f, 1f)
+                        if (top) next.top = (start.top + dy).coerceIn(0f, start.bottom - minimumHeight)
+                        else next.bottom = (start.bottom + dy).coerceIn(start.top + minimumHeight, 1f)
+                        move(element, frame, next)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> save()
+                }
+                true
+            }
+        }
+    }
+
+    private fun layout(rect: RectF) = FrameLayout.LayoutParams(
+        (rect.right * canvasWidth).toInt() - (rect.left * canvasWidth).toInt(),
+        (rect.bottom * canvasHeight).toInt() - (rect.top * canvasHeight).toInt()
+    ).apply {
+        leftMargin = (rect.left * canvasWidth).toInt()
+        topMargin = (rect.top * canvasHeight).toInt()
+    }
+
+    private fun move(element: Element, frame: FrameLayout, next: RectF) {
+        if (cards[cardIndex].none { it !== element && RectF.intersects(it.area, next) }) {
+            element.area = next
+            frame.layoutParams = layout(next)
+        }
+    }
+
+    private inner class GestureSurface : FrameLayout(this@PackageCanvasActivity) {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var lastX = 0f
+        private var lastY = 0f
+        private var multi = false
+        private var drag: FrameLayout? = null
+        private var target: FrameLayout? = null
+        private var original = RectF()
+        private val longPress = Runnable {
+            val frame = target
+            if (frame != null) {
+                val element = frame.tag as Element
+                select(element)
+                original = RectF(element.area)
+                drag = frame
+            }
+        }
+        private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val next = (zoom * detector.scaleFactor).coerceIn(1f, 4f)
+                panX = detector.focusX - (detector.focusX - panX) * next / zoom
+                panY = detector.focusY - (detector.focusY - panY) * next / zoom
+                zoom = next
+                transform()
+                return true
+            }
+        }).apply { isQuickScaleEnabled = false }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (event.pointerCount > 1) {
+                multi = true
+                removeCallbacks(longPress)
+                drag = null
+            }
+            scale.onTouchEvent(event)
+            return super.dispatchTouchEvent(event)
+        }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y
+                    lastX = downX; lastY = downY
+                    multi = false
+                    drag = null
+                    val x = (downX - panX) / zoom / canvasWidth
+                    val y = (downY - panY) / zoom / canvasHeight
+                    pendingX = x; pendingY = y
+                    target = (0 until canvas.childCount).map { canvas.getChildAt(it) as FrameLayout }
+                        .firstOrNull { (it.tag as Element).area.contains(x, y) }
+                    val frame = target
+                    val element = frame?.tag as? Element
+                    if (element != null) {
+                        val localX = (x - element.area.left) * canvasWidth
+                        val localY = (y - element.area.top) * canvasHeight
+                        val handleSize = dp(if (element.kind == "music") 12 else 20)
+                        val nearSide = localX < handleSize || localX > frame.width - handleSize
+                        val nearVerticalEdge = localY < handleSize || localY > frame.height - handleSize
+                        val onHandle = element === selected && nearSide && nearVerticalEdge
+                        val onMediaSeek = when (element.kind) {
+                            "music" -> localY > frame.height - dp(18)
+                            "video" -> localY > frame.height - dp(28)
+                            else -> false
+                        }
+                        if (!onHandle && !onMediaSeek) {
+                            postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                        }
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (multi || drag != null) return true
+                    val dx = abs(event.x - downX)
+                    val dy = abs(event.y - downY)
+                    if (dx > slop || dy > slop) {
+                        removeCallbacks(longPress)
+                        if (zoom > 1f || (dy > dx && target == null)) return true
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> return true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(longPress)
+                    if (drag != null || multi) return true
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    lastX = event.getX(remaining); lastY = event.getY(remaining)
+                }
+                MotionEvent.ACTION_MOVE -> if (event.pointerCount == 1) {
+                    val frame = drag
+                    if (frame != null) {
+                        val element = frame.tag as Element
+                        val left = (original.left + (event.x - downX) / (canvasWidth * zoom)).coerceIn(0f, 1f - original.width())
+                        val top = (original.top + (event.y - downY) / (canvasHeight * zoom)).coerceIn(0f, 1f - original.height())
+                        move(element, frame, RectF(left, top, left + original.width(), top + original.height()))
+                    } else if (zoom > 1f) {
+                        panX += event.x - lastX; panY += event.y - lastY
+                        transform()
+                    }
+                    lastX = event.x; lastY = event.y
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(longPress)
+                    if (drag != null) save()
+                    else if (event.actionMasked == MotionEvent.ACTION_UP && !multi && zoom == 1f) {
+                        val dy = event.y - downY
+                        if (abs(dy) > dp(72) && abs(dy) > abs(event.x - downX)) flip(if (dy < 0) 1 else -1)
+                    }
+                    drag = null
+                }
+            }
+            return true
+        }
+    }
+
+    private fun transform() {
+        panX = panX.coerceIn(min(0f, surface.width - canvasWidth * zoom), 0f)
+        panY = panY.coerceIn(min(0f, surface.height - canvasHeight * zoom), 0f)
+        canvas.scaleX = zoom; canvas.scaleY = zoom
+        canvas.translationX = panX; canvas.translationY = panY
+    }
+
+    private fun flip(direction: Int) {
+        val next = cardIndex + direction
+        if (next < 0 || (next == cards.size && cards[cardIndex].isEmpty())) return
+        if (next == cards.size) cards.add(mutableListOf())
+        selected = null
+        hideKeyboard()
+        stopMusic()
+        cardIndex = next
+        render()
+        save()
+        canvas.translationY = direction * dp(32).toFloat()
+        canvas.animate().translationY(0f).setDuration(160).start()
+    }
+
+    private fun save() {
+        val data = JSONArray()
+        cards.forEach { items ->
+            val card = JSONArray()
+            items.forEach {
+                card.put(JSONObject().put("kind", it.kind).put("value", it.value)
+                    .put("l", it.area.left).put("t", it.area.top).put("r", it.area.right).put("b", it.area.bottom))
+            }
+            data.put(card)
+        }
+        preferences.edit().putString("cards", data.toString()).putInt("page", cardIndex).putBoolean("compact_music", true).apply()
+    }
+
+    private fun restore() {
+        val data = runCatching { JSONArray(preferences.getString("cards", "[]")) }.getOrElse { JSONArray() }
+        val compactExistingMusic = !preferences.getBoolean("compact_music", false)
+        for (index in 0 until data.length()) {
+            val card = data.getJSONArray(index)
+            cards.add(MutableList(card.length()) {
+                val item = card.getJSONObject(it)
+                val savedKind = item.getString("kind")
+                val kind = if (savedKind in setOf("background_music", "fixed_music")) "music" else savedKind
+                val area = RectF(item.getDouble("l").toFloat(), item.getDouble("t").toFloat(),
+                    item.getDouble("r").toFloat(), item.getDouble("b").toFloat())
+                if (kind == "music" && compactExistingMusic) {
+                    area.right = min(area.right, area.left + .28f)
+                    area.bottom = min(area.bottom, area.top + .052f)
+                }
+                Element(kind, item.getString("value"), area)
+            })
+        }
+        if (cards.isEmpty()) cards.add(mutableListOf())
+        cardIndex = preferences.getInt("page", 0).coerceIn(cards.indices)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("kind", pendingKind)
+        outState.putFloat("x", pendingX)
+        outState.putFloat("y", pendingY)
+        super.onSaveInstanceState(outState)
+    }
+
+
+
+    override fun onResume() {
+        super.onResume()
+        val resume = resumeMusic
+        resumeMusic = null
+        if (resume != null && cards[cardIndex].any { it === resume }) playMusic(resume)
+
+
+    }
+
+    override fun onPause() {
+        resumeMusic = activeMusic.takeIf { musicPlaying }
+        stopMusic()
+        save()
+        super.onPause()
+    }
+
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(canvas.windowToken, 0)
+    }
+
+    private fun border(fill: Int, edge: Int, width: Int) = GradientDrawable().apply {
+        setColor(fill)
+        if (width > 0) setStroke(dp(width), edge)
+    }
+
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+}
+
+
+
+
+

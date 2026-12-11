@@ -1,0 +1,29 @@
+# Android/Gradle generated output
+.gradle/
+.kotlin/
+**/build/
+**/.cxx/
+local.properties
+captures/
+.idea/
+*.iml
+
+# Device-only screenshots, databases, logs, and large model artifacts
+device-validation/
+work/
+
+# Vendored upstream source is maintained separately; do not duplicate it here
+vendor/
+
+# Local secrets and signing material
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+local.properties
+*.env
+!.env.example
+
+# OS/editor files
+Thumbs.db
+.DS_Store

@@ -1,0 +1,44 @@
+package com.example.personalassistant.data
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+
+@Database(entities = [Asset::class], version = 8, exportSchema = true)
+abstract class AssistantDatabase : RoomDatabase() {
+    abstract fun assetDao(): AssetDao
+}
+
+internal val splitOfficeMigration = object : androidx.room.migration.Migration(4, 5) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("""
+            UPDATE assets SET category = CASE
+                WHEN lower(displayName) LIKE '%.xls' OR lower(displayName) LIKE '%.xlsx'
+                    OR lower(displayName) LIKE '%.ods' THEN 'EXCEL'
+                WHEN lower(displayName) LIKE '%.ppt' OR lower(displayName) LIKE '%.pptx'
+                    OR lower(displayName) LIKE '%.odp' THEN 'PPT'
+                WHEN lower(displayName) LIKE '%.doc' OR lower(displayName) LIKE '%.docx'
+                    OR lower(displayName) LIKE '%.odt' THEN 'WORD'
+                WHEN lower(mimeType) LIKE '%spreadsheetml%' OR lower(mimeType) = 'application/vnd.ms-excel' THEN 'EXCEL'
+                WHEN lower(mimeType) LIKE '%presentationml%' OR lower(mimeType) = 'application/vnd.ms-powerpoint' THEN 'PPT'
+                WHEN lower(mimeType) LIKE '%wordprocessingml%' OR lower(mimeType) = 'application/msword' THEN 'WORD'
+                ELSE 'OTHER'
+            END WHERE category = 'OFFICE'
+        """.trimIndent())
+    }
+}
+internal val sourceFolderMigration = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE assets ADD COLUMN sourceFolder TEXT")
+    }
+}
+internal val imageLabelsMigration = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE assets ADD COLUMN visionLabels TEXT NOT NULL DEFAULT ''")
+    }
+}
+internal val imageDescriptionMigration = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE assets ADD COLUMN imageDescription TEXT NOT NULL DEFAULT ''")
+        db.execSQL("UPDATE assets SET lastIndexedAt = NULL WHERE category = 'IMAGE'")
+    }
+}

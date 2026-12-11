@@ -1,0 +1,35 @@
+package com.example.personalassistant.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AssetDao {
+    @Query("SELECT * FROM assets WHERE inTrash = 0 ORDER BY modifiedAt DESC") fun observeAll(): Flow<List<Asset>>
+    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = :category ORDER BY modifiedAt DESC") fun observeCategory(category: String): Flow<List<Asset>>
+    @Query("SELECT * FROM assets WHERE inTrash = 1 ORDER BY modifiedAt DESC") fun observeTrash(): Flow<List<Asset>>
+    @Query("SELECT * FROM assets WHERE inTrash = 0 AND (:category IS NULL OR category = :category) AND (displayName LIKE '%' || :term || '%' OR COALESCE(userLabel, '') LIKE '%' || :term || '%' OR note LIKE '%' || :term || '%' OR category LIKE '%' || :term || '%' OR imageDescription LIKE '%' || :term || '%') ORDER BY modifiedAt DESC LIMIT 80") suspend fun searchByMetadataTerm(term: String, category: String?): List<Asset>
+    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt) ORDER BY modifiedAt ASC LIMIT :limit") suspend fun getPendingImageIndexes(limit: Int): List<Asset>
+    @Query("UPDATE assets SET imageDescription = '', lastIndexedAt = NULL WHERE category = 'IMAGE' AND imageDescription LIKE '视觉投影文件未加载%'") suspend fun resetUnindexedVisionFailures()
+    @Query("UPDATE assets SET imageDescription = :description, lastIndexedAt = :indexedAt WHERE id = :id") suspend fun updateImageIndex(id: Long, description: String, indexedAt: Long)
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt)") suspend fun countPendingImageIndexes(): Int
+    @Query("SELECT * FROM assets WHERE id = :id") suspend fun get(id: Long): Asset?
+    @Query("SELECT * FROM assets WHERE id IN (:ids)") suspend fun getMany(ids: List<Long>): List<Asset>
+    @Query("SELECT * FROM assets WHERE inTrash = 1 AND trashedAt IS NOT NULL AND trashedAt <= :cutoff ORDER BY trashedAt") suspend fun getExpiredTrash(cutoff: Long): List<Asset>
+    @Query("SELECT * FROM assets WHERE uri = :uri LIMIT 1") suspend fun getByUri(uri: String): Asset?
+    @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(asset: Asset): Long
+    @Query("UPDATE assets SET sourceFolder = :folder WHERE id = :id") suspend fun updateSourceFolder(id: Long, folder: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(asset: Asset)
+    @Query("UPDATE assets SET displayName = :name, note = :note WHERE id = :id") suspend fun updateDetails(id: Long, name: String, note: String)
+    @Query("UPDATE assets SET userLabel = :name, note = :note WHERE id = :id") suspend fun updateDetailsWithLabel(id: Long, name: String?, note: String)
+    @Query("UPDATE assets SET uri = :uri, displayName = :name, userLabel = NULL WHERE id = :id") suspend fun updateRenamedAsset(id: Long, uri: String, name: String)
+    @Query("UPDATE assets SET inTrash = 1, trashedAt = :trashedAt WHERE id IN (:ids)") suspend fun moveToTrash(ids: List<Long>, trashedAt: Long)
+    @Query("UPDATE assets SET inTrash = 0, trashedAt = NULL WHERE id IN (:ids)") suspend fun restoreFromTrash(ids: List<Long>)
+    @Query("DELETE FROM assets WHERE id IN (:ids)") suspend fun deleteAssets(ids: List<Long>)
+    @Query("UPDATE assets SET category = :category WHERE id IN (:ids)") suspend fun updateCategory(ids: List<Long>, category: String)
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 1") fun observeTrashCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM assets") suspend fun count(): Int
+}
