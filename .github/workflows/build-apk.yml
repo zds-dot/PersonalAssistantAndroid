@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   debug-apk:
@@ -35,3 +35,11 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Publish APK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="apk-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$tag" app/build/outputs/apk/debug/app-debug.apk \
+            --title "个人 AI 助手 Debug APK ${GITHUB_RUN_NUMBER}" \
+            --notes "Built from commit ${GITHUB_SHA}. This is a debug APK generated from the source in this release."
