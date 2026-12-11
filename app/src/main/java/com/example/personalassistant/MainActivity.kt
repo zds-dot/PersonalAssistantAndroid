@@ -364,6 +364,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var voiceLauncherCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var showApiDialog by remember { mutableStateOf(false) }
     val apiClient = remember { com.example.personalassistant.inference.CompatibleApiClient(context) }
+    var apiProvider by remember { mutableStateOf(apiClient.provider()) }
     var apiBaseUrl by remember { mutableStateOf(apiClient.baseUrl()) }
     var apiModel by remember { mutableStateOf(apiClient.model()) }
     var apiKeyInput by remember { mutableStateOf("") }
@@ -694,19 +695,19 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     append("当前用户消息：").append(message)
                 }
                 if (!apiClient.hasKey()) {
-                    chatMessages.add(ChatMessage("DeepSeek API 还没有配置密钥。点右上角设置，填入你自己的 DeepSeek API 密钥后即可使用；本应用不会改用本地模型。", fromUser = false, assets = found))
+                    chatMessages.add(ChatMessage("${apiClient.provider().displayName} API 还没有配置密钥。点右上角设置，填写你自己的密钥后即可使用；本应用不会改用本地模型。", fromUser = false, assets = found))
                     return@launch
                 }
                 val replyIndex = chatMessages.size
-                chatMessages.add(ChatMessage("正在请求 DeepSeek API…", fromUser = false, assets = found))
+                chatMessages.add(ChatMessage("正在请求 ${apiClient.provider().displayName} API…", fromUser = false, assets = found))
                 val answer = apiClient.complete(prompt, responseBudget, temperature, topP, deepReasoning)
                 chatMessages[replyIndex] = ChatMessage(answer, fromUser = false, assets = found)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                val pendingIndex = chatMessages.indexOfLast { !it.fromUser && it.text == "正在请求 DeepSeek API…" }
+                val pendingIndex = chatMessages.indexOfLast { !it.fromUser && it.text.startsWith("正在请求 ") && it.text.endsWith(" API…") }
                 if (pendingIndex >= 0) chatMessages[pendingIndex] = ChatMessage("已停止本轮请求", fromUser = false)
                 throw e
             } catch (e: Exception) {
-                chatMessages.add(ChatMessage("DeepSeek API 请求失败：${e.message ?: "请求失败"}。本轮没有回退到本地模型。", fromUser = false))
+                chatMessages.add(ChatMessage("${apiClient.provider().displayName} API 请求失败：${e.message ?: "请求失败"}。本轮没有回退到本地模型。", fromUser = false))
             }
             finally { sending = false; activeSendJob = null }
         }
@@ -822,10 +823,10 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
             Column(Modifier.weight(1f)) {
                 Text("个人 AI 助手", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(if (apiClient.hasKey()) "DeepSeek API · 密钥已保存" else "DeepSeek API · 需要配置密钥", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(if (apiClient.hasKey()) "${apiClient.provider().displayName} API · 密钥已保存" else "${apiClient.provider().displayName} API · 需要配置密钥", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
-            IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "DeepSeek API 设置") }
+            IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("悬浮采集", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
@@ -1191,12 +1192,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         onDismissRequest = { if (!apiBusy) showApiDialog = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        var apiProviderMenu by remember { mutableStateOf(false) }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("DeepSeek API 设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text("唯一聊天通路 · HTTPS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("AI API 设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text("DeepSeek / Gemini · HTTPS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(enabled = !apiBusy, onClick = { showApiDialog = false }) { Text("关闭") }
                 }
@@ -1208,14 +1210,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             require(apiModel.isNotBlank()) { "请填写模型名称" }
                             apiClient.setConfig(apiBaseUrl, apiModel)
                             apiClient.setEnabled(true)
-                            if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput)
+                            if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput, apiProvider)
                             apiKeyInput = ""
                             apiStatus = "设置已保存；聊天只使用此 API，不会回退到本地模型"
                         } catch (e: Exception) { apiStatus = e.message ?: "保存失败" }
                     }) { Text("保存") }
                     FilledTonalButton(modifier = Modifier.weight(1f), enabled = !apiBusy, onClick = {
-                        if (!apiClient.hasKey() && apiKeyInput.isBlank()) {
-                            apiStatus = "还没有 DeepSeek API 密钥。请在下方填写自己的密钥；测试不会发送请求。"
+                        if (!apiClient.hasKey(apiProvider) && apiKeyInput.isBlank()) {
+                            apiStatus = "还没有 ${apiProvider.displayName} API 密钥。请在下方填写自己的密钥；测试不会发送请求。"
                         } else {
                             apiBusy = true
                             apiStatus = "正在发送一条最小测试请求…"
@@ -1225,7 +1227,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                     require(apiModel.isNotBlank()) { "请填写模型名称" }
                                     apiClient.setConfig(apiBaseUrl, apiModel)
                                     apiClient.setEnabled(true)
-                                    if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput)
+                                    if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput, apiProvider)
                                     apiKeyInput = ""
                                     apiStatus = "连接成功：${apiClient.complete("只回复：连接成功", 16, temperature, topP, false).take(100)}"
                                 } catch (e: Exception) { apiStatus = e.message ?: "连接测试失败" }
@@ -1238,11 +1240,41 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 HorizontalDivider()
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp)) {
                     Text("聊天始终通过这里配置的云端 API 生成回答；本机模型不会加载或作为备用。对话历史与本地资源库命中的文字信息可随请求发送，原始文件和照片不会自动上传。", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(apiBaseUrl, { apiBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true, label = { Text("API 地址") }, supportingText = { Text("DeepSeek 默认：https://api.deepseek.com") })
-                    OutlinedTextField(apiModel, { apiModel = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("模型名称") }, supportingText = { Text("默认：deepseek-flash") })
+                    ExposedDropdownMenuBox(
+                        expanded = apiProviderMenu,
+                        onExpandedChange = { apiProviderMenu = !apiProviderMenu },
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = apiProvider.displayName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("API 服务") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = apiProviderMenu) },
+                            modifier = Modifier.menuAnchor().fillMaxWidth(),
+                        )
+                        ExposedDropdownMenu(expanded = apiProviderMenu, onDismissRequest = { apiProviderMenu = false }) {
+                            com.example.personalassistant.inference.ApiProvider.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    onClick = {
+                                        apiProviderMenu = false
+                                        apiClient.selectProvider(option)
+                                        apiProvider = option
+                                        apiBaseUrl = apiClient.baseUrl()
+                                        apiModel = apiClient.model()
+                                        apiKeyInput = ""
+                                        apiStatus = "已切换到 ${option.displayName}；密钥分开加密保存，请填写该平台自己的密钥。"
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(apiBaseUrl, { apiBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("API 地址") }, supportingText = { Text("默认：${apiProvider.defaultBaseUrl}") })
+                    OutlinedTextField(apiModel, { apiModel = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("模型名称") }, supportingText = { Text("默认：${apiProvider.defaultModel}") })
                     OutlinedTextField(
                         apiKeyInput, { apiKeyInput = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                        label = { Text(if (apiClient.hasKey()) "DeepSeek API 密钥（已保存；留空保持原值）" else "DeepSeek API 密钥") },
+                        label = { Text(if (apiClient.hasKey(apiProvider)) "${apiProvider.displayName} API 密钥（已保存；留空保持原值）" else "${apiProvider.displayName} API 密钥") },
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     )
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
@@ -1252,8 +1284,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..2f)
                     Text("Top‑P：${"%.2f".format(topP)}", style = MaterialTheme.typography.bodySmall)
                     Slider(value = topP, onValueChange = { topP = it }, valueRange = 0f..1f)
-                    Text(if (deepReasoning) "当前为深入模式：请求会打开 DeepSeek 思考模式；服务端可能忽略温度和 Top‑P。" else "当前为常规模式：请求会关闭思考模式，并发送温度和 Top‑P；是否生效取决于所选 API 模型。", modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("密钥使用 Android Keystore 加密保存。DeepSeek 官方 API 按 token 计费，需要你自己的账户密钥；应用不附带或使用他人的公开密钥。", modifier = Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (deepReasoning && apiProvider == com.example.personalassistant.inference.ApiProvider.DEEPSEEK) "深入模式会打开 DeepSeek 思考模式；服务端可能忽略温度和 Top‑P。Gemini 当前使用其原生 generateContent 接口。" else "请求会发送温度和 Top‑P；是否生效取决于所选 API 和模型。Gemini 使用原生 generateContent 接口。", modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("不同平台的密钥使用 Android Keystore 分开加密保存。请填写你自己在对应平台创建的密钥；免费额度、模型和参数支持由平台决定。", modifier = Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("填好密钥后点上方‘测试连接’。", modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -1606,5 +1638,6 @@ private enum class BrowseSort(val label: String) {
     }
 }
 private val densityNames = listOf("最小", "小", "中", "大", "最大")
+
 
 
