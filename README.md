@@ -1,0 +1,29 @@
+# 个人 AI 助手（Android）
+
+这是 Android 原生应用工程，使用 Kotlin、Jetpack Compose 和 Gradle。应用包名为 `com.example.personalassistant`。
+
+## 当前包含
+
+- 聊天主页与 DeepSeek / OpenAI 兼容 API 对话。应用默认不加载本地语言模型；首次使用云端对话需要在设置中填写自己的 API 地址、模型名和密钥。
+- 本地统一资源库，可浏览和整理图片、视频、音频、文本及常见文档。
+- 可选开启的全局悬浮采集入口。通过 Android 无障碍服务读取来源应用暴露的界面文字，并解析公开网页链接；媒体可用性取决于来源页面是否提供公开地址。
+- 打包库目录及固定画布，可混排文本、图片、视频和音乐。
+
+应用数据、聊天和资源索引保存在设备本地。API 密钥不应写入源码或提交到 GitHub。
+
+## 构建
+
+要求：Android Studio、JDK 17、Android SDK Platform 35 与 Build Tools 35.0.0。用 Android Studio 打开项目根目录并完成 Gradle 同步，然后运行 `app`。也可在项目根目录运行：
+
+```powershell
+.\gradlew.bat :app:assembleDebug
+```
+
+生成的调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。`local.properties`、Gradle 缓存和构建产物属于本机文件，已由 `.gitignore` 排除；在新电脑上打开项目后，让 Android Studio 配置本机 SDK 路径即可。
+
+## 使用边界
+
+- 第三方应用需要先由用户授予无障碍权限。只图标化、加密、登录后可见或反爬的内容，来源应用或网页不公开时无法保证提取。
+- 视频及音频是否能下载取决于可访问的媒体地址与来源平台限制；公开网页解析不会绕过登录、加密或平台访问限制。
+- 设备上的数据库、原始媒体、API 密钥、截图和日志不包含在此代码仓库内。
+
