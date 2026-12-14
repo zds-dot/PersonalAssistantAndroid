@@ -14,7 +14,11 @@ internal data class PublicPage(val text: String, val media: Map<String, String>,
 internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispatchers.IO) {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 8000
-    connection.readTimeout = 10000
+    connection.readTimeout = 8000
+    connection.instanceFollowRedirects = true
+    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+    connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,video/*,audio/*,image/*;q=0.9,*/*;q=0.8")
+    connection.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
     try {
         require(connection.responseCode in 200..299)
         val type = connection.contentType.orEmpty().substringBefore(';').lowercase()
@@ -22,11 +26,12 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             type.startsWith("image/") -> "图片"
             type.startsWith("audio/") -> "音频"
             type.startsWith("video/") -> "视频"
+            type == "application/octet-stream" -> mediaCategory(connection.url.toString())
             else -> null
         }
         if (direct != null) return@withContext PublicPage("", mapOf(connection.url.toString() to direct))
         require(type == "text/html" || type == "application/xhtml+xml")
-        val html = connection.inputStream.bufferedReader().use { reader ->
+        val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
             val buffer = CharArray(8192)
             buildString {
                 while (length < 1_000_000) {
@@ -46,7 +51,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
         }
         val descriptions = linkedSetOf<String>()
         val attributes = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
-        Regex("""<(meta|img|audio|video|source)\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { tag ->
+        Regex("""<(meta|img|audio|video|source|track|link)\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { tag ->
             val values = attributes.findAll(tag.value).associate {
                 it.groupValues[1].lowercase() to it.groupValues.drop(2).firstOrNull(String::isNotEmpty).orEmpty()
             }
@@ -54,13 +59,21 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             val mime = values["type"].orEmpty()
             val property = values["property"].orEmpty()
             val category = when {
-                kind == "img" || property.startsWith("og:image") -> "图片"
+                kind == "img" || property.startsWith("og:image") || values["name"] == "twitter:image" -> "图片"
                 kind == "video" || property in setOf("og:video", "og:video:url", "og:video:secure_url") || mime.startsWith("video/") -> "视频"
                 kind == "audio" || property in setOf("og:audio", "og:audio:url", "og:audio:secure_url") || mime.startsWith("audio/") -> "音频"
                 else -> null
             }
-            val raw = (if (kind == "meta") values["content"] else values["src"]).orEmpty()
+            val raw = when {
+                kind == "meta" || kind == "link" -> values["content"] ?: values["href"].orEmpty()
+                else -> values["src"] ?: values["data-src"] ?: values["poster"].orEmpty()
+            }
             if (category != null) addMedia(raw, category)
+            if (kind == "img" || kind == "source") {
+                val srcsetCategory = if (kind == "img") "图片" else mimeCategory(mime)
+                if (srcsetCategory != null) values["srcset"].orEmpty().split(',').map { it.trim().substringBefore(' ') }
+                    .filter(String::isNotBlank).forEach { addMedia(it, srcsetCategory) }
+            }
             if (property in setOf("og:title", "og:description") || values["name"] == "description") {
                 raw.takeIf { it.isNotBlank() }?.let { descriptions.add(Html.fromHtml(it, 0).toString().trim()) }
             }
@@ -82,9 +95,15 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             val settings = attributes.findAll(markup).associate {
                 it.groupValues[1].lowercase() to it.groupValues.drop(2).firstOrNull(String::isNotEmpty).orEmpty()
             }
-            if (settings["type"]?.lowercase() == "application/ld+json") {
-                val data = runCatching { JSONTokener(script.groupValues[2].trim()).nextValue() }.getOrNull()
-                readSchemaMedia(data, ::addMedia, descriptions)
+            val raw = script.groupValues[2].trim()
+            val isStructured = settings["type"]?.lowercase() in setOf("application/ld+json", "application/json") ||
+                settings["id"] in setOf("__NEXT_DATA__", "RENDER_DATA", "SIGI_STATE", "__UNIVERSAL_DATA_FOR_REHYDRATION__")
+            if (isStructured || raw.startsWith("{") || raw.startsWith("[")) {
+                val candidates = listOf(raw, runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrNull()).filterNotNull().distinct()
+                candidates.forEach { candidate ->
+                    val data = runCatching { JSONTokener(candidate).nextValue() }.getOrNull()
+                    readSchemaMedia(data, ::addMedia, descriptions)
+                }
             }
         }
         val clean = html.replace(Regex("""(?is)<(script|style|noscript)\b[^>]*>.*?</\1\s*>"""), "")
@@ -99,6 +118,26 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
         PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(12000), media, appOnly)
     } finally {
         connection.disconnect()
+    }
+}
+
+private fun mimeCategory(mime: String): String? = when {
+    mime.startsWith("video/") -> "视频"
+    mime.startsWith("audio/") -> "音频"
+    mime.startsWith("image/") -> "图片"
+    else -> null
+}
+
+private fun mediaCategory(value: String): String? {
+    val uri = android.net.Uri.parse(value)
+    val path = uri.path.orEmpty().lowercase()
+    val query = uri.encodedQuery.orEmpty().lowercase()
+    val ext = path.substringAfterLast('.', "")
+    return when {
+        ext in setOf("mp4", "webm", "mov", "m4v") || "mime_type=video_mp4" in query || "/video/" in path -> "视频"
+        ext in setOf("mp3", "m4a", "wav", "aac", "flac", "ogg") || "/audio/" in path -> "音频"
+        ext in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") || "/image/" in path || "/img/" in path -> "图片"
+        else -> null
     }
 }
 
@@ -122,6 +161,27 @@ private fun readSchemaMedia(
                 else -> null
             }
             if (category != null) add(node.optString("contentUrl"), category)
+            val inherited = category ?: when {
+                "video" in type.lowercase() -> "视频"
+                "audio" in type.lowercase() -> "音频"
+                "image" in type.lowercase() || "picture" in type.lowercase() -> "图片"
+                else -> null
+            }
+            val urlKeys = setOf("contenturl", "url", "src", "playaddr", "downloadaddr", "originurl", "play_url", "playurl", "download_url")
+            val iterator = node.keys()
+            while (iterator.hasNext()) {
+                val key = iterator.next()
+                val value = node.opt(key)
+                if (key.lowercase() in urlKeys && inherited != null) {
+                    when (value) {
+                        is String -> add(value, inherited)
+                        is JSONObject -> readSchemaMedia(value, add, descriptions, depth + 1)
+                        is JSONArray -> for (index in 0 until minOf(value.length(), 30)) {
+                            (value.opt(index) as? String)?.let { add(it, inherited) }
+                        }
+                    }
+                }
+            }
             listOf("image", "thumbnailUrl").forEach { field ->
                 when (val value = node.opt(field)) {
                     is String -> add(value, "图片")
