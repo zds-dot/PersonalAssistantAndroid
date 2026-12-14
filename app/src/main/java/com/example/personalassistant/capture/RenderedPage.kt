@@ -15,7 +15,11 @@ import org.json.JSONTokener
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
-internal suspend fun inspectRenderedPage(host: FrameLayout, address: String): PublicPage {
+internal suspend fun inspectRenderedPage(
+    host: FrameLayout,
+    address: String,
+    onProgress: (Int, Int) -> Unit = { _, _ -> },
+): PublicPage {
     val requestedMedia = ConcurrentHashMap<String, String>()
     val browser = WebView(host.context)
     browser.settings.apply {
@@ -31,13 +35,9 @@ internal suspend fun inspectRenderedPage(host: FrameLayout, address: String): Pu
             request.url.scheme !in setOf("http", "https")
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
-            if (requestedMedia.size < 50 && request.method == "GET") {
+            if (requestedMedia.size < 80 && request.method == "GET") {
                 val url = request.url
-                val category = when (url.path.orEmpty().substringAfterLast('.').lowercase()) {
-                    "mp4", "webm", "mov", "m4v" -> "视频"
-                    "mp3", "m4a", "wav", "aac", "flac", "ogg" -> "音频"
-                    else -> null
-                }
+                val category = renderedMediaCategory(url.toString())
                 if (category != null && url.scheme in setOf("http", "https")) {
                     requestedMedia.putIfAbsent(url.toString(), category)
                 }
@@ -56,9 +56,10 @@ internal suspend fun inspectRenderedPage(host: FrameLayout, address: String): Pu
         var text = ""
         val media = linkedMapOf<String, String>()
         var appOnly = false
-        repeat(8) {
-            delay(1100)
-            val result = withTimeoutOrNull(1000) { evaluate(browser) }
+        repeat(6) { attempt ->
+            onProgress(attempt + 1, 6)
+            delay(650)
+            val result = withTimeoutOrNull(700) { evaluate(browser) }
             if (result != null) {
                 val body = result.optString("body").trim()
                 appOnly = Regex("请尝试在抖音.{0,8}内观看").containsMatchIn(body)
@@ -67,14 +68,14 @@ internal suspend fun inspectRenderedPage(host: FrameLayout, address: String): Pu
                 for (index in 0 until minOf(entries.length(), 60)) {
                     val entry = entries.optJSONArray(index) ?: continue
                     val url = entry.optString(0)
-                    val category = entry.optString(1)
+                    val category = entry.optString(1).ifBlank { renderedMediaCategory(url).orEmpty() }
                     if (Uri.parse(url).scheme in setOf("http", "https") && category in setOf("视频", "图片", "音频")) {
                         media.putIfAbsent(url, category)
                     }
                 }
             }
             media.putAll(requestedMedia)
-            if (media.containsValue("视频") && text.isNotBlank()) return PublicPage(text, media.toMap(), appOnly)
+            if (media.containsValue("视频")) return PublicPage(text, media.toMap(), appOnly)
         }
         return PublicPage(text, media, appOnly)
     } finally {
@@ -84,20 +85,46 @@ internal suspend fun inspectRenderedPage(host: FrameLayout, address: String): Pu
     }
 }
 
+private fun renderedMediaCategory(value: String): String? {
+    val uri = Uri.parse(value)
+    val path = uri.path.orEmpty().lowercase()
+    val query = uri.encodedQuery.orEmpty().lowercase()
+    val extension = path.substringAfterLast('.', "")
+    return when {
+        extension in setOf("mp4", "webm", "mov", "m4v", "m3u8", "mpd") ||
+            "mime_type=video" in query || "/video/" in path -> "视频"
+        extension in setOf("mp3", "m4a", "wav", "aac", "flac", "ogg") ||
+            "mime_type=audio" in query || "/audio/" in path -> "音频"
+        extension in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") ||
+            "/image/" in path || "/images/" in path || "/img/" in path -> "图片"
+        else -> null
+    }
+}
+
 private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellableCoroutine { continuation ->
     browser.evaluateJavascript(
         """
         (() => {
           const media = [];
-          for (const [selector, category] of [['video, video source','视频'],['audio, audio source','音频'],['img','图片']]) {
+          for (const [selector, category] of [['video, video source','视频'],['audio, audio source','音频'],['img, picture source','图片']]) {
             for (const element of Array.from(document.querySelectorAll(selector)).slice(0, 20)) {
-              const url = element.currentSrc || element.src;
-              if (url) media.push([url, category]);
+              const url = element.currentSrc || element.src || element.getAttribute('data-src') || element.getAttribute('data-original') || element.poster;
+              if (url && !url.startsWith('data:') && !url.startsWith('blob:')) media.push([url, category]);
+              const srcset = element.srcset || element.getAttribute('srcset') || '';
+              for (const part of srcset.split(',')) { const candidate = part.trim().split(/\\s+/)[0]; if (candidate && !candidate.startsWith('data:')) media.push([candidate, category]); }
               if (element.tagName === 'VIDEO') {
                 element.muted = true;
                 if (element.paused) element.play().catch(() => {});
               }
             }
+          }
+          for (const node of document.querySelectorAll('meta[property^="og:"][content], meta[name="twitter:image"][content]')) {
+            const property = (node.getAttribute('property') || node.getAttribute('name') || '').toLowerCase();
+            const category = property.includes('video') ? '视频' : property.includes('audio') ? '音频' : '图片';
+            const url = node.getAttribute('content'); if (url) media.push([url, category]);
+          }
+          for (const entry of performance.getEntriesByType('resource').slice(-160)) {
+            const url = entry.name || ''; if (/^https?:/i.test(url)) media.push([url, '']);
           }
           return JSON.stringify({media, body: (document.body?.innerText || '').slice(0,12000)});
         })()
