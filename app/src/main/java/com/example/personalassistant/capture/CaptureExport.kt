@@ -119,7 +119,13 @@ internal suspend fun saveCapturePackage(
 private suspend fun downloadCapture(url: String, file: File) {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 10000
-    connection.readTimeout = 15000
+    connection.readTimeout = 20000
+    connection.instanceFollowRedirects = true
+    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+    connection.setRequestProperty("Accept", "*/*")
+    if (connection.url.host.endsWith("douyinvod.com") || connection.url.host.endsWith("365yg.com")) {
+        connection.setRequestProperty("Referer", "https://www.douyin.com/")
+    }
     try {
         check(connection.responseCode in 200..299)
         val type = connection.contentType.orEmpty().substringBefore(';')
