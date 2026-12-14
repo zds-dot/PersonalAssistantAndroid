@@ -196,7 +196,9 @@ class FloatingAssistantService : Service() {
                     if (initial?.media?.containsValue("视频") != true) {
                         showFeedback("正在读取网页播放器…")
                         val rendered = try {
-                            inspectRenderedPage(browserHost, value)
+                            inspectRenderedPage(browserHost, value) { current, total ->
+                                showFeedback("网页播放器读取中 $current/$total")
+                            }
                         } catch (error: CancellationException) {
                             throw error
                         } catch (_: Exception) {
@@ -495,11 +497,19 @@ class FloatingAssistantService : Service() {
         return "采集-${java.util.UUID.randomUUID().toString().take(12)}$suffix"
     }
 
-    private fun mediaCategory(url: String): String = when (Uri.parse(url).path.orEmpty().substringAfterLast(".").lowercase()) {
-        "mp4", "webm", "mov", "m4v" -> "视频"
-        "jpg", "jpeg", "png", "webp", "gif", "avif" -> "图片"
-        "mp3", "m4a", "wav", "aac", "flac", "ogg" -> "音频"
-        else -> "链接"
+    private fun mediaCategory(url: String): String {
+        val uri = Uri.parse(url)
+        val path = uri.path.orEmpty().lowercase()
+        val query = uri.encodedQuery.orEmpty().lowercase()
+        return when {
+            path.substringAfterLast('.', "") in setOf("mp4", "webm", "mov", "m4v", "m3u8", "mpd") ||
+                "mime_type=video_mp4" in query || "/video/" in path -> "视频"
+            path.substringAfterLast('.', "") in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") ||
+                "/image/" in path || "/images/" in path || "/img/" in path -> "图片"
+            path.substringAfterLast('.', "") in setOf("mp3", "m4a", "wav", "aac", "flac", "ogg") ||
+                "/audio/" in path -> "音频"
+            else -> "链接"
+        }
     }
 
     private fun saveLink(value: String) {
