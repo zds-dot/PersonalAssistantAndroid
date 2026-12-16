@@ -983,7 +983,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                 Card(colors = CardDefaults.cardColors(containerColor = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(12.dp)) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
-                                        message.assets.forEach { asset -> TextButton(onClick = { showAssetPreview(asset, message.assets, "本轮匹配") }, contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)) { Text("${asset.userLabel ?: asset.displayName} · ${categoryLabel(asset.category)}", maxLines = 1) } }
+                                        message.assets.forEach { asset ->
+                                            SearchResultRow(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
+                                        }
                                     }
                                 }
                             }
@@ -1105,12 +1107,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
                         items(results, key = { it.id }) { file ->
-                            ListItem(
-                                headlineContent = { Text(file.userLabel ?: file.displayName, maxLines = 2) },
-                                supportingContent = { Text(file.sourceFolder ?: categoryLabel(file.category), maxLines = 1) },
-                                leadingContent = { Icon(categoryIcon(file.category), null) },
-                                modifier = Modifier.clickable { showAssetPreview(file, results, "搜索结果") }
-                            )
+                            SearchResultRow(file) { showAssetPreview(file, results, "搜索结果") }
                         }
                     }
                 }
@@ -1896,26 +1893,74 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
 }
 
 @Composable
+private fun SearchResultRow(asset: Asset, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(asset.userLabel ?: asset.displayName, maxLines = 2) },
+        supportingContent = { Text(asset.sourceFolder ?: categoryLabel(asset.category), maxLines = 1) },
+        leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
 private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, asset.uri) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val uri = Uri.parse(asset.uri)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) context.contentResolver.loadThumbnail(uri, Size(512, 512), CancellationSignal())
-                else if (asset.category == AssetCategory.IMAGE.name) {
+    val isImage = asset.category == AssetCategory.IMAGE.name
+    val isVideo = asset.category == AssetCategory.VIDEO.name
+    val isText = asset.category == AssetCategory.TEXT.name || asset.displayName.endsWith(".txt", ignoreCase = true)
+    val bitmap by produceState<Bitmap?>(null, asset.uri, asset.modifiedAt, asset.category) {
+        value = if (!isImage && !isVideo) null else withContext(Dispatchers.IO) {
+            val uri = Uri.parse(asset.uri)
+            val thumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { context.contentResolver.loadThumbnail(uri, Size(384, 384), CancellationSignal()) }.getOrNull()
+            } else null
+            thumbnail ?: runCatching {
+                if (isImage) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                    val sample = (maxOf(bounds.outWidth, bounds.outHeight) / 512).coerceAtLeast(1)
-                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = (maxOf(bounds.outWidth, bounds.outHeight) / 384).coerceAtLeast(1)
+                    }
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                } else null
+                } else {
+                    val retriever = android.media.MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        if (Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
+                        } else retriever.getFrameAtTime(0)
+                    } finally { retriever.release() }
+                }
             }.getOrNull()
         }
     }
+    val storedExcerpt = remember(asset.searchableText) { asset.searchableText.trimStart().take(220) }
+    val excerpt by produceState("", asset.uri, asset.modifiedAt, isText, storedExcerpt) {
+        value = storedExcerpt.ifBlank {
+            if (!isText) "" else withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(Uri.parse(asset.uri))?.bufferedReader()?.use { reader ->
+                        val buffer = CharArray(220)
+                        val count = reader.read(buffer)
+                        if (count > 0) String(buffer, 0, count).trim() else ""
+                    }.orEmpty()
+                }.getOrDefault("")
+            }
+        }
+    }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (bitmap != null) androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), contentDescription = asset.userLabel ?: asset.displayName, modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-        else Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp))
+        val preview = bitmap
+        when {
+            preview != null -> androidx.compose.foundation.Image(
+                preview.asImageBitmap(), asset.userLabel ?: asset.displayName,
+                modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+            excerpt.isNotBlank() -> Text(
+                excerpt, modifier = Modifier.fillMaxSize().padding(5.dp), fontSize = 8.sp, lineHeight = 10.sp,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+            )
+            else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+        }
     }
 }
 
