@@ -101,6 +101,12 @@ class PackageCanvasActivity : ComponentActivity() {
             }
         }
         toolbar.addView(delete)
+        toolbar.addView(tool("添加页").apply {
+            setOnClickListener {
+                cards.add(cardIndex + 1, mutableListOf())
+                flip(1)
+            }
+        })
         val addButton = tool("添加").apply { setOnClickListener { showAdd(this, .08f, .12f) } }
         toolbar.addView(addButton)
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -200,7 +206,7 @@ class PackageCanvasActivity : ComponentActivity() {
                     setText(element.value)
                     setTextColor(0xff302617.toInt())
                     setTextSize(17f)
-                    setPadding(dp(6), dp(3), dp(6), dp(3))
+                    setPadding(0, 0, 0, 0)
                     includeFontPadding = false
                     gravity = Gravity.TOP or Gravity.START
                     background = null
@@ -218,9 +224,26 @@ class PackageCanvasActivity : ComponentActivity() {
                     setOnFocusChangeListener { _, focus -> if (focus) select(element) }
                 }
                 "image" -> ImageView(this).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    scaleType = ImageView.ScaleType.FIT_XY
                     setImageURI(Uri.parse(element.value))
                     setOnClickListener { select(element) }
+                }
+                "link" -> TextView(this).apply {
+                    text = element.value
+                    setTextColor(0xff285ca8.toInt())
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                    gravity = Gravity.CENTER_VERTICAL
+                    maxLines = 3
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+                    setOnClickListener {
+                        val uri = Uri.parse(element.value)
+                        if (uri.scheme?.lowercase() in setOf("http", "https") && !uri.host.isNullOrBlank()) {
+                            runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
+                                .onFailure { android.widget.Toast.makeText(context, "无法打开链接", android.widget.Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                    setOnLongClickListener { select(element); true }
                 }
                 "music" -> musicControl(element)
                 else -> video(element)
@@ -372,7 +395,11 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun video(element: Element): View = FrameLayout(this).apply {
-        val player = VideoView(this@PackageCanvasActivity)
+        val player = object : VideoView(this@PackageCanvasActivity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                setMeasuredDimension(View.MeasureSpec.getSize(widthMeasureSpec), View.MeasureSpec.getSize(heightMeasureSpec))
+            }
+        }
         player.setVideoURI(Uri.parse(element.value))
         addView(player, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         val play = tool("▶").apply { contentDescription = "播放视频" }
@@ -384,7 +411,10 @@ class PackageCanvasActivity : ComponentActivity() {
             if (player.isPlaying) { player.pause(); play.text = "▶" }
             else { player.start(); play.text = "Ⅱ" }
         }
-        player.setOnPreparedListener { seek.max = it.duration }
+        player.setOnPreparedListener {
+            it.setVideoScalingMode(android.media.MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            seek.max = it.duration
+        }
         player.setOnCompletionListener { play.text = "▶" }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -409,14 +439,30 @@ class PackageCanvasActivity : ComponentActivity() {
         val paint = android.text.TextPaint(editor.paint)
         val text = editor.text
         var low = 1f
-        var high = dp(34).toFloat()
+        if (text.isNullOrEmpty()) {
+            editor.textScaleX = 1f
+            editor.setLineSpacing(0f, 1f)
+            editor.textSize = 17f
+            return
+        }
+        editor.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        editor.textScaleX = 1f
+        paint.textScaleX = 1f
+        var high = height.toFloat() * 2f
         repeat(12) {
             val size = (low + high) / 2
             paint.textSize = size
             val layout = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
                 .setIncludePad(false).build()
-            if (layout.height <= height) low = size else high = size
+            if (layout.height <= height && (0 until layout.lineCount).all { layout.getLineWidth(it) <= width }) low = size else high = size
         }
+        paint.textSize = low
+        val fitted = android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setIncludePad(false).build()
+        val extra = if (fitted.lineCount > 1)
+            ((height - fitted.height).coerceAtLeast(0) / (fitted.lineCount - 1)).toFloat().coerceAtMost(low * .35f)
+            else 0f
+        editor.setLineSpacing(extra, 1f)
         editor.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, low)
     }
 
@@ -461,10 +507,10 @@ class PackageCanvasActivity : ComponentActivity() {
                         val dx = (event.rawX - x) / (canvasWidth * zoom)
                         val dy = (event.rawY - y) / (canvasHeight * zoom)
                         val next = RectF(start)
-                        if (left) next.left = (start.left + dx).coerceIn(0f, start.right - .06f)
-                        else next.right = (start.right + dx).coerceIn(start.left + .06f, 1f)
-                        if (top) next.top = (start.top + dy).coerceIn(0f, start.bottom - minimumHeight)
-                        else next.bottom = (start.bottom + dy).coerceIn(start.top + minimumHeight, 1f)
+                        if (left) next.left = (start.left + dx).coerceIn(0f, (start.right - .06f).coerceAtLeast(0f))
+                        else next.right = (start.right + dx).coerceIn((start.left + .06f).coerceAtMost(1f), 1f)
+                        if (top) next.top = (start.top + dy).coerceIn(0f, (start.bottom - minimumHeight).coerceAtLeast(0f))
+                        else next.bottom = (start.bottom + dy).coerceIn((start.top + minimumHeight).coerceAtMost(1f), 1f)
                         move(element, frame, next)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> save()
@@ -620,8 +666,8 @@ class PackageCanvasActivity : ComponentActivity() {
 
     private fun flip(direction: Int) {
         val next = cardIndex + direction
-        if (next < 0 || (next == cards.size && cards[cardIndex].isEmpty())) return
-        if (next == cards.size) cards.add(mutableListOf())
+        if (next !in cards.indices) return
+
         selected = null
         hideKeyboard()
         stopMusic()
@@ -703,6 +749,7 @@ class PackageCanvasActivity : ComponentActivity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }
+
 
 
 
