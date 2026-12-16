@@ -352,6 +352,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("chat") }
     var openedFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var fileQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var searchReturnPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("library") }
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
     var searchHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -734,9 +735,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     }
     fun goBack() {
         selectedIds = emptySet()
-        page = when (page) { "folder" -> "browse"; "browse" -> "library"; else -> "chat" }
+        page = when (page) {
+            "folder" -> "browse"
+            "browse", "trash" -> "library"
+            "search" -> searchReturnPage
+            "library" -> "chat"
+            else -> "chat"
+        }
     }
-    androidx.activity.compose.BackHandler(enabled = page != "chat") { goBack() }
+    androidx.activity.compose.BackHandler(enabled = page != "chat" || selectedIds.isNotEmpty()) {
+        if (selectedIds.isNotEmpty()) selectedIds = emptySet() else goBack()
+    }
 
     if (showChatDrawer) {
         Dialog(
@@ -859,6 +868,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     fileQuery = ""
                     searchHistory = true
                     searchCategory = null
+                    searchReturnPage = "chat"
                     page = "search"
                 }) {
                     Icon(Icons.Default.Search, "搜索聊天记录", tint = Color(0xFFD32F2F), modifier = Modifier.size(28.dp))
@@ -1009,7 +1019,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { fileQuery = ""; searchHistory = false; searchCategory = null; page = "search" }) { Icon(Icons.Default.Search, "搜索资源库") }
+                    IconButton(onClick = { fileQuery = ""; searchHistory = false; searchCategory = null; searchReturnPage = "library"; page = "search" }) { Icon(Icons.Default.Search, "搜索资源库") }
                     IconButton(onClick = { page = "trash" }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { scan() }, enabled = !scanning) {
