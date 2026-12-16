@@ -3,9 +3,27 @@ package com.example.personalassistant.data
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [Asset::class], version = 9, exportSchema = true)
+@Database(entities = [Asset::class, AssetChunk::class], version = 10, exportSchema = false)
 abstract class AssistantDatabase : RoomDatabase() {
     abstract fun assetDao(): AssetDao
+    abstract fun semanticDao(): SemanticDao
+}
+
+internal val assetChunksMigration = object : androidx.room.migration.Migration(9, 10) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `asset_chunks` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `assetId` INTEGER NOT NULL,
+                `chunkIndex` INTEGER NOT NULL,
+                `text` TEXT NOT NULL,
+                `vector` BLOB NOT NULL,
+                `dim` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_asset_chunks_assetId` ON `asset_chunks` (`assetId`)")
+    }
 }
 
 internal val splitOfficeMigration = object : androidx.room.migration.Migration(4, 5) {

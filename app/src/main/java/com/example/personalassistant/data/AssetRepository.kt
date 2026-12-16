@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
-class AssetRepository(private val context: Context, private val dao: AssetDao) {
+class AssetRepository(private val context: Context, private val dao: AssetDao, val semanticDao: SemanticDao) {
     /** Indexes only pending text files, in small batches; unchanged files are never read again. */
     suspend fun indexPendingTextAssets(batchSize: Int = 32): Int = withContext(Dispatchers.IO) {
         var indexed = 0

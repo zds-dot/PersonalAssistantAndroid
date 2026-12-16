@@ -54,8 +54,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
@@ -93,6 +96,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.personalassistant.data.*
+import com.example.personalassistant.semantic.EmbeddingModelInstaller
+import com.example.personalassistant.semantic.OnnxEmbeddingEngine
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -288,8 +293,8 @@ class MainActivity : ComponentActivity() {
         val trashTimestampMigration = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) { database.execSQL("ALTER TABLE assets ADD COLUMN trashedAt INTEGER") }
         }
-        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration).build()
-        repository = AssetRepository(applicationContext, db.assetDao())
+        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration).build()
+        repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         lifecycleScope.launch { runCatching { repository.indexPendingTextAssets() } }
         handleSharedLink(intent)
         val cleanup = PeriodicWorkRequestBuilder<TrashCleanupWorker>(1, TimeUnit.DAYS).build()
@@ -425,6 +430,26 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
     var activeSendJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // --- On-device semantic search (Qwen3-Embedding-0.6B via ONNX Runtime) ---
+    val embeddingEngine = remember { OnnxEmbeddingEngine(context.applicationContext) }
+    val semanticSearch = remember { SemanticSearchEngine(context.applicationContext, repository.semanticDao, embeddingEngine) }
+    var embeddingInstalled by remember { mutableStateOf(EmbeddingModelInstaller.isInstalled(context)) }
+    var embeddingInstalling by remember { mutableStateOf(false) }
+    var embeddingStatus by remember { mutableStateOf("") }
+    var semanticIndexed by remember { mutableIntStateOf(0) }
+    var semanticWorking by remember { mutableStateOf(false) }
+    var semanticResults by remember { mutableStateOf<List<com.example.personalassistant.data.SemanticHit>>(emptyList()) }
+    var semanticQuery by remember { mutableStateOf("") }
+    var semanticProgress by remember { mutableStateOf("") }
+    var embeddingPickerLauncher by remember { mutableStateOf<((android.net.Uri?) -> Unit)?>(null) }
+    val embeddingPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        embeddingPickerLauncher?.let { it(uri) }
+    }
+    LaunchedEffect(embeddingInstalled, page) {
+        if (embeddingInstalled) {
+            runCatching { semanticIndexed = semanticSearch.indexedCount() }
+        }
+    }
     fun stopResponse() {
         apiClient.cancelActiveRequest()
         activeSendJob?.cancel()
@@ -673,13 +698,22 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 // Resource lookup is a chat tool: invoke it when the request is about local files,
                 // and carry the previous result set forward for follow-up questions.
                 val previousAssets = if (useLocalResourceSearch) chatMessages.dropLast(1).lastOrNull { !it.fromUser && it.assets.isNotEmpty() }?.assets.orEmpty() else emptyList()
-                val found = if (!useLocalResourceSearch) emptyList() else when {
+                val keywordFound = if (!useLocalResourceSearch) emptyList() else when {
                     likelyResourceRequest(message) -> repository.searchByMetadata(message)
                     previousAssets.isNotEmpty() && Regex("它|那个|这些|这几个|上面|刚才|哪个|里面|文件夹|详细", RegexOption.IGNORE_CASE).containsMatchIn(message) -> previousAssets
                     else -> emptyList()
                 }
+                // Semantic (meaning-based) retrieval: catches matches that share no literal words
+                // with the query, e.g. asking about "出轨" finds a passage about "养了小三".
+                val semanticHits = if (useLocalResourceSearch && likelyResourceRequest(message) && embeddingInstalled) {
+                    runCatching { semanticSearch.search(message, 5) }.getOrDefault(emptyList())
+                } else emptyList()
+                val semanticSnippets = semanticHits.associate { it.asset.id to it.chunkText }
+                val found: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
+                val semanticIds = semanticHits.map { it.asset.id }.toSet()
                 val evidence = found.take(8).mapIndexed { index, asset ->
-                    "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；命中片段：${assetEvidenceSnippet(asset, message).ifBlank { "无" }}"
+                    val snippet = semanticSnippets[asset.id]?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, message)
+                    "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；${if (asset.id in semanticIds) "语义匹配" else "关键词匹配"}；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
@@ -843,6 +877,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     maxLines = 1,
                 )
             }
+            IconButton(onClick = { page = "semantic" }) { Icon(Icons.Default.AutoAwesome, "语义搜索") }
             IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
             IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
             }
@@ -930,6 +965,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Text(when (page) { "trash" -> "回收站"; "search" -> "搜索文件"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" }, style = MaterialTheme.typography.titleLarge)
                     if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall)
                 }
+                if (page == "library") IconButton(onClick = { page = "semantic" }) { Icon(Icons.Default.AutoAwesome, "语义搜索") }
             }
             if (page == "browse" || page == "folder" || showTrash) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1013,6 +1049,108 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                 leadingContent = { Icon(categoryIcon(file.category), null) },
                                 modifier = Modifier.clickable { showAssetPreview(file, results, "搜索结果") }
                             )
+                        }
+                    }
+                }
+            } else if (page == "semantic") {
+                // ---------- Semantic search page (on-device meaning-based retrieval) ----------
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { page = "chat" }) { Icon(Icons.Default.ArrowBack, "返回聊天") }
+                    Text("语义搜索", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    if (semanticIndexed > 0) Text("已建索引 $semanticIndexed 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!embeddingInstalled) {
+                    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("还没有安装本地向量模型", fontWeight = FontWeight.SemiBold)
+                            Text("安装后，聊天时输入模糊印象（即使和原文没有一个字相同）也能按意思找到相关文本。模型完全在平板上运行，不联网。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Button(onClick = {
+                                embeddingPickerLauncher = { uri ->
+                                    if (uri != null) scope.launch {
+                                        embeddingInstalling = true
+                                        embeddingStatus = "正在导入模型（约 620MB，可能需要几分钟）…"
+                                        try {
+                                            val bytes = EmbeddingModelInstaller.installFromZip(context, uri)
+                                            if (bytes > 0) {
+                                                embeddingInstalled = true
+                                                embeddingStatus = "模型已安装（${bytes / 1024 / 1024} MB），正在后台建立语义索引…"
+                                                SemanticIndexWorker.enqueue(context)
+                                                semanticWorking = true
+                                                semanticProgress = "正在建立语义索引…"
+                                                val indexed = runCatching { semanticSearch.indexPending(50) }.getOrDefault(0)
+                                                semanticIndexed = semanticSearch.indexedCount()
+                                                semanticProgress = "已索引 $semanticIndexed 条资源（本次新增 $indexed 条）；后台会继续处理剩余文本。"
+                                                semanticWorking = false
+                                            } else {
+                                                embeddingStatus = "导入失败：请选择包含 model.onnx（或 model_quantized.onnx）和 tokenizer.json 的 zip 压缩包。"
+                                            }
+                                        } finally { embeddingInstalling = false }
+                                    }
+                                }
+                                embeddingPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                            }, enabled = !embeddingInstalling) { Text(if (embeddingInstalling) "正在导入…" else "选择模型压缩包 (zip)") }
+                            if (embeddingStatus.isNotBlank()) Text(embeddingStatus, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = semanticQuery,
+                            onValueChange = { semanticQuery = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("描述你印象中的内容，不用记得原词") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(onClick = {
+                            val q = semanticQuery.trim()
+                            if (q.isBlank() || semanticWorking) return@IconButton
+                            scope.launch {
+                                semanticWorking = true
+                                semanticProgress = "正在计算…"
+                                try {
+                                    semanticResults = semanticSearch.search(q, 8)
+                                    semanticProgress = if (semanticResults.isEmpty()) "没有找到相关内容（语义索引可能还没建好）" else "按意思找到 ${semanticResults.size} 条"
+                                } catch (e: Exception) { semanticProgress = "搜索失败：${e.message}" }
+                                finally { semanticWorking = false }
+                            }
+                        }) { Icon(Icons.Default.Search, "语义搜索") }
+                    }
+                    if (semanticProgress.isNotBlank()) Text(semanticProgress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            if (semanticWorking) return@OutlinedButton
+                            scope.launch {
+                                semanticWorking = true
+                                semanticProgress = "正在建立语义索引（文本分块 + 向量化）…"
+                                try {
+                                    val n = runCatching { semanticSearch.indexPending(400) }.getOrDefault(0)
+                                    runCatching { semanticSearch.pruneStale() }
+                                    semanticIndexed = semanticSearch.indexedCount()
+                                    semanticProgress = "本次新索引 $n 条，当前共 $semanticIndexed 条资源可语义搜索"
+                                } finally { semanticWorking = false }
+                            }
+                        }, enabled = !semanticWorking) { Text(if (semanticWorking) "处理中…" else "更新语义索引") }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = { SemanticIndexWorker.enqueue(context) }, enabled = !semanticWorking) { Text("后台建索引") }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { page = "chat" }) { Text("去聊天") }
+                    }
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(semanticResults) { hit ->
+                            Card(Modifier.fillMaxWidth().clickable { showAssetPreview(hit.asset, semanticResults.map { it.asset }, "语义搜索结果") }) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(categoryIcon(hit.asset.category), null, tint = MaterialTheme.colorScheme.primary)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(hit.asset.userLabel ?: hit.asset.displayName, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                        Text("%.0f%%".format(hit.score * 100), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Text(hit.chunkText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, modifier = Modifier.padding(top = 6.dp))
+                                }
+                            }
                         }
                     }
                 }
