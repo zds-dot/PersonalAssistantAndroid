@@ -51,7 +51,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.io.PushbackReader
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -85,39 +90,91 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     var seekJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(asset.uri) {
+        var cacheFile: File? = null
         try {
-            document = withContext(Dispatchers.IO) {
-                val bytes = context.contentResolver.openInputStream(Uri.parse(asset.uri))?.use { input ->
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        require(output.size() + count <= 16 * 1024 * 1024) { "文件超过 16 MB，暂时无法安全载入阅读器" }
-                        output.write(buffer, 0, count)
+            withContext(Dispatchers.IO) {
+                val cache = File.createTempFile("reader-", ".txt", context.cacheDir)
+                cacheFile = cache
+                val input = context.contentResolver.openInputStream(Uri.parse(asset.uri))?.buffered()
+                    ?: throw IOException("无法读取这个 TXT 文件，请检查文件权限")
+                input.use {
+                    val charset = detectReaderCharset(input)
+                    PushbackReader(input.reader(charset).buffered(), 2).use { reader ->
+                        cache.outputStream().buffered().writer(Charsets.UTF_16BE).use { writer ->
+                            val prefix = StringBuilder()
+                            val starts = mutableListOf<Int>()
+                            val laterHeadings = mutableListOf<ReaderTocEntry>()
+                            val line = StringBuilder()
+                            var lineStart = 0
+                            var position = 0
+                            var previewPublished = false
+                            val buffer = CharArray(800)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                var count = 0
+                                while (count < buffer.size) {
+                                    val read = reader.read(buffer, count, buffer.size - count)
+                                    if (read < 0) break
+                                    count += read
+                                }
+                                if (count == 0) break
+                                if (count == buffer.size && (buffer[count - 1].isHighSurrogate() || buffer[count - 1] == '\r')) {
+                                    reader.unread(buffer[--count].code)
+                                }
+                                val block = String(buffer, 0, count).replace("\r\n", "\n").replace('\r', '\n')
+                                starts += position
+                                writer.write(block)
+                                if (prefix.length < 256_000) prefix.append(block)
+                                block.forEachIndexed { index, char ->
+                                    if (char == '\n') {
+                                        val heading = line.toString().trim()
+                                        if (lineStart >= 256_000 && laterHeadings.size < 500 && heading.length <= 80 && readerChapter.matches(heading)) {
+                                            laterHeadings += ReaderTocEntry(lineStart, heading)
+                                        }
+                                        line.clear()
+                                        lineStart = position + index + 1
+                                    } else if (line.length <= 80) {
+                                        line.append(char)
+                                    }
+                                }
+                                position += block.length
+                                if (!previewPublished && position >= 24_000) {
+                                    writer.flush()
+                                    val preview = ReaderDocument(cache, position, starts.toIntArray(), emptyList(), complete = false)
+                                    withContext(Dispatchers.Main) { document = preview }
+                                    previewPublished = true
+                                }
+                            }
+                            val contents = readContents(prefix.toString()) + laterHeadings
+                            writer.flush()
+                            val loaded = ReaderDocument(cache, position, starts.toIntArray(), contents.distinctBy { it.index }, complete = true)
+                            withContext(Dispatchers.Main) { document = loaded }
+                        }
                     }
-                    output.toByteArray()
-                } ?: throw IOException("无法读取这个 TXT 文件，请检查文件权限")
-                makeReaderDocument(decodeText(bytes))
+                }
             }
+            awaitCancellation()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            document = null
             error = failure.message ?: "文件读取失败"
+        } finally {
+            cacheFile?.delete()
         }
     }
 
     fun jumpTo(offset: Int, toEnd: Boolean = false, preview: Boolean = false) {
         val book = document ?: return
-        if (book.text.isEmpty()) return
-        val target = offset.coerceIn(0, book.text.lastIndex)
+        if (book.length == 0) return
+        val target = offset.coerceIn(0, (book.length - 1))
         val index = book.blockIndexAt(target)
         seekJob?.cancel()
         seekJob = scope.launch {
             scroll.scrollToItem(index)
             if (preview) return@launch
             val layout = withTimeoutOrNull(750L) {
-                snapshotFlow { blockLayouts[index] }.filterNotNull().first()
+                snapshotFlow { blockLayouts[index] }.filterNotNull().first { it.layoutInput.text.isNotEmpty() }
             }
             if (layout != null && layout.layoutInput.text.isNotEmpty()) {
                 val localOffset = (target - book.starts[index]).coerceAtMost(layout.layoutInput.text.lastIndex)
@@ -132,7 +189,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     val readingOffset by remember(document) {
         derivedStateOf {
             val book = document ?: return@derivedStateOf 0
-            if (scroll.canScrollBackward && !scroll.canScrollForward) return@derivedStateOf book.text.length
+            if (scroll.canScrollBackward && !scroll.canScrollForward) return@derivedStateOf book.length
             val index = scroll.firstVisibleItemIndex
             val start = book.starts.getOrNull(index) ?: return@derivedStateOf 0
             val layout = blockLayouts[index] ?: return@derivedStateOf start
@@ -163,8 +220,8 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                     ) {
                         IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                         Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextButton(enabled = document != null, onClick = { showContents = true }) { Text("目录") }
-                        IconButton(enabled = document != null, onClick = { showSearch = true }) {
+                        TextButton(enabled = document?.complete == true, onClick = { showContents = true }) { Text("目录") }
+                        IconButton(enabled = document?.complete == true, onClick = { showSearch = true }) {
                             Icon(Icons.Default.Search, "搜索正文")
                         }
                         IconButton(onClick = { showSettings = !showSettings }) {
@@ -176,7 +233,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                         when {
                             error != null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(28.dp), color = Color(0xFF7B392F))
                             book == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = readerMuted)
-                            book.text.isEmpty() -> Text("这个文件没有正文", Modifier.align(Alignment.Center), color = readerMuted)
+                            book.length == 0 -> Text("这个文件没有正文", Modifier.align(Alignment.Center), color = readerMuted)
                             else -> LazyColumn(
                                 state = scroll,
                                 modifier = Modifier.fillMaxSize(),
@@ -184,11 +241,17 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                             ) {
                                 items(count = book.starts.size) { index ->
                                     val start = book.starts[index]
-                                    val end = book.starts.getOrNull(index + 1) ?: book.text.length
-                                    val displayEnd = if (index < book.starts.lastIndex && book.text[end - 1] == '\n') end - 1 else end
-                                    val body = remember(book, index, selectedMatch) {
+                                    val end = book.starts.getOrNull(index + 1) ?: book.length
+                                    val block by produceState("", book.file, start, end) {
+                                        value = withContext(Dispatchers.IO) {
+                                            try { book.read(start, end) } catch (_: IOException) { "" }
+                                        }
+                                    }
+                                    val display = if (index < book.starts.lastIndex) block.removeSuffix("\n") else block
+                                    val displayEnd = start + display.length
+                                    val body = remember(display, start, selectedMatch) {
                                         buildAnnotatedString {
-                                            append(book.text.substring(start, displayEnd))
+                                            append(display)
                                             selectedMatch?.let { match ->
                                                 val from = maxOf(start, match.start)
                                                 val to = minOf(displayEnd, match.end)
@@ -230,8 +293,8 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                             }
                         }
                     }
-                    if (book != null && book.text.isNotEmpty()) {
-                        val progress = seekProgress ?: (readingOffset.toFloat() / book.text.length).coerceIn(0f, 1f)
+                    if (showSettings && book?.complete == true && book.length > 0) {
+                        val progress = seekProgress ?: (readingOffset.toFloat() / book.length).coerceIn(0f, 1f)
                         Row(
                             Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 64.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -240,10 +303,10 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                                 value = progress,
                                 onValueChange = {
                                     seekProgress = it
-                                    jumpTo((it * book.text.length).roundToInt(), preview = true)
+                                    jumpTo((it * book.length).roundToInt(), preview = true)
                                 },
                                 onValueChangeFinished = {
-                                    seekProgress?.let { jumpTo((it * book.text.length).roundToInt(), toEnd = it == 1f) }
+                                    seekProgress?.let { jumpTo((it * book.length).roundToInt(), toEnd = it == 1f) }
                                 },
                                 enabled = book.starts.size > 1 || scroll.canScrollForward || scroll.canScrollBackward,
                                 modifier = Modifier.weight(1f).semantics { contentDescription = "阅读进度" },
@@ -297,7 +360,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                 }
                 if (showSearch) {
                     document?.let { book ->
-                        ReaderSearch(book.text, query, { query = it }, { showSearch = false }) { match ->
+                        ReaderSearch(book, query, { query = it }, { showSearch = false }) { match ->
                             showSearch = false
                             selectedMatch = match
                             jumpTo(match.start)
@@ -311,30 +374,19 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
 
 @Composable
 private fun ReaderSearch(
-    body: String,
+    book: ReaderDocument,
     query: String,
     onQuery: (String) -> Unit,
     onClose: () -> Unit,
     onMatch: (ReaderMatch) -> Unit,
 ) {
-    val term = query.trim()
+    val term = query.trim().take(256)
     val focusRequester = remember { FocusRequester() }
     val result = key(term) {
-        produceState<List<ReaderMatch>?>(null, body, term) {
+        produceState<List<ReaderMatch>?>(null, book, term) {
             if (term.isBlank()) return@produceState
             delay(150)
-            value = withContext(Dispatchers.Default) {
-                buildList {
-                    var cursor = 0
-                    while (size <= 500) {
-                        val start = body.indexOf(term, cursor, ignoreCase = true)
-                        if (start < 0) break
-                        val end = start + term.length
-                        add(ReaderMatch(start, end))
-                        cursor = end
-                    }
-                }
-            }
+            value = withContext(Dispatchers.IO) { book.search(term) }
         }.value
     }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
@@ -361,17 +413,10 @@ private fun ReaderSearch(
             key(term) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     items(result.orEmpty().take(500), key = { it.start }) { match ->
-                        val snippet = remember(body, match) {
+                        val snippet = remember(match) {
                             buildAnnotatedString {
-                                val from = (match.start - 32).coerceAtLeast(0)
-                                val to = (match.end + 64).coerceAtMost(body.length)
-                                if (from > 0) append("…")
-                                append(body.substring(from, match.start).replace('\n', ' '))
-                                val highlightStart = length
-                                append(body.substring(match.start, match.end).replace('\n', ' '))
-                                addStyle(SpanStyle(background = readerHighlight), highlightStart, length)
-                                append(body.substring(match.end, to).replace('\n', ' '))
-                                if (to < body.length) append("…")
+                                append(match.snippet)
+                                addStyle(SpanStyle(background = readerHighlight), match.highlightStart, match.highlightStart + match.end - match.start)
                             }
                         }
                         Text(
@@ -389,53 +434,93 @@ private fun ReaderSearch(
     }
 }
 
-private data class ReaderMatch(val start: Int, val end: Int)
+private data class ReaderMatch(val start: Int, val end: Int, val snippet: String, val highlightStart: Int)
 private data class ReaderTocEntry(val index: Int, val title: String)
-private data class ReaderDocument(val text: String, val starts: IntArray, val contents: List<ReaderTocEntry>) {
+private data class ReaderDocument(
+    val file: File, val length: Int, val starts: IntArray, val contents: List<ReaderTocEntry>, val complete: Boolean,
+) {
     fun blockIndexAt(offset: Int): Int {
         val position = starts.binarySearch(offset)
         return if (position >= 0) position else (-position - 2).coerceAtLeast(0)
     }
+
+    fun read(from: Int, to: Int): String = RandomAccessFile(file, "r").use { it.readText(from, to) }
+
+    suspend fun search(term: String): List<ReaderMatch> = RandomAccessFile(file, "r").use { input ->
+        buildList {
+            var cursor = 0
+            while (cursor < length && size <= 500) {
+                currentCoroutineContext().ensureActive()
+                val next = minOf(cursor + 32_768, length)
+                val window = input.readText(cursor, minOf(next + term.length - 1, length))
+                var index = window.indexOf(term, ignoreCase = true)
+                var resume = next
+                while (index >= 0 && cursor + index < next && size <= 500) {
+                    val start = cursor + index
+                    val end = start + term.length
+                    val from = (start - 32).coerceAtLeast(0)
+                    val to = minOf(end + 64, length)
+                    val snippet = input.readText(from, to).replace('\n', ' ')
+                    add(ReaderMatch(start, end, snippet, start - from))
+                    index = window.indexOf(term, startIndex = index + term.length, ignoreCase = true)
+                    resume = maxOf(resume, end)
+                }
+                cursor = resume
+            }
+        }
+    }
 }
 
-private fun makeReaderDocument(raw: String): ReaderDocument {
-    val text = raw.replace("\r\n", "\n").replace('\r', '\n')
-    val lines = mutableListOf<String>()
-    val lineStarts = mutableListOf<Int>()
-    Regex("[^\n]+").findAll(text).forEach { line ->
-        val trimmed = line.value.trim()
-        if (trimmed.isNotEmpty()) {
-            lines += trimmed
-            lineStarts += line.range.first
-        }
-    }
-    val contents = buildTableOfContents(lines).map { it.copy(index = lineStarts[it.index]) }
-    val anchors = contents.map { it.index }.iterator()
-    var nextHeading = if (anchors.hasNext()) anchors.next() else text.length
-    val starts = mutableListOf<Int>()
-    var start = 0
-    while (start < text.length) {
-        starts += start
-        while (nextHeading <= start && anchors.hasNext()) nextHeading = anchors.next()
-        if (nextHeading <= start) nextHeading = text.length
-        val limit = minOf(start + 800, text.length, nextHeading)
-        var end = limit
-        if (limit < text.length && limit != nextHeading) {
-            val floor = start + 400
-            while (end > floor && text[end - 1] != '\n') end--
-            if (end <= floor) end = limit
-            if (text[end].isLowSurrogate() && text[end - 1].isHighSurrogate()) end--
-        }
-        start = end
-    }
-    return ReaderDocument(text, starts.toIntArray(), contents)
+private fun RandomAccessFile.readText(from: Int, to: Int): String {
+    seek(from * 2L)
+    val bytes = ByteArray((to - from) * 2)
+    readFully(bytes)
+    return bytes.toString(Charsets.UTF_16BE)
 }
+
+private fun detectReaderCharset(input: java.io.BufferedInputStream): Charset {
+    input.mark(8192)
+    val sample = ByteArray(8192)
+    var count = 0
+    while (count < sample.size) {
+        val read = input.read(sample, count, sample.size - count)
+        if (read < 0) break
+        count += read
+    }
+    input.reset()
+    val bytes = sample.copyOf(count)
+    val bom = when {
+        bytes.startsWith(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())) -> Charsets.UTF_8 to 3
+        bytes.startsWith(byteArrayOf(0xFF.toByte(), 0xFE.toByte())) -> Charsets.UTF_16LE to 2
+        bytes.startsWith(byteArrayOf(0xFE.toByte(), 0xFF.toByte())) -> Charsets.UTF_16BE to 2
+        else -> null
+    }
+    if (bom != null) {
+        input.skip(bom.second.toLong())
+        return bom.first
+    }
+    val evenZeros = bytes.indices.count { it % 2 == 0 && bytes[it] == 0.toByte() }
+    val oddZeros = bytes.indices.count { it % 2 != 0 && bytes[it] == 0.toByte() }
+    if (oddZeros > 4 && oddZeros > evenZeros * 4) return Charsets.UTF_16LE
+    if (evenZeros > 4 && evenZeros > oddZeros * 4) return Charsets.UTF_16BE
+    val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+    val result = decoder.decode(ByteBuffer.wrap(bytes), java.nio.CharBuffer.allocate(count), count < sample.size)
+    return if (result.isError) Charset.forName("GB18030") else Charsets.UTF_8
+}
+
+private fun readContents(text: String): List<ReaderTocEntry> {
+    val matches = Regex("[^\n]+").findAll(text).filter { it.value.isNotBlank() }.toList()
+    return buildTableOfContents(matches.map { it.value.trim() }).map { entry ->
+        entry.copy(index = matches[entry.index].range.first)
+    }
+}
+
+private val readerChapter = Regex("^(第[零〇一二两三四五六七八九十百千万\\d]+[章节回卷篇部集].{0,80}|卷[之第]?[零〇一二两三四五六七八九十百千万\\d]+[：:].{0,80}|[一二三四五六七八九十]+[.、． ]+.{1,90}|序章|楔子|前言|后记|附录|Chapter\\s+[\\dIVXLC]+.*|Part\\s+[\\dIVXLC]+.*|\\d{1,4}[.、． ]+\\S.{0,80})$", RegexOption.IGNORE_CASE)
 
 private fun buildTableOfContents(paragraphs: List<String>): List<ReaderTocEntry> {
-    val chapter = Regex("^(第[零〇一二两三四五六七八九十百千万\\d]+[章节回卷篇部集].{0,80}|卷[之第]?[零〇一二两三四五六七八九十百千万\\d]+[：:].{0,80}|[一二三四五六七八九十]+[.、． ]+.{1,90}|序章|楔子|前言|后记|附录|Chapter\\s+[\\dIVXLC]+.*|Part\\s+[\\dIVXLC]+.*|\\d{1,4}[.、． ]+\\S.{0,80})$", RegexOption.IGNORE_CASE)
     val recognized = paragraphs.mapIndexedNotNull { index, line ->
         val title = line.trim().removePrefix("#").trim()
-        if (title.length <= 80 && chapter.matches(title)) ReaderTocEntry(index, title) else null
+        if (title.length <= 80 && readerChapter.matches(title)) ReaderTocEntry(index, title) else null
     }
     val marker = paragraphs.indexOfFirst { it.length <= 60 && it.contains("目录") || it.length <= 60 && it.contains("目錄") }
     val indexed = mutableListOf<ReaderTocEntry>()
@@ -465,23 +550,6 @@ private fun buildTableOfContents(paragraphs: List<String>): List<ReaderTocEntry>
             }
     }
     return (indexed + recognized).distinctBy { it.index }.sortedBy { it.index }.take(500)
-}
-
-private fun decodeText(bytes: ByteArray): String {
-    val (charset, offset) = when {
-        bytes.startsWith(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())) -> Charsets.UTF_8 to 3
-        bytes.startsWith(byteArrayOf(0xFF.toByte(), 0xFE.toByte())) -> Charsets.UTF_16LE to 2
-        bytes.startsWith(byteArrayOf(0xFE.toByte(), 0xFF.toByte())) -> Charsets.UTF_16BE to 2
-        else -> null to 0
-    }
-    if (charset != null) return charset.decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset)).toString().removePrefix("\uFEFF")
-    val utf8 = runCatching {
-        Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-    }.getOrNull()
-    if (utf8 != null) return utf8.removePrefix("\uFEFF")
-    val utf16 = if (bytes.size > 3 && bytes.take(32).count { it == 0.toByte() } > 4) Charsets.UTF_16LE else null
-    return (utf16 ?: Charset.forName("GB18030")).decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
 }
 
 private fun ByteArray.startsWith(prefix: ByteArray): Boolean = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
