@@ -165,6 +165,8 @@ class FloatingAssistantService : Service() {
         var derivedAudioFailed = 0
         var selectedText = true
         var exportText = ""
+        var shareCaption = ""
+        var readingBody = false
         val feedback = label("", 14f, 0xffc0cee2.toInt()).apply { visibility = View.GONE }
         fun showFeedback(message: String) {
             feedback.text = message
@@ -181,6 +183,9 @@ class FloatingAssistantService : Service() {
                 publicPage = null
                 linkReadFailed = false
                 derivedAudioFailed = 0
+                shareCaption = link.text.toString().replace(value, "").trim()
+                readingBody = true
+                selectedText = true
                 link.setText(value)
                 refreshResults?.invoke()
                 lookup = scope.launch {
@@ -193,7 +198,7 @@ class FloatingAssistantService : Service() {
                     }
                     publicPage = initial
                     refreshResults?.invoke()
-                    if (initial?.media?.containsValue("视频") != true) {
+                    if (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value) {
                         showFeedback("正在读取网页播放器…")
                         val rendered = try {
                             inspectRenderedPage(browserHost, value) { current, total ->
@@ -206,15 +211,17 @@ class FloatingAssistantService : Service() {
                         }
                         if (rendered != null) {
                             publicPage = PublicPage(
-                                rendered.text.ifBlank { initial?.text.orEmpty() },
+                                mergePageText(rendered.text, initial?.text.orEmpty()),
                                 initial?.media.orEmpty() + rendered.media,
                                 rendered.appOnly || initial?.appOnly == true,
+                                (initial?.links.orEmpty() + rendered.links).distinct(),
                             )
                         }
                         linkReadFailed = initial == null && rendered == null
                         refreshResults?.invoke()
                     }
                     val page = publicPage
+                    readingBody = false
                     val videos = page?.media.orEmpty().filterValues { it == "视频" }.keys
                     if (page != null && videos.isNotEmpty()) {
                         val found = page.media.toMutableMap()
@@ -236,6 +243,7 @@ class FloatingAssistantService : Service() {
                     refreshResults?.invoke()
                     showFeedback(when {
                         linkReadFailed -> "读取链接失败"
+                        page?.text.isNullOrBlank() -> "网页未提供可读正文，请检查采集结果"
                         derivedAudioFailed > 0 -> "解析完成，$derivedAudioFailed 个视频未能分离音轨"
                         else -> "解析完成"
                     })
@@ -279,9 +287,10 @@ class FloatingAssistantService : Service() {
             selected.clear()
             list.removeAllViews()
             val links = Regex("https?://[^\\s<>\"“”]+", RegexOption.IGNORE_CASE)
-                .findAll(currentPageText).mapNotNull { webLink(it.value.trimEnd('.', ',', ')', '，', '。')) }.toList()
-            val candidates = (publicPage?.media?.keys.orEmpty() + links + listOfNotNull(webLink(link.text.toString().trim()))).distinct().take(60)
-            val body = publicPage?.text ?: currentPageText
+                .findAll(listOf(link.text.toString(), currentPageText, publicPage?.text.orEmpty()).joinToString("\n"))
+                .mapNotNull { webLink(it.value.trimEnd('.', ',', ')', '，', '。', '）', '】', '！', '；')) }.toList()
+            val candidates = (publicPage?.media?.keys.orEmpty() + links + publicPage?.links.orEmpty().mapNotNull(::webLink)).distinct()
+            val body = if (publicPage == null && !readingBody && !linkReadFailed) currentPageText else mergePageText(publicPage?.text.orEmpty(), shareCaption)
             exportText = body
             val textContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             textBox = if (body.isBlank()) null else CheckBox(this).apply {
@@ -296,7 +305,7 @@ class FloatingAssistantService : Service() {
             }
             textContent.addView(label(body.ifBlank { "未发现可读文字" }, 14f, Color.WHITE))
             list.addView(contentCard("正文文字", "${body.length} 字", textContent))
-            listOf("视频", "图片", "音频").forEach { category ->
+            listOf("视频", "图片", "音频", "链接").forEach { category ->
                 val matches = candidates.filter { (publicPage?.media?.get(it) ?: mediaCategory(it)) == category }
                 val items = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 matches.forEach { url ->
@@ -331,6 +340,7 @@ class FloatingAssistantService : Service() {
         var exporting = false
         bottom.addView(action("存入打包库") {
             if (exporting) return@action
+            if (readingBody) { showFeedback("网页正文读取中，完成后再存入"); return@action }
             val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
             val media = selected.filterValues { it.isChecked }.keys.map { url ->
                 CaptureMedia(url, publicPage?.media?.get(url) ?: mediaCategory(url), captureDownloadName(Uri.parse(url)))
@@ -346,7 +356,7 @@ class FloatingAssistantService : Service() {
                 try {
                     val result = saveCapturePackage(applicationContext, body, media)
                     val counts = result.counts
-                    showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]}")
+                    showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]} · 链接 ${counts["link"]}")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -357,7 +367,9 @@ class FloatingAssistantService : Service() {
             }
         }, LinearLayout.LayoutParams(-2, dp(54)))
         bottom.addView(action("批量下载") {
-            val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
+            val chosen = selected.filterValues { it.isChecked }.keys
+            val (linksToSave, urls) = chosen.partition { (publicPage?.media?.get(it) ?: mediaCategory(it)) == "链接" }
+            val body = (listOfNotNull(exportText.takeIf { textBox?.isChecked == true }) + linksToSave).joinToString("\n")
             if (body.isNotBlank()) scope.launch {
                 showFeedback("正在保存正文…")
                 try {
@@ -369,7 +381,7 @@ class FloatingAssistantService : Service() {
                     showFeedback("正文 TXT 保存失败")
                 }
             }
-            val urls = selected.filterValues { it.isChecked }.keys
+
             val localAudio = urls.map(Uri::parse).filter { it.scheme == "file" }
             if (localAudio.isNotEmpty()) scope.launch {
                 var saved = 0
@@ -564,6 +576,7 @@ class FloatingAssistantService : Service() {
         @Volatile var onPageUpdated: (() -> Unit)? = null
     }
 }
+
 
 
 
