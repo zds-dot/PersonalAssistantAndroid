@@ -107,27 +107,25 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
         }
     }
 
-    fun jumpTo(offset: Int, toEnd: Boolean = false) {
+    fun jumpTo(offset: Int, toEnd: Boolean = false, preview: Boolean = false) {
         val book = document ?: return
         if (book.text.isEmpty()) return
         val target = offset.coerceIn(0, book.text.lastIndex)
         val index = book.blockIndexAt(target)
         seekJob?.cancel()
         seekJob = scope.launch {
-            try {
-                scroll.scrollToItem(index)
-                val layout = withTimeoutOrNull(750L) {
-                    snapshotFlow { blockLayouts[index] }.filterNotNull().first()
-                }
-                if (layout != null && layout.layoutInput.text.isNotEmpty()) {
-                    val localOffset = (target - book.starts[index]).coerceAtMost(layout.layoutInput.text.lastIndex)
-                    val line = layout.getLineForOffset(localOffset)
-                    val top = if (toEnd) layout.size.height else layout.getLineTop(line).roundToInt()
-                    if (top > 0) scroll.scrollToItem(index, top)
-                }
-            } finally {
-                seekProgress = null
+            scroll.scrollToItem(index)
+            if (preview) return@launch
+            val layout = withTimeoutOrNull(750L) {
+                snapshotFlow { blockLayouts[index] }.filterNotNull().first()
             }
+            if (layout != null && layout.layoutInput.text.isNotEmpty()) {
+                val localOffset = (target - book.starts[index]).coerceAtMost(layout.layoutInput.text.lastIndex)
+                val line = layout.getLineForOffset(localOffset)
+                val top = if (toEnd) layout.size.height else layout.getLineTop(line).roundToInt()
+                if (top > 0) scroll.scrollToItem(index, top)
+            }
+            seekProgress = null
         }
     }
 
@@ -235,16 +233,19 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                     if (book != null && book.text.isNotEmpty()) {
                         val progress = seekProgress ?: (readingOffset.toFloat() / book.text.length).coerceIn(0f, 1f)
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 30.dp),
+                            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 64.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Slider(
                                 value = progress,
-                                onValueChange = { seekProgress = it },
+                                onValueChange = {
+                                    seekProgress = it
+                                    jumpTo((it * book.text.length).roundToInt(), preview = true)
+                                },
                                 onValueChangeFinished = {
                                     seekProgress?.let { jumpTo((it * book.text.length).roundToInt(), toEnd = it == 1f) }
                                 },
-                                enabled = scroll.canScrollForward || scroll.canScrollBackward,
+                                enabled = book.starts.size > 1 || scroll.canScrollForward || scroll.canScrollBackward,
                                 modifier = Modifier.weight(1f).semantics { contentDescription = "阅读进度" },
                             )
                             Text((progress * 100).toInt().toString() + "%", Modifier.width(46.dp).padding(start = 8.dp), color = readerMuted)
