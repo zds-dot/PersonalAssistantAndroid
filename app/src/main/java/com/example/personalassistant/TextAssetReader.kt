@@ -3,14 +3,16 @@ package com.example.personalassistant
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,6 +24,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.personalassistant.data.Asset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -36,6 +39,12 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     var showSettings by remember { mutableStateOf(false) }
     var text by remember(asset.uri) { mutableStateOf<String?>(null) }
     var error by remember(asset.uri) { mutableStateOf<String?>(null) }
+    var showContents by rememberSaveable(asset.uri) { mutableStateOf(false) }
+    val paragraphs = remember(text) { text?.split(Regex("\\r?\\n+")).orEmpty().map(String::trim).filter(String::isNotEmpty) }
+    val contents = remember(paragraphs) { buildTableOfContents(paragraphs) }
+    val headingIndices = remember(contents) { contents.map { it.index }.toSet() }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(asset.uri) {
         text = null
@@ -50,7 +59,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                         val count = input.read(buffer)
                         if (count < 0) break
                         total += count
-                        require(total <= 32 * 1024 * 1024) { "文件超过 32 MB，暂时无法在阅读器中打开" }
+                        require(total <= 16 * 1024 * 1024) { "文件超过 16 MB，暂时无法安全载入阅读器" }
                         output.write(buffer, 0, count)
                     }
                 } ?: throw java.io.IOException("无法读取这个 TXT 文件，请检查文件权限")
@@ -77,16 +86,60 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
-                        text != null -> Text(
-                            text = text!!,
-                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 26.dp, vertical = 24.dp),
-                            color = Color(0xFF302D27),
-                            fontSize = fontSize.sp,
-                            lineHeight = (fontSize * 1.85f).sp,
-                            letterSpacing = 0.35.sp,
-                        )
+                        text != null -> LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 24.dp),
+                        ) {
+                            itemsIndexed(paragraphs) { index, paragraph ->
+                                val isHeading = index in headingIndices
+                                Text(
+                                    text = paragraph,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = if (isHeading) 18.dp else 15.dp),
+                                    color = Color(0xFF302D27),
+                                    fontSize = (fontSize * if (isHeading) 1.12f else 1f).sp,
+                                    lineHeight = (fontSize * 1.85f).sp,
+                                    letterSpacing = 0.35.sp,
+                                    fontWeight = if (isHeading) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                                )
+                            }
+                        }
                         error != null -> Text(error!!, Modifier.align(Alignment.Center).padding(28.dp), color = Color(0xFF7B392F))
                         else -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF82765D))
+                    }
+                    if (showContents) {
+                        Surface(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 560.dp),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            shadowElevation = 12.dp,
+                            color = pageColors[colorIndex],
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("目录", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                                    Text("${contents.size} 章", color = Color(0xFF716A5C), style = MaterialTheme.typography.labelMedium)
+                                    TextButton(onClick = { showContents = false }) { Text("收起") }
+                                }
+                                if (contents.isEmpty()) {
+                                    Text("暂时没有识别到章节标题", Modifier.padding(vertical = 18.dp), color = Color(0xFF716A5C))
+                                } else {
+                                    LazyColumn(Modifier.heightIn(max = 470.dp)) {
+                                        itemsIndexed(contents) { _, entry ->
+                                            TextButton(
+                                                onClick = {
+                                                    showContents = false
+                                                    scope.launch { listState.animateScrollToItem(entry.index) }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                            ) {
+                                                Text(entry.title, Modifier.fillMaxWidth(), maxLines = 2, color = Color(0xFF302D27))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (showSettings) {
@@ -108,17 +161,49 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                         }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("TXT 阅读", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
-                    Text("${fontSize.toInt()} 号字", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
+                if (text != null) {
+                    val lastIndex = (paragraphs.size - 1).coerceAtLeast(0)
+                    val currentIndex = listState.firstVisibleItemIndex.coerceIn(0, lastIndex)
+                    val pageSize = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+                    val lastPage = ((paragraphs.size + pageSize - 1) / pageSize - 1).coerceAtLeast(0)
+                    val currentPage = (currentIndex / pageSize).coerceAtMost(lastPage)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showContents = true }) { Text("目录") }
+                        Slider(
+                            value = if (lastPage == 0) 0f else currentPage.toFloat() / lastPage,
+                            onValueChange = { target -> scope.launch { listState.scrollToItem((target * lastPage).toInt().coerceIn(0, lastIndex)) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("${currentPage + 1}/${lastPage + 1}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF716A5C))
+                    }
+                    Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(enabled = currentPage > 0, onClick = {
+                            scope.launch { listState.animateScrollToItem((currentIndex - pageSize).coerceAtLeast(0)) }
+                        }) { Text("‹ 上一页") }
+                        Text("${fontSize.toInt()} 号字", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
+                        TextButton(enabled = currentPage < lastPage, onClick = {
+                            scope.launch { listState.animateScrollToItem((currentIndex + pageSize).coerceAtMost(lastIndex)) }
+                        }) { Text("下一页 ›") }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("TXT 阅读", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
+                    }
                 }
             }
         }
     }
+}
+
+private data class ReaderTocEntry(val index: Int, val title: String)
+
+private fun buildTableOfContents(paragraphs: List<String>): List<ReaderTocEntry> {
+    val chapter = Regex("^(第[零〇一二两三四五六七八九十百千万\\d]+[章节回卷篇部集].{0,60}|卷[之第]?[零〇一二两三四五六七八九十百千万\\d]+[：:].{0,60}|序章|楔子|前言|后记|附录|Chapter\\s+[\\dIVXLC]+.*|Part\\s+[\\dIVXLC]+.*|\\d{1,4}[.、]\\s*\\S.{0,40})$", RegexOption.IGNORE_CASE)
+    val recognized = paragraphs.mapIndexedNotNull { index, line ->
+        val title = line.trim().removePrefix("#").trim()
+        if (title.length <= 80 && chapter.matches(title)) ReaderTocEntry(index, title) else null
+    }
+    return recognized.distinctBy { it.title }.take(500)
 }
 
 private fun decodeText(bytes: ByteArray): String {
