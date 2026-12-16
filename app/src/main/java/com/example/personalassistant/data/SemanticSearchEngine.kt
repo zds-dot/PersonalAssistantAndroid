@@ -89,9 +89,9 @@ class SemanticSearchEngine(
             if (existing.isNotEmpty()) dao.deleteChunksFor(asset.id)
             return@withContext false
         }
-        if (existing.isNotEmpty() && existing.joinToString("") { it.text } == text.replace("\n", "")) return@withContext false // unchanged
         val chunks = splitChunks(text)
         if (chunks.isEmpty()) return@withContext false
+        if (existing.map { it.text } == chunks) return@withContext false // unchanged
         val vectors = ArrayList<AssetChunk>(chunks.size)
         for ((i, chunk) in chunks.withIndex()) {
             currentCoroutineContext().ensureActive()
@@ -107,16 +107,19 @@ class SemanticSearchEngine(
     suspend fun indexPending(limit: Int = 500): Int = withContext(Dispatchers.IO) {
         if (!engine.isModelPresent()) return@withContext 0
         var indexed = 0
-        val assets = (dao.assetsWithEmbeddableText() + dao.imagesWithDescription(limit)).distinctBy { it.id }
-        val already = HashMap<Long, String>()
-        for (c in dao.allChunks()) already[c.assetId] = (already[c.assetId] ?: "") + c.text
+        // Load the complete, lightweight candidate list. Limiting this SQL query to the newest
+        // images can permanently starve older OCR results once the library grows past that limit.
+        val assets = (dao.assetsWithEmbeddableText() + dao.imagesWithDescription()).distinctBy { it.id }
+        val already = dao.allChunks().groupBy { it.assetId }.mapValues { (_, chunks) ->
+            chunks.sortedBy { it.chunkIndex }.map { it.text }
+        }
         for (asset in assets) {
             currentCoroutineContext().ensureActive()
             if (indexed >= limit) break
             val text = embeddingTextFor(asset)
             if (text.isBlank()) continue
             val stored = already[asset.id]
-            if (stored != null && stored == text.replace("\n", "")) continue // unchanged text -> skip
+            if (stored != null && stored == splitChunks(text)) continue // unchanged text -> skip
             if (indexAsset(asset)) indexed++
         }
         indexed
@@ -167,7 +170,7 @@ class SemanticSearchEngine(
     suspend fun indexedCount(): Int = dao.indexedAssetCount()
 
     /** Number of candidate assets that could be embedded (text-bearing files + described images). */
-    suspend fun candidateCount(): Int = dao.assetsWithEmbeddableText().size + dao.imagesWithDescription(2000).size
+    suspend fun candidateCount(): Int = dao.assetsWithEmbeddableText().size + dao.imagesWithDescription().size
 
     private fun f32ToBytes(v: FloatArray): ByteArray {
         val bb = ByteBuffer.allocate(v.size * 4).order(ByteOrder.LITTLE_ENDIAN)

@@ -43,7 +43,9 @@ class SemanticIndexWorker(context: Context, parameters: WorkerParameters) : Coro
             val request = OneTimeWorkRequestBuilder<SemanticIndexWorker>()
                 .setInputData(workDataOf(KEY_LIMIT to limit))
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.KEEP, request)
+            // OCR can finish while an older index job is still running. APPEND_OR_REPLACE
+            // guarantees a fresh pass is queued instead of silently dropping the OCR results.
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
 
         fun cancel(context: Context) {

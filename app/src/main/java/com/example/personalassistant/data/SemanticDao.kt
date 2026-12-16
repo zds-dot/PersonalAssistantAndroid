@@ -62,8 +62,8 @@ interface SemanticDao {
     suspend fun assetsWithEmbeddableText(): List<Asset>
 
     /** Images that carry a description/note/label worth embedding. */
-    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (length(imageDescription) > 0 OR length(note) > 0 OR length(COALESCE(userLabel,'')) > 0) ORDER BY modifiedAt DESC LIMIT :limit")
-    suspend fun imagesWithDescription(limit: Int): List<Asset>
+    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (length(imageDescription) > 0 OR length(note) > 0 OR length(COALESCE(userLabel,'')) > 0) ORDER BY modifiedAt ASC")
+    suspend fun imagesWithDescription(): List<Asset>
 
     @Query("SELECT * FROM assets WHERE id IN (:ids)")
     suspend fun assetsByIds(ids: List<Long>): List<Asset>
