@@ -139,7 +139,13 @@ private fun decodeChatMessage(item: JSONObject): ChatMessage {
     val text = item.optString("text")
     // This was a transient configuration prompt from the API-first build. It becomes stale after
     // switching providers, so remove it during restore rather than showing incorrect instructions.
-    val normalizedText = if (!isUser && text.startsWith("云端 API 优先模式已开启")) "" else text
+    val staleSetupNotice = !isUser && (
+        text.startsWith("云端 API 优先模式已开启") ||
+            text.contains("DeepSeek API 还没有配置密钥") ||
+            text.contains("当前未接入 DeepSeek API") ||
+            text.contains("目前未接入 DeepSeek API")
+        )
+    val normalizedText = if (staleSetupNotice) "" else text
     return ChatMessage(normalizedText, isUser, assets)
 }
 
@@ -363,35 +369,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var editNote by remember { mutableStateOf("") }
     var voiceLauncherCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var showApiDialog by remember { mutableStateOf(false) }
+    var showChannelEditor by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var channelsVersion by remember { mutableStateOf(0) }
     val apiClient = remember { com.example.personalassistant.inference.CompatibleApiClient(context) }
-    var apiProvider by remember { mutableStateOf(apiClient.provider()) }
-    var apiBaseUrl by remember { mutableStateOf(apiClient.baseUrl()) }
-    var apiModel by remember { mutableStateOf(apiClient.model()) }
-    var apiKeyInput by remember { mutableStateOf("") }
+    val connectionState by apiClient.connectionStatus.collectAsState()
     var apiStatus by remember { mutableStateOf("") }
-    var apiBusy by remember { mutableStateOf(false) }
     val modelParameterPrefs = remember { context.getSharedPreferences("model_parameters", android.content.Context.MODE_PRIVATE) }
-    // One-time migration for the previously over-restrictive sampler values. Keep subsequent
-    // user adjustments untouched across launches and app upgrades.
-    if (!modelParameterPrefs.getBoolean("balanced_preset_v1_applied", false)) {
-        modelParameterPrefs.edit()
-            .putFloat("temperature", 0.35f)
-            .putFloat("top_p", 0.90f)
-            .putInt("top_k", 40)
-            .putFloat("min_p", 0.05f)
-            .putFloat("typical_p", 1.0f)
-            .putFloat("repeat_penalty", 1.08f)
-            .putFloat("frequency_penalty", 0f)
-            .putFloat("presence_penalty", 0f)
-            .putInt("penalty_last_n", 64)
-            .putInt("seed", 0)
-            .putInt("max_tokens", 384)
-            .putBoolean("balanced_preset_v1_applied", true)
-            .commit()
-    }
-    var temperature by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(modelParameterPrefs.getFloat("temperature", 0.3f)) }
-    var topP by androidx.compose.runtime.saveable.rememberSaveable { mutableFloatStateOf(modelParameterPrefs.getFloat("top_p", 0.95f)) }
-    var responseBudget by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("max_tokens", 384)) }
+    var responseBudget by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("reply_chars", 0)) }
     var sessions by remember { mutableStateOf(restoreChatSessions(context)) }
     var activeSessionId by androidx.compose.runtime.saveable.rememberSaveable {
         mutableStateOf(context.getSharedPreferences("assistant_chat", android.content.Context.MODE_PRIVATE)
@@ -405,7 +390,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var pendingChatJump by remember { mutableIntStateOf(-1) }
     var showChatDrawer by remember { mutableStateOf(false) }
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
-    var deepReasoning by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
     var useLocalResourceSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(modelParameterPrefs.getBoolean("use_resource_search", true)) }
     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text) {
         val updated = sessions.map { session ->
@@ -509,10 +494,10 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             pendingChatJump = -1
         }
     }
-    LaunchedEffect(temperature, topP, responseBudget, useLocalResourceSearch) {
+    LaunchedEffect(reasoningDepth, responseBudget, useLocalResourceSearch) {
         modelParameterPrefs.edit()
-            .putFloat("temperature", temperature).putFloat("top_p", topP)
-            .putInt("max_tokens", responseBudget).putBoolean("use_resource_search", useLocalResourceSearch).apply()
+            .putInt("api_depth", reasoningDepth)
+            .putInt("reply_chars", responseBudget).putBoolean("use_resource_search", useLocalResourceSearch).apply()
     }
     LaunchedEffect(Unit) { apiClient.setEnabled(true); ImageIndexScheduler.pause(context) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -664,7 +649,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         val message = query.trim()
         if (message.isBlank() || sending) return
         val previousConversation = chatMessages.toList()
-        val recalledConversation = retrieveChatMemory(previousConversation, message)
+
         chatMessages.add(ChatMessage(message, fromUser = true))
         query = ""
         sending = true
@@ -681,33 +666,37 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 val evidence = found.take(8).mapIndexed { index, asset ->
                     "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；大小：${asset.sizeBytes} 字节；备注：${asset.note.ifBlank { "无" }}；图片解析：${asset.imageDescription.ifBlank { "无" }}"
                 }.joinToString("\n")
-                val apiHistory = previousConversation.takeLast(12).joinToString("\n") { item ->
-                    val role = if (item.fromUser) "用户" else "助手"
-                    "$role：${item.text.take(1600)}"
-                }.takeLast(12_000)
-                val depth = if (deepReasoning) "深入分析：先核对需求与资料，综合多条信息后给结论，指出不确定处。" else "常规回答：直接给出简洁结论和必要依据。"
+                val history = previousConversation.filter { it.text.isNotBlank() &&
+                    (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
+                }.map { (if (it.fromUser) "user" else "assistant") to it.text }
                 val prompt = buildString {
-                    append(depth).append('\n')
-                    if (apiHistory.isNotBlank()) append("当前会话最近聊天记录（仅本会话）：\n").append(apiHistory).append("\n")
-                    if (recalledConversation.isNotBlank()) append("更早的相关聊天记忆：\n").append(recalledConversation).append("\n")
-                    if (!useLocalResourceSearch) append("本轮已关闭本地资源库自动调用：不要搜索、引用或暗示已检查本机文件；如用户要找文件，说明可重新开启此开关或手动进入资源库。\n")
-                    if (evidence.isNotBlank()) append("本地资源库搜索结果（仅文本元数据与已生成的图片描述，不含文件本体）：\n").append(evidence).append("\n请结合上下文回答；若用户在找文件，明确列出匹配文件，不要声称已读取其正文或看过未解析的媒体。\n")
-                    append("当前用户消息：").append(message)
+                    when (reasoningDepth) {
+                        1 -> appendLine("请快速核对关键信息。")
+                        2 -> appendLine("请分析要点并说明依据。")
+                        3 -> appendLine("请仔细拆解问题并核对不确定之处。")
+                    }
+                    if (evidence.isNotBlank()) appendLine("本地资源搜索结果（仅元数据）：\n$evidence")
+                    append(message)
                 }
-                if (!apiClient.hasKey()) {
-                    chatMessages.add(ChatMessage("${apiClient.provider().displayName} API 还没有配置密钥。点右上角设置，填写你自己的密钥后即可使用；本应用不会改用本地模型。", fromUser = false, assets = found))
+                if (apiClient.activeChannel() == null) {
+                    chatMessages.add(ChatMessage("还没有选择 API 渠道。点右上角设置，添加 OpenAI 或 Anthropic 兼容接口后即可使用。", fromUser = false, assets = found))
                     return@launch
                 }
                 val replyIndex = chatMessages.size
-                chatMessages.add(ChatMessage("正在请求 ${apiClient.provider().displayName} API…", fromUser = false, assets = found))
-                val answer = apiClient.complete(prompt, responseBudget, temperature, topP, deepReasoning)
+                chatMessages.add(ChatMessage("正在请求 ${apiClient.activeLabel()} API…", fromUser = false, assets = found))
+                val limit = responseBudget
+                val reply = apiClient.complete(if (limit > 0) prompt + "\n回复正文请控制在 ${limit} 字以内。" else prompt, history = history)
+                val answer = if (limit > 0 && reply.codePointCount(0, reply.length) > limit)
+                    reply.substring(0, reply.offsetByCodePoints(0, limit)) else reply
                 chatMessages[replyIndex] = ChatMessage(answer, fromUser = false, assets = found)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 val pendingIndex = chatMessages.indexOfLast { !it.fromUser && it.text.startsWith("正在请求 ") && it.text.endsWith(" API…") }
                 if (pendingIndex >= 0) chatMessages[pendingIndex] = ChatMessage("已停止本轮请求", fromUser = false)
                 throw e
             } catch (e: Exception) {
-                chatMessages.add(ChatMessage("${apiClient.provider().displayName} API 请求失败：${e.message ?: "请求失败"}。本轮没有回退到本地模型。", fromUser = false))
+                val failure = ChatMessage("${apiClient.activeLabel()} API 请求失败：${e.message ?: "请求失败"}", fromUser = false)
+                val pending = chatMessages.indexOfLast { !it.fromUser && it.text.startsWith("正在请求 ") && it.text.endsWith(" API…") }
+                if (pending >= 0) chatMessages[pending] = failure else chatMessages.add(failure)
             }
             finally { sending = false; activeSendJob = null }
         }
@@ -823,7 +812,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
             Column(Modifier.weight(1f)) {
                 Text("个人 AI 助手", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(if (apiClient.hasKey()) "${apiClient.provider().displayName} API · 密钥已保存" else "${apiClient.provider().displayName} API · 需要配置密钥", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(
+                    if (apiClient.activeChannel() == null) "尚未添加 API 渠道"
+                    else "${apiClient.activeLabel()} · ${if (apiClient.hasActiveChannelKey()) connectionState.second else "缺少密钥"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
             }
             IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
             IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
@@ -845,11 +840,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("OFF") }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-                    SegmentedButton(selected = !deepReasoning, onClick = { deepReasoning = false }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("常规") }
-                    SegmentedButton(selected = deepReasoning, onClick = { deepReasoning = true }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("深入") }
-                }
+            Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), horizontalArrangement = Arrangement.End) {
                 IconButton(onClick = {
                     fileQuery = ""
                     searchHistory = true
@@ -857,6 +848,12 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     page = "search"
                 }) {
                     Icon(Icons.Default.Search, "搜索聊天记录", tint = Color(0xFFD32F2F), modifier = Modifier.size(28.dp))
+                }
+            }
+            FilledTonalButton(onClick = { showModelPicker = true }, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                    Text("选择模型", style = MaterialTheme.typography.labelMedium)
+                    Text("${apiClient.activeLabel()} · ${apiClient.activeChannel()?.model ?: "先添加渠道"}", maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleSmall)
                 }
             }
             Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1189,106 +1186,377 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         }
     }
     if (showApiDialog) Dialog(
-        onDismissRequest = { if (!apiBusy) showApiDialog = false },
+        onDismissRequest = { showApiDialog = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        var apiProviderMenu by remember { mutableStateOf(false) }
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("AI API 设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        Text("DeepSeek / Gemini · HTTPS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(enabled = !apiBusy, onClick = { showApiDialog = false }) { Text("关闭") }
-                }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(modifier = Modifier.weight(1f), enabled = !apiBusy, onClick = {
-                        try {
-                            require(apiBaseUrl.startsWith("https://", ignoreCase = true)) { "API 地址必须使用 HTTPS" }
-                            require(apiModel.isNotBlank()) { "请填写模型名称" }
-                            apiClient.setConfig(apiBaseUrl, apiModel)
-                            apiClient.setEnabled(true)
-                            if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput, apiProvider)
-                            apiKeyInput = ""
-                            apiStatus = "设置已保存；聊天只使用此 API，不会回退到本地模型"
-                        } catch (e: Exception) { apiStatus = e.message ?: "保存失败" }
-                    }) { Text("保存") }
-                    FilledTonalButton(modifier = Modifier.weight(1f), enabled = !apiBusy, onClick = {
-                        if (!apiClient.hasKey(apiProvider) && apiKeyInput.isBlank()) {
-                            apiStatus = "还没有 ${apiProvider.displayName} API 密钥。请在下方填写自己的密钥；测试不会发送请求。"
-                        } else {
-                            apiBusy = true
-                            apiStatus = "正在发送一条最小测试请求…"
-                            scope.launch {
-                                try {
-                                    require(apiBaseUrl.startsWith("https://", ignoreCase = true)) { "API 地址必须使用 HTTPS" }
-                                    require(apiModel.isNotBlank()) { "请填写模型名称" }
-                                    apiClient.setConfig(apiBaseUrl, apiModel)
-                                    apiClient.setEnabled(true)
-                                    if (apiKeyInput.isNotBlank()) apiClient.saveKey(apiKeyInput, apiProvider)
-                                    apiKeyInput = ""
-                                    apiStatus = "连接成功：${apiClient.complete("只回复：连接成功", 16, temperature, topP, false).take(100)}"
-                                } catch (e: Exception) { apiStatus = e.message ?: "连接测试失败" }
-                                finally { apiBusy = false }
+        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
+            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
+            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
+            secondaryContainer = Color(0xFF37445F), onSecondaryContainer = Color(0xFFF0F3FA),
+            error = Color(0xFFFFA6A6),
+        )) {
+            Surface(
+                Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))),
+                color = Color.Transparent, contentColor = Color(0xFFE8EDF7),
+            ) {
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("←", modifier = Modifier.clickable { showApiDialog = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
+                        Text("API 渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = {
+                            val channel = apiClient.activeChannel()
+                            if (channel == null) apiStatus = "先添加并选择一个渠道。"
+                            else scope.launch {
+                                apiStatus = "正在测试 ${channel.name}…"
+                                try { apiStatus = "连接成功：${apiClient.complete("只回复：连接成功", 1024).take(80)}" }
+                                catch (e: Exception) { apiStatus = e.message ?: "测试连接失败" }
                             }
-                        }
-                    }) { Text(if (apiBusy) "测试中…" else "测试连接") }
-                }
-                if (apiStatus.isNotBlank()) Text(apiStatus, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                HorizontalDivider()
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp)) {
-                    Text("聊天始终通过这里配置的云端 API 生成回答；本机模型不会加载或作为备用。对话历史与本地资源库命中的文字信息可随请求发送，原始文件和照片不会自动上传。", style = MaterialTheme.typography.bodyMedium)
-                    ExposedDropdownMenuBox(
-                        expanded = apiProviderMenu,
-                        onExpandedChange = { apiProviderMenu = !apiProviderMenu },
-                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = apiProvider.displayName,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("API 服务") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = apiProviderMenu) },
-                            modifier = Modifier.menuAnchor().fillMaxWidth(),
-                        )
-                        ExposedDropdownMenu(expanded = apiProviderMenu, onDismissRequest = { apiProviderMenu = false }) {
-                            com.example.personalassistant.inference.ApiProvider.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = { Text(option.displayName) },
-                                    onClick = {
-                                        apiProviderMenu = false
-                                        apiClient.selectProvider(option)
-                                        apiProvider = option
-                                        apiBaseUrl = apiClient.baseUrl()
-                                        apiModel = apiClient.model()
-                                        apiKeyInput = ""
-                                        apiStatus = "已切换到 ${option.displayName}；密钥分开加密保存，请填写该平台自己的密钥。"
+                        }) { Text("测试连接") }
+                    }
+                    Text("管理你添加的接口和模型", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(
+                        onClick = { showChannelEditor = true },
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 60.dp),
+                        shape = RoundedCornerShape(30.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9EB7FF), contentColor = Color(0xFF17213A)),
+                    ) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
+                    if (apiStatus.isNotBlank()) Text(apiStatus, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    key(channelsVersion) {
+                        val active = apiClient.activeChannel()
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 18.dp)) {
+                            Text("已添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            if (apiClient.channels().isEmpty()) {
+                                Surface(Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Text("这里还没有渠道。添加后即可在聊天中选择模型。", modifier = Modifier.padding(20.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            apiClient.channels().forEach { channel ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).clickable {
+                                        apiClient.selectChannel(channel.id)
+                                        apiStatus = "当前使用：${channel.name} · ${channel.model}"
                                     },
-                                )
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = if (active?.id == channel.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = if (active?.id == channel.id) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                ) {
+                                    Row(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(channel.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                                            Text("${channel.protocol.label} · ${channel.model}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        if (active?.id == channel.id) Text("使用中", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                                        IconButton(onClick = { apiClient.deleteChannel(channel.id); channelsVersion++; apiStatus = "渠道已删除。" }) { Icon(Icons.Default.Delete, "删除渠道") }
+                                    }
+                                }
                             }
                         }
                     }
-                    OutlinedTextField(apiBaseUrl, { apiBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("API 地址") }, supportingText = { Text("默认：${apiProvider.defaultBaseUrl}") })
-                    OutlinedTextField(apiModel, { apiModel = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("模型名称") }, supportingText = { Text("默认：${apiProvider.defaultModel}") })
-                    OutlinedTextField(
-                        apiKeyInput, { apiKeyInput = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true,
-                        label = { Text(if (apiClient.hasKey(apiProvider)) "${apiProvider.displayName} API 密钥（已保存；留空保持原值）" else "${apiProvider.displayName} API 密钥") },
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                    )
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                    Text("本轮回答上限：$responseBudget tokens", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = responseBudget.toFloat(), onValueChange = { responseBudget = ((it / 64f).toInt() * 64).coerceIn(64, 8192) }, valueRange = 64f..8192f, steps = 126)
-                    Text("温度：${"%.2f".format(temperature)}", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..2f)
-                    Text("Top‑P：${"%.2f".format(topP)}", style = MaterialTheme.typography.bodySmall)
-                    Slider(value = topP, onValueChange = { topP = it }, valueRange = 0f..1f)
-                    Text(if (deepReasoning && apiProvider == com.example.personalassistant.inference.ApiProvider.DEEPSEEK) "深入模式会打开 DeepSeek 思考模式；服务端可能忽略温度和 Top‑P。Gemini 当前使用其原生 generateContent 接口。" else "请求会发送温度和 Top‑P；是否生效取决于所选 API 和模型。Gemini 使用原生 generateContent 接口。", modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("不同平台的密钥使用 Android Keystore 分开加密保存。请填写你自己在对应平台创建的密钥；免费额度、模型和参数支持由平台决定。", modifier = Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("填好密钥后点上方‘测试连接’。", modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+    }
+    if (showChannelEditor) Dialog(
+        onDismissRequest = { showChannelEditor = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        var channelName by remember { mutableStateOf("") }
+        var channelProtocol by remember { mutableStateOf(com.example.personalassistant.inference.ApiProtocol.OPENAI) }
+        var channelBaseUrl by remember { mutableStateOf("") }
+        var channelKey by remember { mutableStateOf("") }
+        var channelModel by remember { mutableStateOf("") }
+        var modelOptions by remember { mutableStateOf<List<String>>(emptyList()) }
+        var modelMenu by remember { mutableStateOf(false) }
+        var channelBusy by remember { mutableStateOf(false) }
+        var channelStatus by remember { mutableStateOf("") }
+        var savedChannelId by remember { mutableStateOf<String?>(null) }
+        var showManualModelDialog by remember { mutableStateOf(false) }
+        var manualModelId by remember { mutableStateOf("") }
+        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
+            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
+            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
+            primaryContainer = Color(0xFF6578A5), onPrimaryContainer = Color(0xFFF0F3FA),
+            error = Color(0xFFFFA6A6),
+        )) {
+        Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
+                    Text("添加渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                        color = Color(0x332C374A), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x365F6D82)),
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(channelName, { channelName = it }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), singleLine = true, label = { Text("名称") }, placeholder = { Text("例如：我的网关") }, shape = RoundedCornerShape(22.dp))
+                            Text("兼容协议", modifier = Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium)
+                            Row(Modifier.fillMaxWidth().background(Color(0xFF252D3D), RoundedCornerShape(30.dp)).padding(4.dp)) {
+                                listOf(com.example.personalassistant.inference.ApiProtocol.OPENAI, com.example.personalassistant.inference.ApiProtocol.ANTHROPIC).forEach { protocol ->
+                                    Surface(
+                                        modifier = Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(28.dp)).clickable {
+                                            channelProtocol = protocol
+                                            modelOptions = emptyList()
+                                            channelModel = ""
+                                        },
+                                        shape = RoundedCornerShape(28.dp),
+                                        color = if (channelProtocol == protocol) Color(0xFF5B6271) else Color.Transparent,
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) { Text(protocol.label, style = MaterialTheme.typography.titleMedium, fontWeight = if (channelProtocol == protocol) FontWeight.SemiBold else FontWeight.Normal) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                        color = Color(0x332C374A), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x365F6D82)),
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(channelBaseUrl, { channelBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), singleLine = true, label = { Text("Base URL") }, placeholder = { Text("https://api.example.com/v1") }, supportingText = { Text("请使用服务商提供的 HTTPS 地址") }, shape = RoundedCornerShape(22.dp))
+                            OutlinedTextField(channelKey, { channelKey = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("API Key") }, placeholder = { Text("粘贴密钥") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), shape = RoundedCornerShape(22.dp))
+                            Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                                TextButton(enabled = !channelBusy, onClick = {
+                                    channelBusy = true
+                                    channelStatus = "正在获取模型列表…"
+                                    scope.launch {
+                                        try {
+                                            modelOptions = apiClient.fetchModels(channelProtocol, channelBaseUrl, channelKey)
+                                            channelStatus = if (modelOptions.isEmpty()) "接口已响应，但没有返回模型列表；可手动填写模型 ID。" else "已获取 ${modelOptions.size} 个模型"
+                                            if (channelModel.isBlank()) channelModel = modelOptions.firstOrNull().orEmpty()
+                                        } catch (e: Exception) { channelStatus = e.message ?: "获取模型失败" }
+                                        finally { channelBusy = false }
+                                    }
+                                }) { Text(if (channelBusy) "获取中…" else "获取模型") }
+                            }
+                            Box {
+                                OutlinedTextField(
+                                    value = channelModel,
+                                    onValueChange = { channelModel = it },
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                                    label = { Text("模型名称") }, placeholder = { Text("选择模型或手动输入 ID") },
+                                    trailingIcon = { if (modelOptions.isNotEmpty()) TextButton(onClick = { modelMenu = true }) { Text("选择") } },
+                                    shape = RoundedCornerShape(22.dp),
+                                )
+                                DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }, modifier = Modifier.fillMaxWidth(0.9f).heightIn(max = 360.dp)) {
+                                    modelOptions.forEach { model -> DropdownMenuItem(text = { Text(model) }, onClick = { channelModel = model; modelMenu = false }) }
+                                }
+                            }
+                            TextButton(onClick = { manualModelId = ""; showManualModelDialog = true }) { Icon(Icons.Default.Add, null); Text("手动添加") }
+                        }
+                    }
+                    if (channelStatus.isNotBlank()) Text(channelStatus, modifier = Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                    Text("保存后可在模型选择页切换渠道和模型。密钥会使用 Android Keystore 加密保存在本机。", modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 44.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
+                        shape = RoundedCornerShape(30.dp),
+                        onClick = {
+                            try {
+                                val saved = apiClient.saveChannel(channelName, channelProtocol, channelBaseUrl, channelModel, channelKey, savedChannelId)
+                                savedChannelId = saved.id
+                                channelsVersion++
+                                apiClient.selectChannel(saved.id)
+                                channelKey = ""
+                                channelBusy = true
+                                channelStatus = "正在测试连接…"
+                                scope.launch {
+                                    try {
+                                        val response = apiClient.complete("只回复：连接成功", 1024)
+                                        channelStatus = "连接成功：${response.take(80)}"
+                                    } catch (e: Exception) { channelStatus = e.message ?: "测试连接失败；渠道已保存，可检查地址、密钥或模型。" }
+                                    finally { channelBusy = false }
+                                }
+                            } catch (e: Exception) { channelStatus = e.message ?: "请补全渠道信息" }
+                        },
+                    ) { Text(if (channelBusy) "测试中…" else "测试连接", style = MaterialTheme.typography.titleMedium) }
+                    Button(
+                        modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
+                        shape = RoundedCornerShape(30.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9EB7FF), contentColor = Color(0xFF17213A)),
+                        onClick = {
+                            try {
+                                val saved = apiClient.saveChannel(channelName, channelProtocol, channelBaseUrl, channelModel, channelKey, savedChannelId)
+                                savedChannelId = saved.id
+                                channelsVersion++
+                                channelStatus = "已保存并设为当前渠道。"
+                                apiStatus = "当前使用：$channelName · $channelModel"
+                                showChannelEditor = false
+                            } catch (e: Exception) { channelStatus = e.message ?: "保存失败" }
+                        },
+                    ) { Text("保存", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+                }
+                }
+            }
+        }
+        }
+        if (showManualModelDialog) AlertDialog(
+            onDismissRequest = { showManualModelDialog = false },
+            title = { Text("手动添加模型") },
+            text = { OutlinedTextField(manualModelId, { manualModelId = it }, singleLine = true, label = { Text("模型 ID") }) },
+            confirmButton = { TextButton(onClick = {
+                if (manualModelId.isNotBlank()) {
+                    channelModel = manualModelId.trim()
+                    modelOptions = (modelOptions + channelModel).distinct()
+                }
+                showManualModelDialog = false
+            }) { Text("添加") } },
+            dismissButton = { TextButton(onClick = { showManualModelDialog = false }) { Text("取消") } },
+        )
+    }
+    if (showModelPicker) Dialog(
+        onDismissRequest = { showModelPicker = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        var selectedId by remember(channelsVersion) { mutableStateOf(apiClient.activeChannel()?.id ?: apiClient.channels().firstOrNull()?.id.orEmpty()) }
+        var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
+        var loadingModels by remember { mutableStateOf(false) }
+        var pickerStatus by remember { mutableStateOf("") }
+        val configuredChannels = apiClient.channels()
+        val chosenChannel = configuredChannels.firstOrNull { it.id == selectedId }
+        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
+            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
+            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
+            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
+            secondaryContainer = Color(0xFF37445F), onSecondaryContainer = Color(0xFFF0F3FA),
+            primaryContainer = Color(0xFF6578A5), onPrimaryContainer = Color(0xFFF0F3FA),
+            error = Color(0xFFFFA6A6),
+        )) {
+        Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showModelPicker = false }) { Text("完成") }
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
+                    if (configuredChannels.isEmpty()) {
+                        Text("还没有添加渠道。先添加一个兼容 OpenAI 或 Anthropic 的 API 渠道，再回来选择模型。", style = MaterialTheme.typography.bodyLarge)
+                        Button(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
+                    } else {
+                        Text("API 渠道", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        configuredChannels.chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                pair.forEach { channel ->
+                                    val selected = selectedId == channel.id
+                                    Surface(
+                                        modifier = Modifier.weight(1f).heightIn(min = 78.dp).clickable {
+                                            selectedId = channel.id
+                                            apiClient.selectChannel(channel.id)
+                                            availableModels = emptyList()
+                                            pickerStatus = ""
+                                        },
+                                        shape = RoundedCornerShape(22.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    ) {
+                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.Center) {
+                                            Text(channel.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                            Text(channel.protocol.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                        if (chosenChannel != null) {
+                            Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(enabled = !loadingModels, onClick = {
+                                    loadingModels = true
+                                    pickerStatus = "正在读取模型…"
+                                    scope.launch {
+                                        try {
+                                            availableModels = apiClient.fetchModels(chosenChannel)
+                                            pickerStatus = if (availableModels.isEmpty()) "服务没有返回模型列表，可在渠道配置里手动添加。" else ""
+                                        } catch (e: Exception) { pickerStatus = e.message ?: "获取模型失败" }
+                                        finally { loadingModels = false }
+                                    }
+                                }) { Text(if (loadingModels) "获取中…" else "刷新模型") }
+                            }
+                            if (availableModels.isEmpty()) {
+                                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(chosenChannel.model, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                            Text("当前模型 · ${chosenChannel.protocol.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                                    }
+                                }
+                            } else {
+                                availableModels.chunked(2).forEach { pair ->
+                                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        pair.forEach { model ->
+                                            val selected = model == chosenChannel.model
+                                            Surface(
+                                                modifier = Modifier.weight(1f).heightIn(min = 76.dp).clickable {
+                                                    apiClient.updateChannelModel(chosenChannel.id, model)
+                                                    apiClient.selectChannel(chosenChannel.id)
+                                                    channelsVersion++
+                                                    pickerStatus = "当前模型：$model"
+                                                },
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                                border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                            ) {
+                                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(model, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                                    if (selected) Text("✓", color = MaterialTheme.colorScheme.primary)
+                                                }
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                            if (pickerStatus.isNotBlank()) Text(pickerStatus, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    Text("思考深度", modifier = Modifier.padding(top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
+                        listOf("不思考", "低", "中", "高").forEachIndexed { index, label ->
+                            Surface(
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).clickable { reasoningDepth = index },
+                                shape = RoundedCornerShape(24.dp),
+                                color = if (reasoningDepth == index) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            ) { Box(contentAlignment = Alignment.Center) { Text(label, fontWeight = if (reasoningDepth == index) FontWeight.SemiBold else FontWeight.Normal) } }
+                        }
+                    }
+                    Text("回复长度", Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    var customLength by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(responseBudget > 0) }
+                    var digits by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (responseBudget > 0) responseBudget.toString() else "") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(Modifier.weight(1f).heightIn(min = 50.dp).clip(RoundedCornerShape(26.dp)).clickable {
+                            customLength = !customLength
+                            responseBudget = if (customLength) digits.toIntOrNull() ?: 0 else 0
+                        }, color = if (!customLength) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                            Box(contentAlignment = Alignment.Center) { Text("默认", fontWeight = FontWeight.SemiBold) }
+                        }
+                        OutlinedTextField(value = if (customLength) digits else "", enabled = customLength,
+                            onValueChange = { value ->
+                                if (value.isEmpty() || (value.all { it in '0'..'9' } && (value.toIntOrNull() ?: 0) > 0)) {
+                                    digits = value
+                                    responseBudget = value.toIntOrNull() ?: 0
+                                }
+                            }, modifier = Modifier.weight(2.5f), singleLine = true, shape = RoundedCornerShape(24.dp),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                            placeholder = { Text(if (customLength) "输入字数上限" else "跟随模型") }, trailingIcon = { Text("字") })
+                    }
+                    if (customLength && digits.isEmpty()) Text("未填写时使用默认长度", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { showModelPicker = false; showApiDialog = true }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Text("管理渠道和模型　›") }
+                }
+            }
+        }
         }
     }
     editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text("重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
@@ -1638,6 +1906,5 @@ private enum class BrowseSort(val label: String) {
     }
 }
 private val densityNames = listOf("最小", "小", "中", "大", "最大")
-
 
 
