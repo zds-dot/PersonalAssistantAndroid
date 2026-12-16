@@ -109,7 +109,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                     }
                     if (showContents) {
                         Surface(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = 560.dp),
+                            Modifier.align(Alignment.Center).offset(y = (-36).dp).fillMaxWidth().heightIn(max = 680.dp),
                             shape = MaterialTheme.shapes.extraLarge,
                             shadowElevation = 12.dp,
                             color = pageColors[colorIndex],
