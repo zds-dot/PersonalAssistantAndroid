@@ -55,15 +55,19 @@ internal suspend fun inspectRenderedPage(
         browser.loadUrl(address)
         var text = ""
         val media = linkedMapOf<String, String>()
+        val links = linkedSetOf<String>()
         var appOnly = false
         repeat(6) { attempt ->
             onProgress(attempt + 1, 6)
             delay(650)
             val result = withTimeoutOrNull(700) { evaluate(browser) }
             if (result != null) {
+                result.optJSONArray("links")?.let { array ->
+                    for (i in 0 until array.length()) if (links.size < 100) links.add(array.optString(i))
+                }
                 val body = result.optString("body").trim()
                 appOnly = Regex("请尝试在抖音.{0,8}内观看").containsMatchIn(body)
-                if (body.isNotBlank() && !appOnly) text = body.take(12000)
+                if (body.length >= text.length && !appOnly) text = body
                 val entries = result.optJSONArray("media") ?: JSONArray()
                 for (index in 0 until minOf(entries.length(), 60)) {
                     val entry = entries.optJSONArray(index) ?: continue
@@ -75,9 +79,9 @@ internal suspend fun inspectRenderedPage(
                 }
             }
             media.putAll(requestedMedia)
-            if (media.containsValue("视频")) return PublicPage(text, media.toMap(), appOnly)
+            // Captions may arrive after the player. Keep sampling until the final pass.
         }
-        return PublicPage(text, media, appOnly)
+        return PublicPage(text, media, appOnly, links.toList())
     } finally {
         browser.stopLoading()
         host.removeView(browser)
@@ -120,13 +124,18 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
           }
           for (const node of document.querySelectorAll('meta[property^="og:"][content], meta[name="twitter:image"][content]')) {
             const property = (node.getAttribute('property') || node.getAttribute('name') || '').toLowerCase();
+            if (!/^(og:(video|audio|image)(:url|:secure_url)?|twitter:image)$/.test(property)) continue;
             const category = property.includes('video') ? '视频' : property.includes('audio') ? '音频' : '图片';
             const url = node.getAttribute('content'); if (url) media.push([url, category]);
           }
           for (const entry of performance.getEntriesByType('resource').slice(-160)) {
             const url = entry.name || ''; if (/^https?:/i.test(url)) media.push([url, '']);
           }
-          return JSON.stringify({media, body: (document.body?.innerText || '').slice(0,12000)});
+          const pageLinks = Array.from(document.links).filter(a => a.getAttribute('href') && !a.getAttribute('href').startsWith('#') && /^https?:$/.test(a.protocol)).map(a => a.href);
+          const article = document.querySelector('article, [role="article"], main');
+          const visible = article?.innerText?.trim() || document.body?.innerText || '';
+          const captions = Array.from(document.querySelectorAll('meta[name="description"],meta[property="og:description"],meta[name="twitter:description"]')).map(m => m.content).filter(t => t && !visible.includes(t));
+          return JSON.stringify({media, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
         })()
         """.trimIndent()
     ) { encoded ->
@@ -137,4 +146,5 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
         }
     }
 }
+
 
