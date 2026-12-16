@@ -706,6 +706,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         val missing = requested.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) scope.launch { scanning = true; try { status = "正在扫描已授权的媒体…"; val n = repository.scanAuthorizedMedia(); ImageIndexScheduler.enqueue(context); status = "扫描完成，已同步 $n 项" } catch (e: Exception) { status = e.message ?: "媒体扫描失败" } finally { scanning = false } } else perms.launch(missing.toTypedArray())
     }
+    var localChannelSelected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
     fun sendMessage() {
         val message = query.trim()
         if (message.isBlank() || sending) return
@@ -716,6 +718,18 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         sending = true
         activeSendJob = scope.launch {
             try {
+                if (localChannelSelected) {
+                    val keywordMatches = repository.searchByMetadata(message)
+                    val semanticMatches = if (embeddingInstalled) semanticSearch.search(message, 8) else emptyList()
+                    val matches = (keywordMatches + semanticMatches.map { it.asset }).distinctBy { it.id }.take(12)
+                    val summary = when {
+                        matches.isNotEmpty() -> "在本地资源库找到 ${matches.size} 条候选"
+                        !embeddingInstalled -> "没有找到关键词匹配。可在模型选择里安装本地模型，开启按意思搜索。"
+                        else -> "没有找到匹配的本地资源，可以换个描述再试。"
+                    }
+                    chatMessages.add(ChatMessage(summary, fromUser = false, assets = matches))
+                    return@launch
+                }
                 // Resource lookup is a chat tool: invoke it when the request is about local files,
                 // and carry the previous result set forward for follow-up questions.
                 val previousAssets = if (useLocalResourceSearch) chatMessages.dropLast(1).lastOrNull { !it.fromUser && it.assets.isNotEmpty() }?.assets.orEmpty() else emptyList()
@@ -886,59 +900,37 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
             if (page == "chat") {
-            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
-            Column(Modifier.weight(1f)) {
-                Text("个人 AI 助手", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    if (apiClient.activeChannel() == null) "尚未添加 API 渠道"
-                    else "${apiClient.activeLabel()} · ${if (apiClient.hasActiveChannelKey()) connectionState.second else "缺少密钥"}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
-            IconButton(onClick = { page = "semantic" }) { Icon(Icons.Default.AutoAwesome, "语义搜索") }
-            IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
-            IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("悬浮采集", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(selected = captureEnabled, onClick = {
-                        if (!android.provider.Settings.canDrawOverlays(context)) {
-                            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
-                        } else {
-                            context.startService(Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java))
-                            captureEnabled = true
-                        }
-                    }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("ON") }
-                    SegmentedButton(selected = !captureEnabled, onClick = {
-                        context.stopService(Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java))
-                        captureEnabled = false
-                    }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("OFF") }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
+                TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (localChannelSelected) "本地搜索 ▾" else "${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), horizontalArrangement = Arrangement.End) {
                 IconButton(onClick = {
                     fileQuery = ""
                     searchHistory = true
                     searchCategory = null
                     searchReturnPage = "chat"
                     page = "search"
-                }) {
-                    Icon(Icons.Default.Search, "搜索聊天记录", tint = Color(0xFFD32F2F), modifier = Modifier.size(28.dp))
-                }
+                }) { Icon(Icons.Default.Search, "搜索聊天记录") }
+                IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
+                IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
             }
-            FilledTonalButton(onClick = { showModelPicker = true }, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
-                    Text("选择模型", style = MaterialTheme.typography.labelMedium)
-                    Text("${apiClient.activeLabel()} · ${apiClient.activeChannel()?.model ?: "先添加渠道"}", maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    val service = Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java)
+                    if (captureEnabled) {
+                        context.stopService(service)
+                        captureEnabled = false
+                    } else if (!android.provider.Settings.canDrawOverlays(context)) {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                    } else {
+                        context.startService(service)
+                        captureEnabled = true
+                    }
+                }) { Text(if (captureEnabled) "悬浮采集 · 开" else "悬浮采集 · 关") }
+                TextButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
+                    Text(if (localChannelSelected || useLocalResourceSearch) "查本地 · 开" else "查本地 · 关")
                 }
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("自动查本地资源", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                Switch(checked = useLocalResourceSearch, onCheckedChange = { useLocalResourceSearch = it })
             }
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -986,7 +978,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Text(when (page) { "trash" -> "回收站"; "search" -> "搜索文件"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" }, style = MaterialTheme.typography.titleLarge)
                     if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall)
                 }
-                if (page == "library") IconButton(onClick = { page = "semantic" }) { Icon(Icons.Default.AutoAwesome, "语义搜索") }
             }
             if (page == "browse" || page == "folder" || showTrash) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1643,6 +1634,15 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     TextButton(onClick = { showModelPicker = false }) { Text("完成") }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
+                    Text("本地渠道", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { localChannelSelected = true; showModelPicker = false }) {
+                            Text(if (localChannelSelected) "本地搜索（已选）" else "本地搜索")
+                        }
+                        TextButton(onClick = { showModelPicker = false; page = "semantic" }) {
+                            Text("模型与索引设置")
+                        }
+                    }
                     if (configuredChannels.isEmpty()) {
                         Text("还没有添加渠道。先添加一个兼容 OpenAI 或 Anthropic 的 API 渠道，再回来选择模型。", style = MaterialTheme.typography.bodyLarge)
                         Button(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
@@ -1651,9 +1651,10 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         configuredChannels.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 pair.forEach { channel ->
-                                    val selected = selectedId == channel.id
+                                    val selected = !localChannelSelected && selectedId == channel.id
                                     Surface(
                                         modifier = Modifier.weight(1f).heightIn(min = 78.dp).clickable {
+                                            localChannelSelected = false
                                             selectedId = channel.id
                                             apiClient.selectChannel(channel.id)
                                             availableModels = emptyList()
