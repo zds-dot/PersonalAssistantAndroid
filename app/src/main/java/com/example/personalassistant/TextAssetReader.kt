@@ -46,14 +46,21 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     var fontSize by remember { mutableFloatStateOf(19f) }
     var showSettings by remember { mutableStateOf(false) }
     var seekProgress by remember { mutableFloatStateOf(Float.NaN) }
+    var pageIndex by rememberSaveable(asset.uri) { mutableIntStateOf(0) }
     var text by remember(asset.uri) { mutableStateOf<String?>(null) }
     var error by remember(asset.uri) { mutableStateOf<String?>(null) }
     var showContents by rememberSaveable(asset.uri) { mutableStateOf(false) }
     val paragraphs = remember(text) { text?.split(Regex("\\r?\\n+")).orEmpty().map(String::trim).filter(String::isNotEmpty) }
     val contents = remember(paragraphs) { buildTableOfContents(paragraphs) }
-    val headingIndices = remember(contents) { contents.map { it.index }.toSet() }
-    val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
+    val paragraphOffsets = remember(text, paragraphs) {
+        val source = text.orEmpty()
+        var cursor = 0
+        paragraphs.map { paragraph ->
+            val found = source.indexOf(paragraph, cursor).let { if (it < 0) source.indexOf(paragraph) else it }
+            if (found >= 0) cursor = found + paragraph.length
+            found.coerceAtLeast(0)
+        }
+    }
 
     LaunchedEffect(asset.uri) {
         text = null
@@ -80,8 +87,18 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = pageColors[colorIndex]) {
-            Box(Modifier.fillMaxSize()) {
-              Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+          BoxWithConstraints(Modifier.fillMaxSize()) {
+            val usableWidth = (maxWidth.value - 52f).coerceAtLeast(120f)
+            val contentHeight = (maxHeight.value - 250f - if (showSettings) 100f else 0f).coerceAtLeast(180f)
+            val charsPerLine = (usableWidth / fontSize).toInt().coerceAtLeast(8)
+            val linesPerPage = (contentHeight / (fontSize * 1.85f)).toInt().coerceAtLeast(5)
+            val charsPerPage = (charsPerLine * linesPerPage * .78f).toInt().coerceAtLeast(120)
+            val pages = remember(text, charsPerPage) { paginateText(text.orEmpty(), charsPerPage) }
+            LaunchedEffect(pages.size) { pageIndex = pageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0)) }
+            val currentPage = pageIndex.coerceIn(0, pages.lastIndex.coerceAtLeast(0))
+            val currentOffset = pages.getOrNull(currentPage)?.start ?: 0
+            val currentHeading = contents.lastOrNull { entry -> paragraphOffsets.getOrNull(entry.index)?.let { it <= currentOffset } == true }?.title ?: "—"
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 Row(
                     Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -97,24 +114,14 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
-                        text != null -> LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 24.dp),
-                        ) {
-                            itemsIndexed(paragraphs) { index, paragraph ->
-                                val isHeading = index in headingIndices
-                                Text(
-                                    text = paragraph,
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = if (isHeading) 18.dp else 15.dp),
-                                    color = Color(0xFF302D27),
-                                    fontSize = (fontSize * if (isHeading) 1.12f else 1f).sp,
-                                    lineHeight = (fontSize * 1.85f).sp,
-                                    letterSpacing = 0.35.sp,
-                                    fontWeight = if (isHeading) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                                )
-                            }
-                        }
+                        text != null -> Text(
+                            text = text!!.substring(pages[currentPage].start, pages[currentPage].end),
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 24.dp),
+                            color = Color(0xFF302D27),
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.85f).sp,
+                            letterSpacing = 0.35.sp,
+                        )
                         error != null -> Text(error!!, Modifier.align(Alignment.Center).padding(28.dp), color = Color(0xFF7B392F))
                         else -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color(0xFF82765D))
                     }
@@ -139,34 +146,26 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                     }
                 }
                 if (text != null) {
-                    val lastIndex = (paragraphs.size - 1).coerceAtLeast(0)
-                    val currentIndex = listState.firstVisibleItemIndex.coerceIn(0, lastIndex)
-                    val pageSize = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-                    val lastPage = ((paragraphs.size + pageSize - 1) / pageSize - 1).coerceAtLeast(0)
-                    val currentPage = (currentIndex / pageSize).coerceAtMost(lastPage)
+                    val lastPage = pages.lastIndex.coerceAtLeast(0)
                     Column(Modifier.fillMaxWidth().padding(bottom = 30.dp)) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Slider(
                                 value = if (!seekProgress.isNaN()) seekProgress else if (lastPage == 0) 0f else currentPage.toFloat() / lastPage,
                                 onValueChange = { target ->
                                     seekProgress = target
-                                    scope.launch { listState.scrollToItem((target * lastIndex).roundToInt().coerceIn(0, lastIndex)) }
+                                    pageIndex = (target * lastPage).roundToInt().coerceIn(0, lastPage)
                                 },
                                 onValueChangeFinished = { seekProgress = Float.NaN },
-                                enabled = lastIndex > 0,
+                                enabled = lastPage > 0,
                                 modifier = Modifier.weight(1f),
                             )
                             val displayedPage = if (seekProgress.isNaN()) currentPage + 1 else (seekProgress * lastPage).roundToInt() + 1
-                            Text("第 $displayedPage / ${lastPage + 1} 页", style = MaterialTheme.typography.labelSmall, color = Color(0xFF716A5C))
+                            Text("第 $displayedPage / ${pages.size} 页", style = MaterialTheme.typography.labelSmall, color = Color(0xFF716A5C))
                         }
                         Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(enabled = currentPage > 0, onClick = {
-                                scope.launch { listState.animateScrollToItem((currentIndex - pageSize).coerceAtLeast(0)) }
-                            }) { Text("‹ 上一页") }
+                            TextButton(enabled = currentPage > 0, onClick = { pageIndex = (currentPage - 1).coerceAtLeast(0) }) { Text("‹ 上一页") }
                             Text("${fontSize.toInt()} 号字", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
-                            TextButton(enabled = currentPage < lastPage, onClick = {
-                                scope.launch { listState.animateScrollToItem((currentIndex + pageSize).coerceAtMost(lastIndex)) }
-                            }) { Text("下一页 ›") }
+                            TextButton(enabled = currentPage < lastPage, onClick = { pageIndex = (currentPage + 1).coerceAtMost(lastPage) }) { Text("下一页 ›") }
                         }
                     }
                 } else {
@@ -193,18 +192,18 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                               TextButton(onClick = { showContents = false }) { Text("完成") }
                           }
                           HorizontalDivider(color = Color(0xFFDADCE1))
-                          val currentHeading = contents.lastOrNull { it.index <= listState.firstVisibleItemIndex }?.title ?: "—"
                           Text("当前阅读至：$currentHeading", Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 16.dp), color = Color(0xFF555A64), style = MaterialTheme.typography.bodySmall, maxLines = 2)
                           if (contents.isEmpty()) {
                               Text("没有识别到目录索引或章节标题", Modifier.padding(horizontal = 22.dp, vertical = 12.dp), color = Color(0xFF777B84))
                           } else {
                               LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                                   itemsIndexed(contents) { _, entry ->
-                                      val current = contents.lastOrNull { it.index <= listState.firstVisibleItemIndex }?.index == entry.index
+                                      val current = contents.lastOrNull { toc -> paragraphOffsets.getOrNull(toc.index)?.let { it <= currentOffset } == true }?.index == entry.index
                                       TextButton(
                                           onClick = {
                                               showContents = false
-                                              scope.launch { listState.animateScrollToItem(entry.index) }
+                                              val targetOffset = paragraphOffsets.getOrNull(entry.index) ?: 0
+                                              pageIndex = pages.indexOfLast { it.start <= targetOffset }.coerceAtLeast(0)
                                           },
                                           modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
@@ -219,11 +218,31 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                   }
               }
             }
-        }
+          }
     }
 }
 
 private data class ReaderTocEntry(val index: Int, val title: String)
+private data class ReaderPage(val start: Int, val end: Int)
+
+private fun paginateText(text: String, pageChars: Int): List<ReaderPage> {
+    if (text.isEmpty()) return listOf(ReaderPage(0, 0))
+    val pages = mutableListOf<ReaderPage>()
+    var start = 0
+    while (start < text.length) {
+        val limit = (start + pageChars).coerceAtMost(text.length)
+        var end = limit
+        if (limit < text.length) {
+            val lineBreak = text.lastIndexOf('\n', limit - 1).takeIf { it >= start + pageChars * 0.55f }
+            val wordBreak = if (lineBreak == null) text.lastIndexOf(' ', limit - 1).takeIf { it >= start + pageChars * 0.75f } else null
+            end = (lineBreak ?: wordBreak)?.plus(1) ?: limit
+        }
+        if (end <= start) end = limit
+        pages += ReaderPage(start, end)
+        start = end
+    }
+    return pages
+}
 
 private fun buildTableOfContents(paragraphs: List<String>): List<ReaderTocEntry> {
     val chapter = Regex("^(第[零〇一二两三四五六七八九十百千万\\d]+[章节回卷篇部集].{0,80}|卷[之第]?[零〇一二两三四五六七八九十百千万\\d]+[：:].{0,80}|[一二三四五六七八九十]+[.、． ]+.{1,90}|序章|楔子|前言|后记|附录|Chapter\\s+[\\dIVXLC]+.*|Part\\s+[\\dIVXLC]+.*|\\d{1,4}[.、． ]+\\S.{0,80})$", RegexOption.IGNORE_CASE)
