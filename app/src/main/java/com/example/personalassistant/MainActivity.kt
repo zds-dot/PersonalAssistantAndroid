@@ -451,7 +451,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var semanticIndexed by remember { mutableIntStateOf(0) }
     var semanticWorking by remember { mutableStateOf(false) }
     var semanticResults by remember { mutableStateOf<List<com.example.personalassistant.data.SemanticHit>>(emptyList()) }
-    var semanticQuery by remember { mutableStateOf("") }
     var semanticProgress by remember { mutableStateOf("") }
     var ocrDone by remember { mutableIntStateOf(0) }
     var ocrPending by remember { mutableIntStateOf(0) }
@@ -711,6 +710,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     }
     var localChannelSelected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
+    var searchHistoryInChat by remember { mutableStateOf(false) }
+
     fun sendMessage() {
         val message = query.trim()
         if (message.isBlank() || sending) return
@@ -908,13 +909,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
                     Text(if (localChannelSelected) "本地搜索 ▾" else "${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
                 }
-                IconButton(onClick = {
-                    fileQuery = ""
-                    searchHistory = true
-                    searchCategory = null
-                    searchReturnPage = "chat"
-                    page = "search"
-                }) { Icon(Icons.Default.Search, "搜索聊天记录") }
+                IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
+                    Icon(Icons.Default.Search, "搜索聊天记录", tint = if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
                 IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
                 IconButton(onClick = {
@@ -935,7 +932,27 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             }
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    if (chatMessages.isEmpty()) {
+                    if (searchHistoryInChat) {
+                        val hits = searchChatHistory(chatMessages, query.trim())
+                        if (query.isBlank() || hits.isEmpty()) {
+                            Text(if (query.isBlank()) "在底部输入关键词搜索聊天记录" else "没有找到匹配的聊天记录")
+                        } else {
+                            LazyColumn(Modifier.weight(1f)) {
+                                items(hits) { index ->
+                                    val message = chatMessages[index]
+                                    ListItem(
+                                        headlineContent = { Text(if (message.fromUser) "你" else "助手") },
+                                        supportingContent = { Text(message.text, maxLines = 4) },
+                                        modifier = Modifier.clickable {
+                                            searchHistoryInChat = false
+                                            query = ""
+                                            pendingChatJump = index
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (chatMessages.isEmpty()) {
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                             Text("你好，有什么可以帮你？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text("可按文件名或备注查找本地资源。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -958,7 +975,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                placeholder = { Text("输入消息；长内容点下方展开", maxLines = 1) },
+                placeholder = {
+                    Text(when {
+                        searchHistoryInChat -> "搜索聊天记录"
+                        localChannelSelected -> "描述要找的本地资料"
+                        else -> "输入消息"
+                    }, maxLines = 1)
+                },
                 shape = RoundedCornerShape(18.dp),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 minLines = 1,
@@ -968,7 +991,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
                 IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
                 TextButton(onClick = { composerExpanded = true }, modifier = Modifier.weight(1f)) { Text("展开输入") }
-                IconButton(onClick = { if (sending) stopResponse() else sendMessage() }) {
+                IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
                     Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
                 }
             }
@@ -1107,30 +1130,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         }
                     }
                 } else {
-                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = semanticQuery,
-                            onValueChange = { semanticQuery = it },
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text("描述你印象中的内容，不用记得原词") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        IconButton(onClick = {
-                            val q = semanticQuery.trim()
-                            if (q.isBlank() || semanticWorking) return@IconButton
-                            scope.launch {
-                                semanticWorking = true
-                                semanticProgress = "正在计算…"
-                                try {
-                                    semanticResults = semanticSearch.search(q, 8)
-                                    semanticProgress = if (semanticResults.isEmpty()) "没有找到相关内容（语义索引可能还没建好）" else "按意思找到 ${semanticResults.size} 条"
-                                } catch (e: Exception) { semanticProgress = "搜索失败：${e.message}" }
-                                finally { semanticWorking = false }
-                            }
-                        }) { Icon(Icons.Default.Search, "语义搜索") }
-                    }
                     if (semanticProgress.isNotBlank()) Text(semanticProgress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = {
