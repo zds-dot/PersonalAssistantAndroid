@@ -62,6 +62,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Menu
@@ -914,9 +916,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }) { Icon(Icons.Default.Search, "搜索聊天记录") }
                 IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
                 IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = {
+                IconButton(onClick = {
                     val service = Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java)
                     if (captureEnabled) {
                         context.stopService(service)
@@ -927,9 +927,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         context.startService(service)
                         captureEnabled = true
                     }
-                }) { Text(if (captureEnabled) "悬浮采集 · 开" else "悬浮采集 · 关") }
-                TextButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
-                    Text(if (localChannelSelected || useLocalResourceSearch) "查本地 · 开" else "查本地 · 关")
+                }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
+                    Icon(Icons.Default.FolderSpecial, if (localChannelSelected || useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (localChannelSelected || useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().weight(1f)) {
