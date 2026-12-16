@@ -9,7 +9,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-internal data class PublicPage(val text: String, val media: Map<String, String>, val appOnly: Boolean = false)
+internal data class PublicPage(val text: String, val media: Map<String, String>, val appOnly: Boolean = false, val links: List<String> = emptyList())
+
+internal fun mergePageText(primary: String, fallback: String): String {
+    val lines = primary.lines().map { it.trim() }.toHashSet()
+    val extra = fallback.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && lines.add(it) }.joinToString("\n")
+    return listOf(primary.trim(), extra).filter { it.isNotBlank() }.joinToString("\n\n")
+}
 
 internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispatchers.IO) {
     val connection = URL(url).openConnection() as HttpURLConnection
@@ -107,6 +113,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             }
         }
         val clean = html.replace(Regex("""(?is)<(script|style|noscript)\b[^>]*>.*?</\1\s*>"""), "")
+            .replace(Regex("""(?i)</(?:p|div|li|section|article|h[1-6])>"""), "<br>")
         val body = Html.fromHtml(clean, Html.FROM_HTML_MODE_COMPACT).toString().trim()
         val host = connection.url.host.lowercase()
         val appOnly = (host == "douyin.com" || host.endsWith(".douyin.com") ||
@@ -115,7 +122,14 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
         val paragraphs = if (appOnly) descriptions.filterNot {
             "记录美好生活" in it || "请尝试" in it || "抱歉出错" in it
         } else descriptions + body
-        PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(12000), media, appOnly)
+        val links = Regex("""<a\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).mapNotNull { tag ->
+            val href = attributes.findAll(tag.value).firstOrNull { it.groupValues[1].equals("href", true) }
+                ?.groupValues?.drop(2)?.firstOrNull(String::isNotBlank)?.trim() ?: return@mapNotNull null
+            if (href.startsWith("#")) return@mapNotNull null
+            runCatching { URL(connection.url, Html.fromHtml(href, 0).toString()) }.getOrNull()
+                ?.takeIf { it.protocol in setOf("http", "https") && it.host.isNotBlank() }?.toString()
+        }.distinct().take(100).toList()
+        PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(60000), media, appOnly, links)
     } finally {
         connection.disconnect()
     }
@@ -190,6 +204,9 @@ private fun readSchemaMedia(
                     }
                 }
             }
+            if (descriptions.size < 30 && (node.has("aweme_id") || node.has("awemeId") || node.has("video"))) {
+                (node.opt("desc") as? String)?.trim()?.takeIf { it.isNotBlank() }?.let { descriptions.add(it) }
+            }
             if (descriptions.size < 30 && (category != null || type in setOf("Article", "NewsArticle", "BlogPosting", "WebPage"))) {
                 listOf("headline", "name", "description", "articleBody").forEach { field ->
                     node.optString(field).trim().takeIf { it.isNotEmpty() }?.let { descriptions.add(it.take(6000)) }
@@ -200,5 +217,6 @@ private fun readSchemaMedia(
         }
     }
 }
+
 
 
