@@ -229,7 +229,16 @@ private fun chatContext(messages: List<ChatMessage>): String = messages.takeLast
     message.text.takeIf { it.isNotBlank() }?.let { "${if (message.fromUser) "用户" else "助手"}：$it" }
 }.joinToString("\n").takeLast(5_500)
 
-private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|截图|视频|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件", RegexOption.IGNORE_CASE).containsMatchIn(text)
+private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|截图|视频|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|记得|印象|情节|片段|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
+
+private fun assetEvidenceSnippet(asset: com.example.personalassistant.data.Asset, query: String): String {
+    val body = asset.searchableText
+    if (body.isBlank()) return asset.imageDescription.take(240)
+    val terms = Regex("[\\u3400-\\u9fff]{2,}|[\\p{L}\\p{N}]{3,}").findAll(query).map { it.value }.toList()
+    val hit = terms.firstNotNullOfOrNull { term -> body.indexOf(term, ignoreCase = true).takeIf { it >= 0 } } ?: 0
+    val start = (hit - 90).coerceAtLeast(0)
+    return (if (start > 0) "…" else "") + body.substring(start, (start + 360).coerceAtMost(body.length)) + if (start + 360 < body.length) "…" else ""
+}
 
 private fun historySearchTerms(text: String): Set<String> {
     val latin = Regex("[a-z0-9]{2,}", RegexOption.IGNORE_CASE).findAll(text).map { it.value.lowercase() }
@@ -279,8 +288,9 @@ class MainActivity : ComponentActivity() {
         val trashTimestampMigration = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) { database.execSQL("ALTER TABLE assets ADD COLUMN trashedAt INTEGER") }
         }
-        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration).build()
+        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration).build()
         repository = AssetRepository(applicationContext, db.assetDao())
+        lifecycleScope.launch { runCatching { repository.indexPendingTextAssets() } }
         handleSharedLink(intent)
         val cleanup = PeriodicWorkRequestBuilder<TrashCleanupWorker>(1, TimeUnit.DAYS).build()
         WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork("asset-trash-cleanup", ExistingPeriodicWorkPolicy.KEEP, cleanup)
@@ -506,7 +516,10 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             val flags = result.data?.flags ?: Intent.FLAG_GRANT_READ_URI_PERMISSION
             val ok = repository.importDocument(uri, flags)
             status = if (ok) "文件已加入资源库" else "该文件已在资源库中"
-            if (ok) ImageIndexScheduler.enqueue(context)
+            if (ok) {
+                ImageIndexScheduler.enqueue(context)
+                runCatching { repository.indexPendingTextAssets() }
+            }
         }
     }
     fun pickDocument() {
@@ -613,6 +626,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             val message = try {
                 val added = repository.scanSharedDocuments()
                 ImageIndexScheduler.enqueue(context)
+                repository.indexPendingTextAssets()
                 "共享存储扫描完成，新增 $added 个文档或其他文件"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -664,7 +678,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     else -> emptyList()
                 }
                 val evidence = found.take(8).mapIndexed { index, asset ->
-                    "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；大小：${asset.sizeBytes} 字节；备注：${asset.note.ifBlank { "无" }}；图片解析：${asset.imageDescription.ifBlank { "无" }}"
+                    "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；命中片段：${assetEvidenceSnippet(asset, message).ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
@@ -675,7 +689,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         2 -> appendLine("请分析要点并说明依据。")
                         3 -> appendLine("请仔细拆解问题并核对不确定之处。")
                     }
-                    if (evidence.isNotBlank()) appendLine("本地资源搜索结果（仅元数据）：\n$evidence")
+                    if (evidence.isNotBlank()) appendLine("本地资料候选（只包含少量本地匹配片段；若与问题不相关请忽略）：\n$evidence")
                     append(message)
                 }
                 if (apiClient.activeChannel() == null) {

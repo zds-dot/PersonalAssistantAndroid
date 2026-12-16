@@ -3,7 +3,7 @@ package com.example.personalassistant.data
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [Asset::class], version = 8, exportSchema = true)
+@Database(entities = [Asset::class], version = 9, exportSchema = true)
 abstract class AssistantDatabase : RoomDatabase() {
     abstract fun assetDao(): AssetDao
 }
@@ -40,5 +40,11 @@ internal val imageDescriptionMigration = object : androidx.room.migration.Migrat
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE assets ADD COLUMN imageDescription TEXT NOT NULL DEFAULT ''")
         db.execSQL("UPDATE assets SET lastIndexedAt = NULL WHERE category = 'IMAGE'")
+    }
+}
+internal val searchableTextMigration = object : androidx.room.migration.Migration(8, 9) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE assets ADD COLUMN searchableText TEXT NOT NULL DEFAULT ''")
+        db.execSQL("UPDATE assets SET lastIndexedAt = NULL WHERE category IN ('TEXT', 'WORD', 'EXCEL', 'PPT')")
     }
 }

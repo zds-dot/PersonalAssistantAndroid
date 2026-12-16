@@ -21,6 +21,22 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 class AssetRepository(private val context: Context, private val dao: AssetDao) {
+    /** Indexes only pending text files, in small batches; unchanged files are never read again. */
+    suspend fun indexPendingTextAssets(batchSize: Int = 32): Int = withContext(Dispatchers.IO) {
+        var indexed = 0
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val batch = dao.getPendingTextIndexes(batchSize)
+            if (batch.isEmpty()) break
+            batch.forEach { asset ->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val text = runCatching { AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName) }.getOrDefault("")
+                dao.updateTextIndex(asset.id, text, System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
+                indexed++
+            }
+        }
+        indexed
+    }
     suspend fun saveCapturedLink(rawUrl: String): Boolean = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return@withContext false
         if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return@withContext false
@@ -62,8 +78,10 @@ class AssetRepository(private val context: Context, private val dao: AssetDao) {
         val videoIntent = listOf("视频", "录像", "短片").any(cleaned::contains)
         val imageIntent = !videoIntent && listOf("图片", "照片", "婚纱", "新娘", "截图", "相册", "自拍", "风景").any(cleaned::contains)
         val category = if (imageIntent) AssetCategory.IMAGE.name else null
+        val stopWords = setOf("这个", "那个", "一些", "什么", "帮我", "找一", "找下", "一下", "里面", "之前", "记得", "好像", "内容", "文章", "资料")
         val terms = if (cleaned.any { it.code in 0x3400..0x9FFF }) {
-            if (cleaned.length == 1) listOf(cleaned) else cleaned.windowed(2, 1).distinct().take(12)
+            (if (cleaned.length == 1) listOf(cleaned) else cleaned.windowed(2, 1).distinct())
+                .filterNot { it in stopWords }.take(20)
         } else Regex("[\\p{L}\\p{N}._-]{2,}").findAll(cleaned).map { it.value }.distinct().take(12).toList().ifEmpty { listOf(cleaned) }
         val visionTerms = buildList {
             addAll(terms)
@@ -74,13 +92,17 @@ class AssetRepository(private val context: Context, private val dao: AssetDao) {
             }
         }.distinct()
         val matches = linkedMapOf<Long, Asset>()
+        if (cleaned.length >= 2) dao.searchByMetadataTerm(cleaned.take(40), category).forEach { matches[it.id] = it }
         visionTerms.forEach { term -> dao.searchByMetadataTerm(term, category).forEach { matches[it.id] = it } }
-        matches.values.sortedWith(compareByDescending<Asset> { asset ->
-            val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription}".lowercase()
+        matches.values.map { asset ->
+            val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription} ${asset.searchableText}".lowercase()
             val originalHits = terms.count { metadata.contains(it) }
             val visualHits = visionTerms.drop(terms.size).count { asset.imageDescription.contains(it, ignoreCase = true) }
-            originalHits * 4 + visualHits * 2
-        }.thenByDescending { it.modifiedAt }).take(12)
+            val bodyHits = terms.count { asset.searchableText.contains(it, ignoreCase = true) }
+            asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (asset.searchableText.contains(cleaned, ignoreCase = true)) 8 else 0)
+        }.filter { (_, score) -> score >= 4 }
+            .sortedWith(compareByDescending<Pair<Asset, Int>> { it.second }.thenByDescending { it.first.modifiedAt })
+            .take(3).map { it.first }
     }
 
     suspend fun updateDetails(id: Long, name: String, note: String) {
