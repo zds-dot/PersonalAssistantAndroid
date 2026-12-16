@@ -1705,6 +1705,10 @@ private fun AssetCollectionViewer(
     onEdit: (Asset) -> Unit,
     onOpen: (Asset) -> Unit,
 ) {
+    if (initial.category == AssetCategory.TEXT.name || initial.displayName.endsWith(".txt", ignoreCase = true)) {
+        TextAssetReaderDialog(initial, onClose)
+        return
+    }
     val pager = rememberPagerState(initialPage = assets.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)) { assets.size }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
