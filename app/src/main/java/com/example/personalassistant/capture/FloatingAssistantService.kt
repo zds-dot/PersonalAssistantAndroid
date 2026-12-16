@@ -198,7 +198,7 @@ class FloatingAssistantService : Service() {
                     }
                     publicPage = initial
                     refreshResults?.invoke()
-                    if (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value) {
+                    if (initial?.source != "x-syndication" && (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value)) {
                         showFeedback("正在读取网页播放器…")
                         val rendered = try {
                             inspectRenderedPage(browserHost, value) { current, total ->
@@ -215,6 +215,7 @@ class FloatingAssistantService : Service() {
                                 initial?.media.orEmpty() + rendered.media,
                                 rendered.appOnly || initial?.appOnly == true,
                                 (initial?.links.orEmpty() + rendered.links).distinct(),
+                                initial?.source ?: rendered.source,
                             )
                         }
                         linkReadFailed = initial == null && rendered == null
@@ -286,10 +287,10 @@ class FloatingAssistantService : Service() {
             val previouslySelected = selected.mapValues { it.value.isChecked }
             selected.clear()
             list.removeAllViews()
-            val links = Regex("https?://[^\\s<>\"“”]+", RegexOption.IGNORE_CASE)
-                .findAll(listOf(link.text.toString(), currentPageText, publicPage?.text.orEmpty()).joinToString("\n"))
-                .mapNotNull { webLink(it.value.trimEnd('.', ',', ')', '，', '。', '）', '】', '！', '；')) }.toList()
-            val candidates = (publicPage?.media?.keys.orEmpty() + links + publicPage?.links.orEmpty().mapNotNull(::webLink)).distinct()
+            val sourceLink = Regex("https?://[^\\s<>\"“”]+", RegexOption.IGNORE_CASE)
+                .find(link.text.toString())?.value?.trimEnd('.', ',', ')', '，', '。', '）', '】', '！', '；')?.let(::webLink)
+            val links = listOfNotNull(sourceLink)
+            val candidates = (publicPage?.media?.keys.orEmpty() + links).distinct()
             val body = if (publicPage == null && !readingBody && !linkReadFailed) currentPageText else mergePageText(publicPage?.text.orEmpty(), shareCaption)
             exportText = body
             val textContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

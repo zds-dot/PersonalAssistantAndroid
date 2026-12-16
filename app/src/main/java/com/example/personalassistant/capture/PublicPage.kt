@@ -9,7 +9,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-internal data class PublicPage(val text: String, val media: Map<String, String>, val appOnly: Boolean = false, val links: List<String> = emptyList())
+internal data class PublicPage(
+    val text: String,
+    val media: Map<String, String>,
+    val appOnly: Boolean = false,
+    val links: List<String> = emptyList(),
+    val source: String? = null,
+)
 
 internal fun mergePageText(primary: String, fallback: String): String {
     val lines = primary.lines().map { it.trim() }.toHashSet()
@@ -18,6 +24,11 @@ internal fun mergePageText(primary: String, fallback: String): String {
 }
 
 internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispatchers.IO) {
+    // X's rendered post page is a JavaScript shell and commonly blocks unauthenticated WebViews.
+    // Its public embed/syndication response can provide a single public post without scraping a timeline.
+    val xPostId = xPostId(url)
+    if (xPostId != null) readXPost(xPostId)?.let { return@withContext it }
+
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 8000
     connection.readTimeout = 8000
@@ -133,6 +144,127 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
     } finally {
         connection.disconnect()
     }
+}
+
+private fun xPostId(rawUrl: String): String? {
+    val uri = runCatching { java.net.URI(rawUrl) }.getOrNull() ?: return null
+    val host = uri.host?.lowercase()?.removePrefix("www.") ?: return null
+    if (host !in setOf("x.com", "twitter.com", "mobile.twitter.com")) return null
+    return Regex("/(?:[^/]+/)?status/(\\d+)", RegexOption.IGNORE_CASE)
+        .find(uri.path.orEmpty())?.groupValues?.getOrNull(1)
+}
+
+private fun readXPost(postId: String): PublicPage? {
+    val endpoint = URL("https://cdn.syndication.twimg.com/tweet-result?id=$postId&lang=en&token=${syndicationToken(postId)}")
+    val connection = endpoint.openConnection() as HttpURLConnection
+    connection.connectTimeout = 8000
+    connection.readTimeout = 10000
+    connection.instanceFollowRedirects = true
+    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+    connection.setRequestProperty("Accept", "application/json")
+    try {
+        if (connection.responseCode !in 200..299) return null
+        val raw = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(1_000_000) }
+        val response = runCatching { JSONObject(JSONTokener(raw)) }.getOrNull() ?: return null
+        val post = if (response.optString("__typename") == "TweetWithVisibilityResults") response.optJSONObject("tweet") ?: response else response
+        if (post.optString("__typename") == "TweetTombstone") return null
+        val legacy = post.optJSONObject("legacy")
+        val postText = post.optString("text").ifBlank { legacy?.optString("full_text").orEmpty() }
+        if (postText.isBlank()) return null
+        val user = post.optJSONObject("user") ?: legacy?.optJSONObject("user")
+        val authorName = user?.optString("name").orEmpty()
+        val handle = user?.optString("screen_name").orEmpty()
+        val media = linkedMapOf<String, String>()
+        val altText = mutableListOf<String>()
+        fun addMedia(raw: String?, category: String) {
+            if (raw.isNullOrBlank() || media.size >= 50) return
+            val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return
+            val host = uri.host?.lowercase().orEmpty()
+            if (uri.scheme == "https" && (host == "twimg.com" || host.endsWith(".twimg.com"))) {
+                media.putIfAbsent(uri.toString(), category)
+            }
+        }
+        fun readMediaArray(items: org.json.JSONArray?) {
+            if (items == null) return
+            for (index in 0 until minOf(items.length(), 50)) {
+                val item = items.optJSONObject(index) ?: continue
+                val type = item.optString("type")
+                val videoInfo = item.optJSONObject("video_info") ?: item.optJSONObject("videoInfo")
+                val photoUrl = item.optString("media_url_https").ifBlank { item.optString("url") }
+                if (photoUrl.isNotBlank() && type != "video" && type != "animated_gif" && videoInfo == null) addMedia(photoUrl, "图片")
+                item.optString("alt_text").ifBlank { item.optString("ext_alt_text") }
+                    .takeIf { it.isNotBlank() }?.let(altText::add)
+                if (type == "video" || videoInfo != null) {
+                    val variants = videoInfo?.optJSONArray("variants") ?: JSONArray()
+                    val bestMp4 = (0 until variants.length()).mapNotNull { variants.optJSONObject(it) }
+                        .filter { it.optString("content_type").ifBlank { it.optString("type") }.contains("mp4", ignoreCase = true) }
+                        .maxByOrNull { it.optInt("bitrate", 0) }
+                    addMedia(bestMp4?.optString("url").orEmpty().ifBlank { bestMp4?.optString("src") }, "视频")
+                }
+                val audioInfo = item.optJSONObject("audio_info") ?: item.optJSONObject("audioInfo")
+                if (type == "audio" || audioInfo != null) {
+                    val variants = audioInfo?.optJSONArray("variants") ?: JSONArray()
+                    val audio = (0 until variants.length()).mapNotNull { variants.optJSONObject(it) }
+                        .maxByOrNull { it.optInt("bitrate", 0) }
+                    addMedia(audio?.optString("url").orEmpty().ifBlank { audio?.optString("src") }, "音频")
+                }
+            }
+        }
+        readMediaArray(post.optJSONArray("photos"))
+        readMediaArray(post.optJSONArray("mediaDetails"))
+        readMediaArray(legacy?.optJSONObject("extended_entities")?.optJSONArray("media"))
+        val video = post.optJSONObject("video")
+        val videoInfo = video?.optJSONObject("video_info") ?: video?.optJSONObject("videoInfo") ?: video
+        if (videoInfo != null) {
+            val variants = videoInfo.optJSONArray("variants") ?: JSONArray()
+            val bestMp4 = (0 until variants.length()).mapNotNull { variants.optJSONObject(it) }
+                .filter { it.optString("content_type").ifBlank { it.optString("type") }.contains("mp4", ignoreCase = true) }
+                .maxByOrNull { it.optInt("bitrate", 0) }
+            addMedia(bestMp4?.optString("url").orEmpty().ifBlank { bestMp4?.optString("src") }, "视频")
+        }
+        val audio = post.optJSONObject("audio")
+        if (audio != null) {
+            val variants = audio.optJSONArray("variants") ?: JSONArray()
+            val bestAudio = (0 until variants.length()).mapNotNull { variants.optJSONObject(it) }
+                .maxByOrNull { it.optInt("bitrate", 0) }
+            addMedia(bestAudio?.optString("url").orEmpty().ifBlank { bestAudio?.optString("src") }, "音频")
+        }
+        val body = buildString {
+            if (authorName.isNotBlank() || handle.isNotBlank()) {
+                append(authorName)
+                if (handle.isNotBlank()) append(" (@").append(handle).append(')')
+                appendLine()
+            }
+            append(postText)
+            altText.distinct().forEach { appendLine().append("图片说明：").append(it) }
+        }
+        return PublicPage(body.take(60000), media, links = emptyList(), source = "x-syndication")
+    } catch (_: Exception) {
+        return null
+    } finally {
+        connection.disconnect()
+    }
+}
+
+/** Mirrors the token used by the public syndication clients (react-tweet and yt-dlp). */
+private fun syndicationToken(id: String): String {
+    val value = (id.toDouble() / 1.0e15) * Math.PI
+    val whole = value.toLong()
+    var fraction = value - whole
+    val digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    val fractional = StringBuilder()
+    var place = 36.0
+    var accumulated = 0.0
+    for (index in 0 until 16) {
+        fraction *= 36.0
+        val digit = fraction.toInt().coerceIn(0, 35)
+        fractional.append(digits[digit])
+        accumulated += digit / place
+        if (whole + accumulated == value) break
+        fraction -= digit
+        place *= 36.0
+    }
+    return (whole.toString(36) + fractional).replace("0", "").replace(".", "")
 }
 
 private fun mimeCategory(mime: String): String? = when {

@@ -141,6 +141,7 @@ private suspend fun downloadCapture(url: String, file: File) {
     connection.instanceFollowRedirects = true
     connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
     connection.setRequestProperty("Accept", "*/*")
+    if (connection.url.host.endsWith("twimg.com")) connection.setRequestProperty("Referer", "https://x.com/")
     if (connection.url.host.endsWith("douyinvod.com") || connection.url.host.endsWith("365yg.com")) {
         connection.setRequestProperty("Referer", "https://www.douyin.com/")
     }
