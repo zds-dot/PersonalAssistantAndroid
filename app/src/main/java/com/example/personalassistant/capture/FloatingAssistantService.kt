@@ -162,6 +162,7 @@ class FloatingAssistantService : Service() {
         urlRow.addView(link, LinearLayout.LayoutParams(0, dp(52), 1f))
         var publicPage: PublicPage? = null
         var linkReadFailed = false
+        var sourceInputLink: String? = null
         var derivedAudioFailed = 0
         var selectedText = true
         var exportText = ""
@@ -183,6 +184,7 @@ class FloatingAssistantService : Service() {
                 publicPage = null
                 linkReadFailed = false
                 derivedAudioFailed = 0
+                sourceInputLink = value
                 shareCaption = link.text.toString().replace(value, "").trim()
                 readingBody = true
                 selectedText = true
@@ -287,7 +289,7 @@ class FloatingAssistantService : Service() {
             val previouslySelected = selected.mapValues { it.value.isChecked }
             selected.clear()
             list.removeAllViews()
-            val sourceLink = Regex("https?://[^\\s<>\"“”]+", RegexOption.IGNORE_CASE)
+            val sourceLink = sourceInputLink ?: Regex("https?://[^\\s<>\"“”]+", RegexOption.IGNORE_CASE)
                 .find(link.text.toString())?.value?.trimEnd('.', ',', ')', '，', '。', '）', '】', '！', '；')?.let(::webLink)
             val links = listOfNotNull(sourceLink)
             val candidates = (publicPage?.media?.keys.orEmpty() + links).distinct()
@@ -307,7 +309,10 @@ class FloatingAssistantService : Service() {
             textContent.addView(label(body.ifBlank { "未发现可读文字" }, 14f, Color.WHITE))
             list.addView(contentCard("正文文字", "${body.length} 字", textContent))
             listOf("视频", "图片", "音频", "链接").forEach { category ->
-                val matches = candidates.filter { (publicPage?.media?.get(it) ?: mediaCategory(it)) == category }
+                val matches = candidates.filter {
+                    val itemCategory = if (it == sourceLink) "链接" else publicPage?.media?.get(it) ?: mediaCategory(it)
+                    itemCategory == category
+                }
                 val items = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 matches.forEach { url ->
                     val box = CheckBox(this).apply {
@@ -344,7 +349,8 @@ class FloatingAssistantService : Service() {
             if (readingBody) { showFeedback("网页正文读取中，完成后再存入"); return@action }
             val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
             val media = selected.filterValues { it.isChecked }.keys.map { url ->
-                CaptureMedia(url, publicPage?.media?.get(url) ?: mediaCategory(url), captureDownloadName(Uri.parse(url)))
+                val category = if (url == sourceInputLink) "链接" else publicPage?.media?.get(url) ?: mediaCategory(url)
+                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)))
             }
             if (body.isBlank() && media.isEmpty()) {
                 showFeedback("请勾选要保存的内容")
