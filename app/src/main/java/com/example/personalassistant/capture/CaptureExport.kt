@@ -65,6 +65,7 @@ internal suspend fun saveCapturePackage(
     try {
         withContext(Dispatchers.IO) {
             media.forEachIndexed { index, item ->
+                if (item.category == "链接") return@forEachIndexed
                 check(folder.isDirectory || folder.mkdirs())
                 val kind = when (item.category) {
                     "音频" -> "music"
@@ -81,26 +82,43 @@ internal suspend fun saveCapturePackage(
             }
         }
         val groups = linkedMapOf(
-            "text" to ArrayDeque(text.takeIf(String::isNotBlank)?.chunked(1200).orEmpty()),
-            "video" to ArrayDeque(elements.filter { it.first == "video" }.map { it.second }),
-            "image" to ArrayDeque(elements.filter { it.first == "image" }.map { it.second }),
-            "music" to ArrayDeque(elements.filter { it.first == "music" }.map { it.second }),
+            "text" to listOfNotNull(text.takeIf { it.isNotBlank() }),
+            "video" to elements.filter { it.first == "video" }.map { it.second },
+            "image" to elements.filter { it.first == "image" }.map { it.second },
+            "music" to elements.filter { it.first == "music" }.map { it.second },
+            "link" to media.filter { it.category == "链接" }.map { it.url }.distinct()
         )
         val counts = groups.mapValues { it.value.size }
-        check(counts.values.any { it > 0 })
-        val cards = JSONArray()
-        while (groups.values.any { it.isNotEmpty() }) {
-            val page = JSONArray()
-            for ((kind, queue) in groups) {
-                val value = queue.removeFirstOrNull() ?: continue
-                val left = if (kind == "video" || kind == "music") .51 else .04
-                val top = if (kind == "image" || kind == "music") .55 else .12
-                page.put(JSONObject().put("kind", kind).put("value", value)
-                    .put("l", left).put("t", top)
-                    .put("r", left + if (kind == "music") .28 else .45)
-                    .put("b", top + if (kind == "music") .07 else .40))
+        val page = JSONArray()
+        val cards = JSONArray().put(page)
+        val items = groups.flatMap { (kind, values) -> values.map { kind to it } }
+        check(items.isNotEmpty())
+        fun place(item: Pair<String, String>, x: Double, y: Double, w: Double, h: Double) {
+            page.put(JSONObject().put("kind", item.first).put("value", item.second)
+                .put("l", x).put("t", y).put("r", x + w).put("b", y + h))
+        }
+        if (counts.values.all { it == 1 }) {
+            place(items[0], .055, .13, .41, .34)
+            place(items[1], .51, .14, .435, .31)
+            place(items[2], .055, .525, .41, .385)
+            place(items[3], .535, .565, .38, .085)
+            place(items[4], .51, .735, .435, .145)
+        } else {
+            val columns = kotlin.math.ceil(kotlin.math.sqrt(items.size.toDouble())).toInt()
+            val rows = (items.size + columns - 1) / columns
+            val cellW = .94 / columns
+            val cellH = .83 / rows
+            items.forEachIndexed { index, item ->
+                val row = index / columns
+                val rowSize = minOf(columns, items.size - row * columns)
+                val x = .03 + (index % columns + (columns - rowSize) / 2.0) * cellW
+                val h = minOf(cellH * .88, when (item.first) {
+                    "music" -> .09
+                    "link" -> .15
+                    else -> .76
+                })
+                place(item, x + .045 * cellW, .115 + row * cellH + (cellH - h) / 2, cellW * .91, h)
             }
-            cards.put(page)
         }
         check(packageCanvasPreferences(context, id).edit().putString("cards", cards.toString())
             .putBoolean("compact_music", true).commit())
@@ -250,6 +268,7 @@ private suspend fun extractAudioTrack(source: File, audio: File): String {
         extractor.release()
     }
 }
+
 
 
 
