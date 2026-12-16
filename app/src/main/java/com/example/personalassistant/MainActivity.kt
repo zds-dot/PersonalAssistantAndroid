@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -1636,8 +1637,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
                     Text("本地渠道", style = MaterialTheme.typography.titleMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { localChannelSelected = true; showModelPicker = false }) {
-                            Text(if (localChannelSelected) "本地搜索（已选）" else "本地搜索")
+                        Text("本地搜索")
+                        IconToggleButton(checked = localChannelSelected, onCheckedChange = { localChannelSelected = it }) {
+                            Icon(
+                                Icons.Default.PowerSettingsNew,
+                                "本地搜索开关",
+                                tint = if (localChannelSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         TextButton(onClick = { showModelPicker = false; page = "semantic" }) {
                             Text("模型与索引设置")
