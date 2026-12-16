@@ -97,7 +97,7 @@ internal suspend fun saveCapturePackage(
             page.put(JSONObject().put("kind", item.first).put("value", item.second)
                 .put("l", x).put("t", y).put("r", x + w).put("b", y + h))
         }
-        if (counts.values.all { it == 1 }) {
+        if (items.size == 5 && counts.values.all { it == 1 }) {
             place(items[0], .055, .13, .41, .34)
             place(items[1], .51, .14, .435, .31)
             place(items[2], .055, .525, .41, .385)

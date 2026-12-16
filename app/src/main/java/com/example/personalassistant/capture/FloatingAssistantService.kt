@@ -514,7 +514,9 @@ class FloatingAssistantService : Service() {
         val uri = Uri.parse(url)
         val path = uri.path.orEmpty().lowercase()
         val query = uri.encodedQuery.orEmpty().lowercase()
+        val host = uri.host.orEmpty().lowercase().removePrefix("www.")
         return when {
+            host in setOf("x.com", "twitter.com", "mobile.twitter.com") && Regex("/status/\\d+").containsMatchIn(path) -> "链接"
             path.substringAfterLast('.', "") in setOf("mp4", "webm", "mov", "m4v", "m3u8", "mpd") ||
                 "mime_type=video_mp4" in query || "/video/" in path -> "视频"
             path.substringAfterLast('.', "") in setOf("jpg", "jpeg", "png", "webp", "gif", "avif") ||
