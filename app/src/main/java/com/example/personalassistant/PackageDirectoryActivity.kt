@@ -2,6 +2,10 @@ package com.example.personalassistant
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +24,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val PACKAGE_PROJECT_ID = "package_project_id"
 private const val LEGACY_PROJECT = "legacy"
@@ -252,7 +260,7 @@ private fun ProjectTile(
                     val page = pages.optJSONArray(p) ?: continue
                     for (i in 0 until page.length()) {
                         val element = page.optJSONObject(i) ?: continue
-                        add(element.optString("kind", "资料"))
+                add(element.optString("kind", "资料") to element.optString("value", ""))
                     }
                 }
             }
@@ -271,8 +279,8 @@ private fun ProjectTile(
                 val previews = items.take(3)
                 if (previews.isEmpty()) {
                     PreviewCell("空项目", Modifier.weight(1f))
-                } else previews.forEach { kind ->
-                    PreviewCell(when (kind) { "image" -> "图片"; "video" -> "视频"; "music" -> "音频"; "link" -> "链接"; else -> "文字" }, Modifier.weight(1f))
+                } else previews.forEach { (kind, value) ->
+                    PreviewCell(when (kind) { "image" -> "图片"; "video" -> "视频"; "music" -> "音频"; "link" -> "链接"; else -> "文字" }, Modifier.weight(1f), kind, value)
                 }
             }
             Spacer(Modifier.height(7.dp))
@@ -282,10 +290,29 @@ private fun ProjectTile(
 }
 
 @Composable
-private fun PreviewCell(label: String, modifier: Modifier = Modifier) {
+private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: String = "", sourceValue: String = "") {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(null, kind, sourceValue) {
+        if (kind == "image" || kind == "video") sourceValue.takeIf { it.isNotBlank() }?.let { source ->
+            this.value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = Uri.parse(source)
+                    if (kind == "video") MediaMetadataRetriever().run {
+                        try { setDataSource(context, uri); getFrameAtTime(0) } finally { release() }
+                    } else {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    }
+                }.getOrNull()
+            }
+        }
+    }
     Surface(modifier.height(76.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
         Box(contentAlignment = Alignment.Center) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (bitmap != null) androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
