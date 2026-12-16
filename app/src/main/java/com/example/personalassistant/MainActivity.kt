@@ -980,7 +980,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     } else {
                         LazyColumn(state = chatListState, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
                             items(chatMessages) { message ->
-                                Card(colors = CardDefaults.cardColors(containerColor = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(12.dp)) {
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (message.fromUser) Color(0xFFB6E79A) else Color.White,
+                                        contentColor = Color(0xFF171A17),
+                                    ),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (message.fromUser) Color(0xFFA5D68B) else Color(0xFFE4E7E4)),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
                                         message.assets.forEach { asset ->
