@@ -301,6 +301,15 @@ class MainActivity : ComponentActivity() {
         WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork("asset-trash-cleanup", ExistingPeriodicWorkPolicy.KEEP, cleanup)
         // Cancel any local image-inference work that may have been persisted by an older APK.
         ImageIndexScheduler.restart(applicationContext)
+        // If the offline embedding model is installed, keep image OCR running automatically in the
+        // background so screenshots become semantically searchable without any user action.
+        if (com.example.personalassistant.semantic.EmbeddingModelInstaller.isInstalled(applicationContext)) {
+            lifecycleScope.launch {
+                runCatching {
+                    if (repository.semanticDao.countImagesNeedingOcr() > 0) ImageOcrWorker.enqueue(applicationContext)
+                }
+            }
+        }
         setContent { MaterialTheme(colorScheme = lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF535FD2), background = androidx.compose.ui.graphics.Color(0xFFF7F7FB))) { AssistantScreen(repository, categories) } }
     }
 
@@ -441,6 +450,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var semanticResults by remember { mutableStateOf<List<com.example.personalassistant.data.SemanticHit>>(emptyList()) }
     var semanticQuery by remember { mutableStateOf("") }
     var semanticProgress by remember { mutableStateOf("") }
+    var ocrDone by remember { mutableIntStateOf(0) }
+    var ocrPending by remember { mutableIntStateOf(0) }
+    var ocrRunning by remember { mutableStateOf(false) }
     var embeddingPickerLauncher by remember { mutableStateOf<((android.net.Uri?) -> Unit)?>(null) }
     val embeddingPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         embeddingPickerLauncher?.let { it(uri) }
@@ -448,6 +460,15 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     LaunchedEffect(embeddingInstalled, page) {
         if (embeddingInstalled) {
             runCatching { semanticIndexed = semanticSearch.indexedCount() }
+        }
+        while (page == "semantic") {
+            runCatching {
+                ocrDone = repository.semanticDao.countImagesOcrDone()
+                ocrPending = repository.semanticDao.countImagesNeedingOcr()
+                semanticIndexed = semanticSearch.indexedCount()
+                if (ocrPending == 0) ocrRunning = false
+            }
+            kotlinx.coroutines.delay(1500)
         }
     }
     fun stopResponse() {
@@ -1137,6 +1158,27 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         OutlinedButton(onClick = { SemanticIndexWorker.enqueue(context) }, enabled = !semanticWorking) { Text("后台建索引") }
                         Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { page = "chat" }) { Text("去聊天") }
+                    }
+                    // ---- On-device image OCR: read text out of screenshots so images become searchable ----
+                    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text("图片也能按意思搜", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "让平板自己把截图里的文字读出来（离线、不上传）。已识别 $ocrDone 张，待处理 $ocrPending 张。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Button(onClick = {
+                                    ImageOcrWorker.enqueue(context)
+                                    ocrRunning = true
+                                    semanticProgress = "已在后台开始识别图片文字，可离开页面；完成后会自动建语义索引。"
+                                }, enabled = !ocrRunning) { Text(if (ocrRunning) "识别中…" else if (ocrPending > 0) "识别图片文字（$ocrPending 张）" else "重新识别图片") }
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = { ImageOcrWorker.cancel(context); ocrRunning = false; semanticProgress = "已暂停图片识别" }) { Text("暂停") }
+                            }
+                        }
                     }
                     LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(semanticResults) { hit ->

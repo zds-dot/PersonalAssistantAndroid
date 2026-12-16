@@ -67,4 +67,10 @@ interface SemanticDao {
 
     @Query("SELECT * FROM assets WHERE id IN (:ids)")
     suspend fun assetsByIds(ids: List<Long>): List<Asset>
+
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND length(imageDescription) > 0")
+    suspend fun countImagesOcrDone(): Int
+
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt) AND length(note) = 0 AND length(COALESCE(userLabel,'')) = 0")
+    suspend fun countImagesNeedingOcr(): Int
 }

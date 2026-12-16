@@ -17,6 +17,8 @@ interface AssetDao {
     @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt) ORDER BY modifiedAt ASC LIMIT :limit") suspend fun getPendingImageIndexes(limit: Int): List<Asset>
     @Query("UPDATE assets SET imageDescription = '', lastIndexedAt = NULL WHERE category = 'IMAGE' AND imageDescription LIKE '视觉投影文件未加载%'") suspend fun resetUnindexedVisionFailures()
     @Query("UPDATE assets SET imageDescription = :description, lastIndexedAt = :indexedAt WHERE id = :id") suspend fun updateImageIndex(id: Long, description: String, indexedAt: Long)
+    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt) AND length(note) = 0 AND length(COALESCE(userLabel,'')) = 0 ORDER BY modifiedAt DESC LIMIT :limit") suspend fun imagesNeedingOcr(limit: Int): List<Asset>
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt) AND length(note) = 0 AND length(COALESCE(userLabel,'')) = 0") suspend fun countImagesNeedingOcr(): Int
     @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (lastIndexedAt IS NULL OR lastIndexedAt < modifiedAt)") suspend fun countPendingImageIndexes(): Int
     @Query("SELECT * FROM assets WHERE id = :id") suspend fun get(id: Long): Asset?
     @Query("SELECT * FROM assets WHERE id IN (:ids)") suspend fun getMany(ids: List<Long>): List<Asset>
