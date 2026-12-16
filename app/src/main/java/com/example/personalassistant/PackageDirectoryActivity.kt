@@ -11,6 +11,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FolderOpen
@@ -94,6 +97,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var pendingDelete by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
+    var thumbnailView by rememberSaveable { mutableStateOf(true) }
 
     fun open(project: PackageProject) {
         context.startActivity(Intent(context, PackageCanvasActivity::class.java)
@@ -131,47 +135,45 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 }
             }
             if (projects.isEmpty()) {
-                Text("还没有打包项目", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(projects, key = { it.id }) { project ->
-                    var menuOpen by remember { mutableStateOf(false) }
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().combinedClickable(
-                                onClick = { if (selecting) toggle(project.id) else open(project) },
-                                onLongClick = {
-                                    selecting = true
-                                    if (project.id !in selectedIds) toggle(project.id)
-                                },
-                            ).padding(start = 16.dp, end = 8.dp).heightIn(min = 56.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (selecting) Checkbox(project.id in selectedIds, onCheckedChange = { toggle(project.id) })
-                            else Icon(Icons.Default.FolderOpen, null)
-                            Text(project.name, Modifier.weight(1f).padding(horizontal = 12.dp))
-                            if (!selecting) {
-                                Box {
-                                    TextButton(onClick = { menuOpen = true }) { Text("更多") }
-                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                        DropdownMenuItem(text = { Text("重命名") }, onClick = {
-                                            menuOpen = false
-                                            name = project.name
-                                            editing = project.id
-                                        })
-                                        DropdownMenuItem(text = { Text("删除") }, onClick = {
-                                            menuOpen = false
-                                            pendingDelete = listOf(project.id)
-                                        })
-                                    }
-                                }
-                            }
-                        }
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("还没有打包项目", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else if (thumbnailView) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 160.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    gridItems(projects, key = { it.id }) { project ->
+                        ProjectTile(project, directory, selecting, project.id in selectedIds,
+                            onOpen = { if (selecting) toggle(project.id) else open(project) },
+                            onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
+                            onRename = { name = project.name; editing = project.id },
+                            onDelete = { pendingDelete = listOf(project.id) },
+                            onCheck = { toggle(project.id) })
                     }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(projects, key = { it.id }) { project ->
+                        ProjectRow(project, selecting, project.id in selectedIds,
+                            onOpen = { if (selecting) toggle(project.id) else open(project) },
+                            onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
+                            onRename = { name = project.name; editing = project.id },
+                            onDelete = { pendingDelete = listOf(project.id) },
+                            onCheck = { toggle(project.id) })
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { thumbnailView = !thumbnailView }) {
+                    Text(if (thumbnailView) "切换列表" else "切换缩略图")
                 }
             }
         }
@@ -213,6 +215,89 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { pendingDelete = emptyList() }) { Text("取消") } },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ProjectRow(
+    project: PackageProject, selecting: Boolean, checked: Boolean,
+    onOpen: () -> Unit, onLongClick: () -> Unit, onRename: () -> Unit,
+    onDelete: () -> Unit, onCheck: () -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = onLongClick)
+            .padding(start = 16.dp, end = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selecting) Checkbox(checked, onCheckedChange = { onCheck() }) else Icon(Icons.Default.FolderOpen, null)
+            Text(project.name, Modifier.weight(1f).padding(horizontal = 12.dp))
+            if (!selecting) ProjectMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ProjectTile(
+    project: PackageProject, directory: PackageDirectory, selecting: Boolean, checked: Boolean,
+    onOpen: () -> Unit, onLongClick: () -> Unit, onRename: () -> Unit,
+    onDelete: () -> Unit, onCheck: () -> Unit,
+) {
+    val context = LocalContext.current
+    val items = remember(project.id) {
+        runCatching {
+            val pages = JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
+            buildList {
+                for (p in 0 until pages.length()) {
+                    val page = pages.optJSONArray(p) ?: continue
+                    for (i in 0 until page.length()) {
+                        val element = page.optJSONObject(i) ?: continue
+                        add(element.optString("kind", "资料"))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+    var menuOpen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongClick).padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(project.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                if (selecting) Checkbox(checked, onCheckedChange = { onCheck() })
+                else ProjectMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                val previews = items.take(3)
+                if (previews.isEmpty()) {
+                    PreviewCell("空项目", Modifier.weight(1f))
+                } else previews.forEach { kind ->
+                    PreviewCell(when (kind) { "image" -> "图片"; "video" -> "视频"; "music" -> "音频"; "link" -> "链接"; else -> "文字" }, Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(7.dp))
+            Text("${items.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PreviewCell(label: String, modifier: Modifier = Modifier) {
+    Surface(modifier.height(76.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ProjectMenu(expanded: Boolean, onExpanded: (Boolean) -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+    Box {
+        TextButton(onClick = { onExpanded(true) }) { Text("更多") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpanded(false) }) {
+            DropdownMenuItem(text = { Text("重命名") }, onClick = { onExpanded(false); onRename() })
+            DropdownMenuItem(text = { Text("删除") }, onClick = { onExpanded(false); onDelete() })
+        }
     }
 }
 
