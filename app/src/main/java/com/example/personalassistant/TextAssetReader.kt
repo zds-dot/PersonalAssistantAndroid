@@ -36,6 +36,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import kotlin.math.roundToInt
 
 @Composable
 internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
@@ -44,6 +45,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     var colorIndex by remember { mutableIntStateOf(1) }
     var fontSize by remember { mutableFloatStateOf(19f) }
     var showSettings by remember { mutableStateOf(false) }
+    var seekProgress by remember { mutableFloatStateOf(Float.NaN) }
     var text by remember(asset.uri) { mutableStateOf<String?>(null) }
     var error by remember(asset.uri) { mutableStateOf<String?>(null) }
     var showContents by rememberSaveable(asset.uri) { mutableStateOf(false) }
@@ -142,22 +144,30 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                     val pageSize = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
                     val lastPage = ((paragraphs.size + pageSize - 1) / pageSize - 1).coerceAtLeast(0)
                     val currentPage = (currentIndex / pageSize).coerceAtMost(lastPage)
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Slider(
-                            value = if (lastPage == 0) 0f else currentPage.toFloat() / lastPage,
-                            onValueChange = { target -> scope.launch { listState.scrollToItem((target * lastPage).toInt().coerceIn(0, lastIndex)) } },
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text("${currentPage + 1}/${lastPage + 1}", style = MaterialTheme.typography.labelSmall, color = Color(0xFF716A5C))
-                    }
-                    Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(enabled = currentPage > 0, onClick = {
-                            scope.launch { listState.animateScrollToItem((currentIndex - pageSize).coerceAtLeast(0)) }
-                        }) { Text("‹ 上一页") }
-                        Text("${fontSize.toInt()} 号字", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
-                        TextButton(enabled = currentPage < lastPage, onClick = {
-                            scope.launch { listState.animateScrollToItem((currentIndex + pageSize).coerceAtMost(lastIndex)) }
-                        }) { Text("下一页 ›") }
+                    Column(Modifier.fillMaxWidth().padding(bottom = 30.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Slider(
+                                value = if (!seekProgress.isNaN()) seekProgress else if (lastPage == 0) 0f else currentPage.toFloat() / lastPage,
+                                onValueChange = { target ->
+                                    seekProgress = target
+                                    scope.launch { listState.scrollToItem((target * lastIndex).roundToInt().coerceIn(0, lastIndex)) }
+                                },
+                                onValueChangeFinished = { seekProgress = Float.NaN },
+                                enabled = lastIndex > 0,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val displayedPage = if (seekProgress.isNaN()) currentPage + 1 else (seekProgress * lastPage).roundToInt() + 1
+                            Text("第 $displayedPage / ${lastPage + 1} 页", style = MaterialTheme.typography.labelSmall, color = Color(0xFF716A5C))
+                        }
+                        Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(enabled = currentPage > 0, onClick = {
+                                scope.launch { listState.animateScrollToItem((currentIndex - pageSize).coerceAtLeast(0)) }
+                            }) { Text("‹ 上一页") }
+                            Text("${fontSize.toInt()} 号字", style = MaterialTheme.typography.labelMedium, color = Color(0xFF716A5C))
+                            TextButton(enabled = currentPage < lastPage, onClick = {
+                                scope.launch { listState.animateScrollToItem((currentIndex + pageSize).coerceAtMost(lastIndex)) }
+                            }) { Text("下一页 ›") }
+                        }
                     }
                 } else {
                     Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
