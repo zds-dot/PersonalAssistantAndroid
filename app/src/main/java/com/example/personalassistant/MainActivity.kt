@@ -363,6 +363,17 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun ChatIconHint(label: String, content: @Composable () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun AssistantScreen(repository: AssetRepository, categories: List<AssetCategory?>) {
     val context = LocalContext.current
     var selected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
@@ -767,7 +778,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     append(message)
                 }
                 if (apiClient.activeChannel() == null) {
-                    chatMessages.add(ChatMessage("还没有选择 API 渠道。点右上角设置，添加 OpenAI 或 Anthropic 兼容接口后即可使用。", fromUser = false, assets = found))
+                    chatMessages.add(ChatMessage("还没有选择 API 渠道。点顶部的模型名称，进入管理渠道后添加 OpenAI 或 Anthropic 兼容接口后即可使用。", fromUser = false, assets = found))
                     return@launch
                 }
                 val replyIndex = chatMessages.size
@@ -905,29 +916,38 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
             if (page == "chat") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
+                ChatIconHint("查看聊天记录或新建对话") {
+                    IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
+                }
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
                     Text(if (localChannelSelected) "本地搜索 ▾" else "${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
                 }
-                IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
-                    Icon(Icons.Default.Search, "搜索聊天记录", tint = if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
-                IconButton(onClick = { showApiDialog = true }) { Icon(Icons.Default.Settings, "AI API 设置") }
-                IconButton(onClick = {
-                    val service = Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java)
-                    if (captureEnabled) {
-                        context.stopService(service)
-                        captureEnabled = false
-                    } else if (!android.provider.Settings.canDrawOverlays(context)) {
-                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
-                    } else {
-                        context.startService(service)
-                        captureEnabled = true
+                ChatIconHint("用底部输入框搜索聊天记录") {
+                    IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
+                        Icon(Icons.Default.Search, "搜索聊天记录", tint = if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
-                IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
-                    Icon(Icons.Default.FolderSpecial, if (localChannelSelected || useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (localChannelSelected || useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                ChatIconHint("打开资源库") {
+                    IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
+                }
+                ChatIconHint("开启或关闭悬浮采集") {
+                    IconButton(onClick = {
+                        val service = Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java)
+                        if (captureEnabled) {
+                            context.stopService(service)
+                            captureEnabled = false
+                        } else if (!android.provider.Settings.canDrawOverlays(context)) {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                        } else {
+                            context.startService(service)
+                            captureEnabled = true
+                        }
+                    }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                ChatIconHint("控制 API 回答前是否自动查本地资料") {
+                    IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
+                        Icon(Icons.Default.FolderSpecial, if (localChannelSelected || useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (localChannelSelected || useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -988,11 +1008,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 maxLines = 2,
             )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                ChatIconHint("导入文件") {
+                    IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
+                }
+                ChatIconHint("语音输入") {
+                    IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                }
                 TextButton(onClick = { composerExpanded = true }, modifier = Modifier.weight(1f)) { Text("展开输入") }
-                IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
-                    Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
+                ChatIconHint("发送消息或停止生成") {
+                    IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
+                        Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
+                    }
                 }
             }
             } else {
@@ -1637,12 +1663,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Text("本地渠道", style = MaterialTheme.typography.titleMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("本地搜索")
-                        IconToggleButton(checked = localChannelSelected, onCheckedChange = { localChannelSelected = it }) {
-                            Icon(
-                                Icons.Default.PowerSettingsNew,
-                                "本地搜索开关",
-                                tint = if (localChannelSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        ChatIconHint("切换本地搜索和 API") {
+                            IconToggleButton(checked = localChannelSelected, onCheckedChange = { localChannelSelected = it }) {
+                                Icon(
+                                    Icons.Default.PowerSettingsNew,
+                                    "本地搜索开关",
+                                    tint = if (localChannelSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         TextButton(onClick = { showModelPicker = false; page = "semantic" }) {
                             Text("模型与索引设置")
