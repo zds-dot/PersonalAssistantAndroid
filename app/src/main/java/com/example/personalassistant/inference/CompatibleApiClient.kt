@@ -105,7 +105,10 @@ class CompatibleApiClient(context: Context) {
         val info = cachedModelInfo(channel, channel.model) ?: return emptyList()
         val supportsEffort = info.supportedParameters.any { it in setOf("reasoning_effort", "reasoning.effort") }
         if (!supportsEffort) return emptyList()
-        val efforts = info.reasoningEfforts
+        val host = runCatching { URL(channel.baseUrl).host.lowercase() }.getOrDefault("")
+        val efforts = if (host == "api.deepseek.com" && "none" !in info.reasoningEfforts) {
+            listOf("none") + info.reasoningEfforts
+        } else info.reasoningEfforts
         if (efforts.isEmpty()) return emptyList()
         val labels = mapOf("none" to "不思考", "minimal" to "极低", "low" to "低", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高")
         return efforts.mapIndexedNotNull { index, effort ->
@@ -255,12 +258,14 @@ class CompatibleApiClient(context: Context) {
                 val params = strings("supported_parameters", "supportedParameters", "supported_sampling_parameters", "parameters")
                 val features = strings("supported_features", "supportedFeatures", "capabilities")
                 val modalities = strings("input_modalities", "inputModalities", "modalities")
-                var efforts = strings("support_efforts", "supported_efforts", "supported_reasoning_efforts", "reasoning_effort_options", "reasoning_efforts", "reasoningEfforts").toList()
+                val effortInfo = item.optJSONObject("effort")
+                var efforts = (strings("support_efforts", "supported_efforts", "supported_reasoning_efforts", "reasoning_effort_options", "reasoning_efforts", "reasoningEfforts") +
+                    effortInfo?.optJSONArray("supported_levels").toStringSet()).toList()
                 val reasoning = item.opt("reasoning")
                 val compat = item.optJSONObject("compat")
                 val supportsReasoningEffort = item.optBoolean("supportsReasoningEffort", false) ||
                     compat?.optBoolean("supportsReasoningEffort", false) == true ||
-                    (reasoning is JSONObject && reasoning.optBoolean("supports_effort", false))
+                    effortInfo != null || (reasoning is JSONObject && reasoning.optBoolean("supports_effort", false))
                 if (efforts.isEmpty()) {
                     val off = item.optString("off_effort").takeIf(String::isNotBlank)
                     val default = item.optString("default_effort").takeIf(String::isNotBlank)

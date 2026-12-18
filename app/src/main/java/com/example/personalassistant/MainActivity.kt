@@ -379,6 +379,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     val context = LocalContext.current
     var selected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("chat") }
+    var pageBackStack by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var returnToModelPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var openedFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var fileQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var searchReturnPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("library") }
@@ -809,8 +811,25 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             } catch (e: Exception) { status = e.message ?: "回收站操作失败" }
         }
     }
+    fun navigateTo(destination: String) {
+        if (destination == page) return
+        pageBackStack = pageBackStack + page
+        page = destination
+    }
     fun goBack() {
         selectedIds = emptySet()
+        if (page == "semantic" && returnToModelPicker) {
+            returnToModelPicker = false
+            page = "chat"
+            pageBackStack = pageBackStack.dropLast(1)
+            showModelPicker = true
+            return
+        }
+        if (pageBackStack.isNotEmpty()) {
+            page = pageBackStack.last()
+            pageBackStack = pageBackStack.dropLast(1)
+            return
+        }
         page = when (page) {
             "folder" -> "browse"
             "browse", "trash" -> "library"
@@ -920,7 +939,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
                 ChatIconHint("打开资源库") {
-                    IconButton(onClick = { page = "library" }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
+                    IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
                 }
                 ChatIconHint("开启或关闭悬浮采集") {
                     IconButton(onClick = {
@@ -1108,7 +1127,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             ListItem(
                                 headlineContent = { Text(if (message.fromUser) "你" else "助手", maxLines = 1) },
                                 supportingContent = { Text(message.text, maxLines = 4) },
-                                modifier = Modifier.clickable { pendingChatJump = index; page = "chat" }
+                                modifier = Modifier.clickable {
+                                    pendingChatJump = index
+                                    pageBackStack = emptyList()
+                                    page = "chat"
+                                }
                             )
                         }
                     }
@@ -1122,7 +1145,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             } else if (page == "semantic") {
                 // ---------- Semantic search page (on-device meaning-based retrieval) ----------
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { page = "chat" }) { Icon(Icons.Default.ArrowBack, "返回聊天") }
+                    IconButton(onClick = ::goBack) { Icon(Icons.Default.ArrowBack, "返回") }
                     Text("语义搜索", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     if (semanticIndexed > 0) Text("已建索引 $semanticIndexed 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -1179,7 +1202,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = { SemanticIndexWorker.enqueue(context) }, enabled = !semanticWorking) { Text("后台建索引") }
                         Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = { page = "chat" }) { Text("去聊天") }
+                        TextButton(onClick = ::goBack) { Text("返回") }
                     }
                     // ---- On-device image OCR: read text out of screenshots so images become searchable ----
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -1221,8 +1244,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { fileQuery = ""; searchHistory = false; searchCategory = null; searchReturnPage = "library"; page = "search" }) { Icon(Icons.Default.Search, "搜索资源库") }
-                    IconButton(onClick = { page = "trash" }) { Icon(Icons.Default.Delete, "回收站") }
+                    IconButton(onClick = { fileQuery = ""; searchHistory = false; searchCategory = null; searchReturnPage = "library"; navigateTo("search") }) { Icon(Icons.Default.Search, "搜索资源库") }
+                    IconButton(onClick = { navigateTo("trash") }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { scan() }, enabled = !scanning) {
                         Text(if (scanning) "正在扫描…" else "扫描媒体")
@@ -1244,7 +1267,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; page = "browse" }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; navigateTo("browse") }, modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
                                 Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1263,7 +1286,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     items(folders) { (folder, files) ->
-                        Card(onClick = { openedFolder = folder; page = "folder" }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding((4 + densityLevel * 2).dp), verticalArrangement = Arrangement.spacedBy(densityLevel.dp)) {
                                 Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size((14 + densityLevel * 3).dp))
                                 Text(folderLabel(folder).substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
@@ -1686,7 +1709,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showModelPicker = false; page = "semantic" }) {
+                        TextButton(onClick = { showModelPicker = false; returnToModelPicker = true; navigateTo("semantic") }) {
                             Text("本地资料索引设置")
                         }
                     }
