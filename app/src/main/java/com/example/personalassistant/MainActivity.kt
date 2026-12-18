@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -995,6 +996,28 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                leadingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChatIconHint("导入文件") {
+                            IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
+                        }
+                        ChatIconHint("语音输入") {
+                            IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                        }
+                    }
+                },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChatIconHint("展开输入") {
+                            IconButton(onClick = { composerExpanded = true }) { Icon(Icons.Default.Fullscreen, "展开输入") }
+                        }
+                        ChatIconHint(if (sending) "停止生成" else "发送") {
+                            IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
+                                Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
+                            }
+                        }
+                    }
+                },
                 placeholder = {
                     Text(when {
                         searchHistoryInChat -> "搜索聊天记录"
@@ -1005,21 +1028,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 minLines = 1,
                 maxLines = 2,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (sending) stopResponse() else sendMessage() }),
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ChatIconHint("导入文件") {
-                    IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                }
-                ChatIconHint("语音输入") {
-                    IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
-                }
-                TextButton(onClick = { composerExpanded = true }, modifier = Modifier.weight(1f)) { Text("展开输入") }
-                ChatIconHint("发送消息或停止生成") {
-                    IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
-                        Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
-                    }
-                }
-            }
             } else {
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = ::goBack) { Text("‹", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
@@ -1375,27 +1386,33 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             value = query,
                             onValueChange = { query = it },
                             modifier = Modifier.fillMaxSize(),
+                            leadingIcon = {
+                                Column {
+                                    IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
+                                    IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                                }
+                            },
+                            trailingIcon = {
+                                IconButton(enabled = sending || query.isNotBlank(), onClick = {
+                                    if (sending) stopResponse()
+                                    else if (query.isNotBlank()) { composerExpanded = false; sendMessage() }
+                                }) {
+                                    Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
+                                }
+                            },
                             placeholder = { Text("在这里完整编辑你的消息…") },
                             shape = RoundedCornerShape(18.dp),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             minLines = 1,
                             maxLines = 40,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (sending) stopResponse() else if (query.isNotBlank()) { composerExpanded = false; sendMessage() } }),
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
                     Text("${query.length} 字", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FilledTonalButton(onClick = {
-                        if (sending) stopResponse()
-                        else if (query.isNotBlank()) { composerExpanded = false; sendMessage() }
-                    }, enabled = sending || query.isNotBlank()) {
-                        Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (sending) "停止生成" else "发送")
-                    }
                 }
             }
         }
