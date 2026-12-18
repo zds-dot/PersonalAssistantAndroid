@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -434,6 +435,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
     var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
     var useLocalResourceSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(modelParameterPrefs.getBoolean("use_resource_search", true)) }
+    var webSearchEnabled by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(modelParameterPrefs.getBoolean("web_search_enabled", false)) }
     LaunchedEffect(chatMessages.size, chatMessages.lastOrNull()?.text) {
         val updated = sessions.map { session ->
             if (session.id == activeSession.id) session.copy(
@@ -567,10 +569,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             pendingChatJump = -1
         }
     }
-    LaunchedEffect(reasoningDepth, responseBudget, useLocalResourceSearch) {
+    LaunchedEffect(reasoningDepth, responseBudget, useLocalResourceSearch, webSearchEnabled) {
         modelParameterPrefs.edit()
             .putInt("api_depth", reasoningDepth)
-            .putInt("reply_chars", responseBudget).putBoolean("use_resource_search", useLocalResourceSearch).apply()
+            .putInt("reply_chars", responseBudget).putBoolean("use_resource_search", useLocalResourceSearch)
+            .putBoolean("web_search_enabled", webSearchEnabled).apply()
     }
     LaunchedEffect(Unit) { apiClient.setEnabled(true); ImageIndexScheduler.pause(context) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -778,6 +781,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     if (limit > 0) prompt + "\n回复正文请控制在 ${limit} 字以内。" else prompt,
                     history = history,
                     reasoningEffort = reasoningEffort,
+                    webSearchEnabled = webSearchEnabled,
                 )
                 val answer = if (limit > 0 && reply.codePointCount(0, reply.length) > limit)
                     reply.substring(0, reply.offsetByCodePoints(0, limit)) else reply
@@ -958,6 +962,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 ChatIconHint("控制 API 回答前是否自动查本地资料") {
                     IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }) {
                         Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                val searchChannel = apiClient.activeChannel()
+                if (apiClient.supportsDeepSeekWebTools(searchChannel)) {
+                    ChatIconHint("长按查看说明：允许 DeepSeek 联网搜索网页；再次点击关闭") {
+                        IconToggleButton(checked = webSearchEnabled, onCheckedChange = { webSearchEnabled = it }) {
+                            Icon(Icons.Default.TravelExplore, if (webSearchEnabled) "联网搜索已开启" else "开启联网搜索", tint = if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }

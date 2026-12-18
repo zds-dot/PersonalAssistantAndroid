@@ -121,6 +121,11 @@ class CompatibleApiClient(context: Context) {
         }.distinctBy { it.effort }
     }
 
+    fun supportsDeepSeekWebTools(channel: ApiChannel?): Boolean {
+        if (channel == null || channel.protocol != ApiProtocol.OPENAI || channel.model.lowercase() != "deepseek-flash") return false
+        return runCatching { URL(channel.baseUrl).host.equals("api.deepseek.com", ignoreCase = true) }.getOrDefault(false)
+    }
+
     private fun catalogKey(channel: ApiChannel) = "model_catalog_${channel.protocol.name}_${channel.baseUrl.trimEnd('/')}"
 
     private fun cachedModelInfo(channel: ApiChannel, model: String): ApiModelInfo? = runCatching {
@@ -298,12 +303,13 @@ class CompatibleApiClient(context: Context) {
         maxTokens: Int = 0,
         history: List<Pair<String, String>> = emptyList(),
         reasoningEffort: String? = null,
+        webSearchEnabled: Boolean = false,
 
     ): String = withContext(Dispatchers.IO) {
         val channel = activeChannel() ?: error("请先添加并选择一个 API 渠道")
         val previous = status.value
         try {
-            completeChannel(channel, prompt, maxTokens, history, reasoningEffort).also {
+            completeChannel(channel, prompt, maxTokens, history, reasoningEffort, webSearchEnabled).also {
                 status.compareAndSet(previous, previous.first to "调用成功")
             }
         } catch (e: java.util.concurrent.CancellationException) {
@@ -314,7 +320,7 @@ class CompatibleApiClient(context: Context) {
         }
     }
 
-    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?): String = withContext(Dispatchers.IO) {
+    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?, webSearchEnabled: Boolean): String = withContext(Dispatchers.IO) {
         val encryptedKey = prefs.getString("channel_secret_${channel.id}", null)
             ?: error("渠道“${channel.name}”还没有 API Key")
         val secret = decrypt(Base64.decode(encryptedKey, Base64.NO_WRAP))
@@ -336,6 +342,11 @@ class CompatibleApiClient(context: Context) {
         val supportedEffort = reasoningOptions(channel).firstOrNull { it.effort == reasoningEffort }?.effort
         if (channel.protocol == ApiProtocol.OPENAI && supportedEffort != null) {
             body.put("reasoning_effort", supportedEffort)
+        }
+        if (webSearchEnabled && supportsDeepSeekWebTools(channel)) {
+            body.put("tools", org.json.JSONArray()
+                .put(JSONObject().put("type", "deepseek_web_search"))
+                .put(JSONObject().put("type", "deepseek_read_url")))
         }
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 90_000; doOutput = true
@@ -369,10 +380,30 @@ class CompatibleApiClient(context: Context) {
                         .filter { it.isNotBlank() }.joinToString("\n")
                 }
             }
-            if (answer.isNotBlank() && (choice?.optString("finish_reason") == "length" || result.optString("stop_reason") == "max_tokens")) {
-                return@withContext answer + "\n\n（服务商已达到输出上限，回复未完。）"
+            val citations = buildList {
+                fun addCitation(citation: JSONObject?) {
+                    val url = citation?.optString("url")?.takeIf(String::isNotBlank) ?: return
+                    val title = citation.optString("title").takeIf(String::isNotBlank) ?: url
+                    add(title to url)
+                }
+                message?.optJSONArray("annotations")?.let { annotations ->
+                    for (index in 0 until annotations.length()) addCitation(annotations.optJSONObject(index)?.optJSONObject("url_citation"))
+                }
+                // DeepSeek Chat Completions returns citations on individual text content blocks.
+                message?.optJSONArray("content")?.let { blocks ->
+                    for (index in 0 until blocks.length()) {
+                        val block = blocks.optJSONObject(index) ?: continue
+                        val blockCitations = block.optJSONArray("citations") ?: continue
+                        for (citationIndex in 0 until blockCitations.length()) addCitation(blockCitations.optJSONObject(citationIndex))
+                    }
+                }
+            }.distinctBy { it.second }
+            val answerWithSources = if (citations.isNotEmpty()) answer + "\n\n参考来源：\n" +
+                citations.joinToString("\n") { (title, url) -> "$title\n$url" } else answer
+            if (answerWithSources.isNotBlank() && (choice?.optString("finish_reason") == "length" || result.optString("stop_reason") == "max_tokens")) {
+                return@withContext answerWithSources + "\n\n（服务商已达到输出上限，回复未完。）"
             }
-            answer.ifBlank {
+            answerWithSources.ifBlank {
                 val reason = choice?.optString("finish_reason") ?: result.optString("stop_reason")
                 when {
                     reason in listOf("length", "max_tokens") -> error("回答额度用完，模型还没输出正文。请提高输出上限或换用非推理模型。")
