@@ -754,12 +754,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
                 }.map { (if (it.fromUser) "user" else "assistant") to it.text }
+                val activeChannel = apiClient.activeChannel()
+                val reasoningOptions = apiClient.reasoningOptions(activeChannel)
+                val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
+                    ?: reasoningOptions.firstOrNull { it.depth > 0 }
+                    ?: reasoningOptions.firstOrNull()
+                val reasoningEffort = selectedReasoningOption?.effort
                 val prompt = buildString {
-                    when (reasoningDepth) {
-                        1 -> appendLine("请快速核对关键信息。")
-                        2 -> appendLine("请分析要点并说明依据。")
-                        3 -> appendLine("请仔细拆解问题并核对不确定之处。")
-                    }
                     if (evidence.isNotBlank()) appendLine("本地资料候选（只包含少量本地匹配片段；若与问题不相关请忽略）：\n$evidence")
                     append(message)
                 }
@@ -770,7 +771,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 val replyIndex = chatMessages.size
                 chatMessages.add(ChatMessage("正在请求 ${apiClient.activeLabel()} API…", fromUser = false, assets = found))
                 val limit = responseBudget
-                val reply = apiClient.complete(if (limit > 0) prompt + "\n回复正文请控制在 ${limit} 字以内。" else prompt, history = history)
+                val reply = apiClient.complete(
+                    if (limit > 0) prompt + "\n回复正文请控制在 ${limit} 字以内。" else prompt,
+                    history = history,
+                    reasoningEffort = reasoningEffort,
+                )
                 val answer = if (limit > 0 && reply.codePointCount(0, reply.length) > limit)
                     reply.substring(0, reply.offsetByCodePoints(0, limit)) else reply
                 chatMessages[replyIndex] = ChatMessage(answer, fromUser = false, assets = found)
@@ -1633,6 +1638,20 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         var pickerStatus by remember { mutableStateOf("") }
         val configuredChannels = apiClient.channels()
         val chosenChannel = configuredChannels.firstOrNull { it.id == selectedId }
+        val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
+        LaunchedEffect(chosenChannel?.id) {
+            val channel = chosenChannel ?: return@LaunchedEffect
+            loadingModels = true
+            pickerStatus = "正在从服务商读取模型能力…"
+            try {
+                availableModels = apiClient.fetchModelCatalog(channel).map { it.id }
+                pickerStatus = if (availableModels.isEmpty()) "接口未提供模型能力清单；可刷新重试，未确认的调参会隐藏。" else "模型列表与能力已更新"
+            } catch (e: Exception) {
+                pickerStatus = "在线能力读取失败；未确认的调参会隐藏。${e.message.orEmpty()}"
+            } finally {
+                loadingModels = false
+            }
+        }
         MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
             primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
             background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
@@ -1737,14 +1756,19 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             if (pickerStatus.isNotBlank()) Text(pickerStatus, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                         }
                     }
-                    Text("思考深度", modifier = Modifier.padding(top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
-                        listOf("不思考", "低", "中", "高").forEachIndexed { index, label ->
-                            Surface(
-                                modifier = Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).clickable { reasoningDepth = index },
-                                shape = RoundedCornerShape(24.dp),
-                                color = if (reasoningDepth == index) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                            ) { Box(contentAlignment = Alignment.Center) { Text(label, fontWeight = if (reasoningDepth == index) FontWeight.SemiBold else FontWeight.Normal) } }
+                    if (reasoningOptions.isNotEmpty()) {
+                        val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
+                            ?: reasoningOptions.firstOrNull { it.depth > 0 }
+                            ?: reasoningOptions.firstOrNull()
+                        Text("思考深度", modifier = Modifier.padding(top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
+                            reasoningOptions.forEach { option ->
+                                Surface(
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).clickable { reasoningDepth = option.depth },
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = if (selectedReasoningOption?.depth == option.depth) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                ) { Box(contentAlignment = Alignment.Center) { Text(option.label, fontWeight = if (selectedReasoningOption?.depth == option.depth) FontWeight.SemiBold else FontWeight.Normal) } }
+                            }
                         }
                     }
                     Text("回复长度", Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -40,6 +40,15 @@ data class ApiChannel(
     val model: String,
 )
 
+data class ApiReasoningOption(val depth: Int, val label: String, val effort: String)
+data class ApiModelInfo(
+    val id: String,
+    val supportedParameters: Set<String> = emptySet(),
+    val supportedFeatures: Set<String> = emptySet(),
+    val inputModalities: Set<String> = emptySet(),
+    val reasoningEfforts: List<String> = emptyList(),
+)
+
 /** One chat client with native request/response adapters for supported providers. */
 class CompatibleApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("compatible_api", Context.MODE_PRIVATE)
@@ -89,6 +98,56 @@ class CompatibleApiClient(context: Context) {
             ApiChannel(id, item.optString("name"), protocol, item.optString("baseUrl"), item.optString("model"))
         }
     }
+
+    /** Expose controls only when the provider's fetched catalog declares them. */
+    fun reasoningOptions(channel: ApiChannel?): List<ApiReasoningOption> {
+        if (channel == null || channel.protocol != ApiProtocol.OPENAI) return emptyList()
+        val info = cachedModelInfo(channel, channel.model) ?: return emptyList()
+        val supportsEffort = info.supportedParameters.any { it in setOf("reasoning_effort", "reasoning.effort") }
+        if (!supportsEffort) return emptyList()
+        val efforts = info.reasoningEfforts
+        if (efforts.isEmpty()) return emptyList()
+        val labels = mapOf("none" to "不思考", "minimal" to "极低", "low" to "低", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高")
+        return efforts.mapIndexedNotNull { index, effort ->
+            val normalized = effort.lowercase()
+            labels[normalized]?.let { label -> ApiReasoningOption(
+                depth = index,
+                label = label,
+                effort = normalized,
+            ) }
+        }.distinctBy { it.effort }
+    }
+
+    private fun catalogKey(channel: ApiChannel) = "model_catalog_${channel.protocol.name}_${channel.baseUrl.trimEnd('/')}"
+
+    private fun cachedModelInfo(channel: ApiChannel, model: String): ApiModelInfo? = runCatching {
+        val root = JSONObject(prefs.getString(catalogKey(channel), "{}").orEmpty())
+        val item = root.optJSONObject(model) ?: return null
+        ApiModelInfo(
+            id = model,
+            supportedParameters = item.optJSONArray("parameters").toStringSet(),
+            supportedFeatures = item.optJSONArray("features").toStringSet(),
+            inputModalities = item.optJSONArray("modalities").toStringSet(),
+            reasoningEfforts = item.optJSONArray("efforts").toStringList(),
+        )
+    }.getOrNull()
+
+    private fun rememberModelCatalog(protocol: ApiProtocol, baseUrl: String, models: List<ApiModelInfo>) {
+        val root = JSONObject()
+        models.forEach { info -> root.put(info.id, JSONObject()
+            .put("parameters", info.supportedParameters.toJsonArray())
+            .put("features", info.supportedFeatures.toJsonArray())
+            .put("modalities", info.inputModalities.toJsonArray())
+            .put("efforts", info.reasoningEfforts.toJsonArray())) }
+        val key = "model_catalog_${protocol.name}_${baseUrl.trimEnd('/')}"
+        prefs.edit().putString(key, root.toString()).apply()
+    }
+
+    private fun org.json.JSONArray?.toStringList(): List<String> = this?.let { array ->
+        (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+    }.orEmpty()
+    private fun org.json.JSONArray?.toStringSet(): Set<String> = toStringList().map { it.lowercase() }.toSet()
+    private fun Collection<String>.toJsonArray() = org.json.JSONArray().also { array -> forEach(array::put) }
 
     fun activeChannel(): ApiChannel? {
         val saved = channels()
@@ -157,7 +216,7 @@ class CompatibleApiClient(context: Context) {
         return updated
     }
 
-    suspend fun fetchModels(protocol: ApiProtocol, baseUrl: String, key: String): List<String> = withContext(Dispatchers.IO) {
+    suspend fun fetchModelCatalog(protocol: ApiProtocol, baseUrl: String, key: String): List<ApiModelInfo> = withContext(Dispatchers.IO) {
         val root = baseUrl.trim().trimEnd('/')
         require(root.startsWith("https://", ignoreCase = true)) { "Base URL 必须使用 HTTPS" }
         require(key.isNotBlank()) { "请先填写 API Key" }
@@ -179,10 +238,43 @@ class CompatibleApiClient(context: Context) {
             check(code in 200..299) { "获取模型失败（HTTP $code）：${text.take(220)}" }
             val json = JSONObject(text)
             val data = json.optJSONArray("data") ?: json.optJSONArray("models") ?: org.json.JSONArray()
-            (0 until data.length()).mapNotNull { i -> data.optJSONObject(i)?.optString("id")?.takeIf { !it.isNullOrBlank() } }
-                .distinct().sorted()
+            val models = (0 until data.length()).mapNotNull { i ->
+                val item = data.optJSONObject(i) ?: return@mapNotNull null
+                val id = item.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                fun strings(vararg keys: String): Set<String> {
+                    val values = linkedSetOf<String>()
+                    keys.forEach { field ->
+                        when (val value = item.opt(field)) {
+                            is org.json.JSONArray -> (0 until value.length()).mapNotNullTo(values) { value.optString(it).takeIf { entry -> entry.isNotBlank() }?.lowercase() }
+                            is JSONObject -> value.keys().forEach { keyName -> if (value.optBoolean(keyName)) values += keyName.lowercase() }
+                            is String -> if (value.isNotBlank()) values += value.lowercase()
+                        }
+                    }
+                    return values
+                }
+                val params = strings("supported_parameters", "supportedParameters", "supported_sampling_parameters", "parameters")
+                val features = strings("supported_features", "supportedFeatures", "capabilities")
+                val modalities = strings("input_modalities", "inputModalities", "modalities")
+                var efforts = strings("support_efforts", "supported_efforts", "supported_reasoning_efforts", "reasoning_effort_options", "reasoning_efforts", "reasoningEfforts").toList()
+                val reasoning = item.opt("reasoning")
+                val compat = item.optJSONObject("compat")
+                val supportsReasoningEffort = item.optBoolean("supportsReasoningEffort", false) ||
+                    compat?.optBoolean("supportsReasoningEffort", false) == true ||
+                    (reasoning is JSONObject && reasoning.optBoolean("supports_effort", false))
+                if (efforts.isEmpty()) {
+                    val off = item.optString("off_effort").takeIf(String::isNotBlank)
+                    val default = item.optString("default_effort").takeIf(String::isNotBlank)
+                    efforts = listOfNotNull(off, default).distinct()
+                }
+                ApiModelInfo(id, params + if (supportsReasoningEffort) setOf("reasoning_effort") else emptySet(), features, modalities, efforts)
+            }.distinctBy { it.id }.sortedBy { it.id }
+            rememberModelCatalog(protocol, baseUrl, models)
+            models
         } finally { connection.disconnect() }
     }
+
+    suspend fun fetchModels(protocol: ApiProtocol, baseUrl: String, key: String): List<String> =
+        fetchModelCatalog(protocol, baseUrl, key).map { it.id }
 
     suspend fun fetchModels(channel: ApiChannel): List<String> {
         val stored = prefs.getString("channel_secret_${channel.id}", null) ?: error("渠道还没有 API Key")
@@ -190,17 +282,23 @@ class CompatibleApiClient(context: Context) {
         return fetchModels(channel.protocol, channel.baseUrl, key)
     }
 
+    suspend fun fetchModelCatalog(channel: ApiChannel): List<ApiModelInfo> {
+        val stored = prefs.getString("channel_secret_${channel.id}", null) ?: error("渠道还没有 API Key")
+        val key = decrypt(Base64.decode(stored, Base64.NO_WRAP))
+        return fetchModelCatalog(channel.protocol, channel.baseUrl, key)
+    }
+
     suspend fun complete(
         prompt: String,
         maxTokens: Int = 0,
         history: List<Pair<String, String>> = emptyList(),
-
+        reasoningEffort: String? = null,
 
     ): String = withContext(Dispatchers.IO) {
         val channel = activeChannel() ?: error("请先添加并选择一个 API 渠道")
         val previous = status.value
         try {
-            completeChannel(channel, prompt, maxTokens, history).also {
+            completeChannel(channel, prompt, maxTokens, history, reasoningEffort).also {
                 status.compareAndSet(previous, previous.first to "调用成功")
             }
         } catch (e: java.util.concurrent.CancellationException) {
@@ -211,7 +309,7 @@ class CompatibleApiClient(context: Context) {
         }
     }
 
-    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
+    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?): String = withContext(Dispatchers.IO) {
         val encryptedKey = prefs.getString("channel_secret_${channel.id}", null)
             ?: error("渠道“${channel.name}”还没有 API Key")
         val secret = decrypt(Base64.decode(encryptedKey, Base64.NO_WRAP))
@@ -229,6 +327,10 @@ class CompatibleApiClient(context: Context) {
             ApiProtocol.ANTHROPIC -> JSONObject().put("model", channel.model).put("max_tokens", maxTokens)
                 .apply { if (maxTokens == 0) put("max_tokens", 4096) }
                 .put("messages", messages)
+        }
+        val supportedEffort = reasoningOptions(channel).firstOrNull { it.effort == reasoningEffort }?.effort
+        if (channel.protocol == ApiProtocol.OPENAI && supportedEffort != null) {
+            body.put("reasoning_effort", supportedEffort)
         }
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; connectTimeout = 15_000; readTimeout = 90_000; doOutput = true
