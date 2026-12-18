@@ -719,8 +719,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         val missing = requested.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) scope.launch { scanning = true; try { status = "正在扫描已授权的媒体…"; val n = repository.scanAuthorizedMedia(); ImageIndexScheduler.enqueue(context); status = "扫描完成，已同步 $n 项" } catch (e: Exception) { status = e.message ?: "媒体扫描失败" } finally { scanning = false } } else perms.launch(missing.toTypedArray())
     }
-    var localChannelSelected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-
     var searchHistoryInChat by remember { mutableStateOf(false) }
 
     fun sendMessage() {
@@ -733,18 +731,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         sending = true
         activeSendJob = scope.launch {
             try {
-                if (localChannelSelected) {
-                    val keywordMatches = repository.searchByMetadata(message)
-                    val semanticMatches = if (embeddingInstalled) semanticSearch.search(message, 8) else emptyList()
-                    val matches = (keywordMatches + semanticMatches.map { it.asset }).distinctBy { it.id }.take(12)
-                    val summary = when {
-                        matches.isNotEmpty() -> "在本地资源库找到 ${matches.size} 条候选"
-                        !embeddingInstalled -> "没有找到关键词匹配。可在模型选择里安装本地模型，开启按意思搜索。"
-                        else -> "没有找到匹配的本地资源，可以换个描述再试。"
-                    }
-                    chatMessages.add(ChatMessage(summary, fromUser = false, assets = matches))
-                    return@launch
-                }
                 // Resource lookup is a chat tool: invoke it when the request is about local files,
                 // and carry the previous result set forward for follow-up questions.
                 val previousAssets = if (useLocalResourceSearch) chatMessages.dropLast(1).lastOrNull { !it.fromUser && it.assets.isNotEmpty() }?.assets.orEmpty() else emptyList()
@@ -920,7 +906,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
                 }
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
-                    Text(if (localChannelSelected) "本地搜索 ▾" else "${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
+                    Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
                 }
                 ChatIconHint("用底部输入框搜索聊天记录") {
                     IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
@@ -945,8 +931,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 ChatIconHint("控制 API 回答前是否自动查本地资料") {
-                    IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }, enabled = !localChannelSelected) {
-                        Icon(Icons.Default.FolderSpecial, if (localChannelSelected || useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (localChannelSelected || useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }) {
+                        Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1007,8 +993,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 placeholder = {
                     Text(when {
                         searchHistoryInChat -> "搜索聊天记录"
-                        localChannelSelected -> "描述要找的本地资料"
-                        else -> "输入消息"
+                        else -> "输入消息，或描述要找的资料"
                     }, maxLines = 1)
                 },
                 shape = RoundedCornerShape(18.dp),
@@ -1664,20 +1649,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     TextButton(onClick = { showModelPicker = false }) { Text("完成") }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
-                    Text("本地渠道", style = MaterialTheme.typography.titleMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("本地搜索")
-                        ChatIconHint("切换本地搜索和 API") {
-                            IconToggleButton(checked = localChannelSelected, onCheckedChange = { localChannelSelected = it }) {
-                                Icon(
-                                    Icons.Default.PowerSettingsNew,
-                                    "本地搜索开关",
-                                    tint = if (localChannelSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
                         TextButton(onClick = { showModelPicker = false; page = "semantic" }) {
-                            Text("模型与索引设置")
+                            Text("本地资料索引设置")
                         }
                     }
                     if (configuredChannels.isEmpty()) {
@@ -1688,10 +1662,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         configuredChannels.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 pair.forEach { channel ->
-                                    val selected = !localChannelSelected && selectedId == channel.id
+                                    val selected = selectedId == channel.id
                                     Surface(
                                         modifier = Modifier.weight(1f).heightIn(min = 78.dp).clickable {
-                                            localChannelSelected = false
                                             selectedId = channel.id
                                             apiClient.selectChannel(channel.id)
                                             availableModels = emptyList()

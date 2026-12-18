@@ -1,3 +1,0 @@
-Upstream: https://github.com/ggml-org/llama.cpp
-Source snapshot: ggml-org-llama.cpp-b80ec40/
-Android binding adapted from examples/llama.android/lib.
