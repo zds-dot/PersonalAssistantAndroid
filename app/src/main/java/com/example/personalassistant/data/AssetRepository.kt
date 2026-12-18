@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 class AssetRepository(private val context: Context, private val dao: AssetDao, val semanticDao: SemanticDao) {
+    val assetDao: AssetDao get() = dao
     /** Indexes only pending text files, in small batches; unchanged files are never read again. */
     suspend fun indexPendingTextAssets(batchSize: Int = 32): Int = withContext(Dispatchers.IO) {
         var indexed = 0
@@ -95,9 +96,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         if (cleaned.length >= 2) dao.searchByMetadataTerm(cleaned.take(40), category).forEach { matches[it.id] = it }
         visionTerms.forEach { term -> dao.searchByMetadataTerm(term, category).forEach { matches[it.id] = it } }
         matches.values.map { asset ->
-            val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription} ${asset.searchableText}".lowercase()
+            val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
             val originalHits = terms.count { metadata.contains(it) }
-            val visualHits = visionTerms.drop(terms.size).count { asset.imageDescription.contains(it, ignoreCase = true) }
+            val visualHits = visionTerms.drop(terms.size).count { asset.imageDescription.contains(it, ignoreCase = true) || asset.visualDescription.contains(it, ignoreCase = true) }
             val bodyHits = terms.count { asset.searchableText.contains(it, ignoreCase = true) }
             asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (asset.searchableText.contains(cleaned, ignoreCase = true)) 8 else 0)
         }.filter { (_, score) -> score >= 4 }
@@ -185,16 +186,21 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val has = { permission: String -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED }
         val partialVisual = Build.VERSION.SDK_INT >= 34 && has("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
         val canReadAll = Build.VERSION.SDK_INT < 33 && has(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val fullyScanned = mutableSetOf<String>()
+        val seenUris = mutableSetOf<String>()
         val collections = buildList {
-            if (canReadAll || has(Manifest.permission.READ_MEDIA_IMAGES) || partialVisual) add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "image/*")
-            if (canReadAll || has(Manifest.permission.READ_MEDIA_VIDEO) || partialVisual) add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "video/*")
-            if (canReadAll || (Build.VERSION.SDK_INT >= 33 && has(Manifest.permission.READ_MEDIA_AUDIO))) add(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI to "audio/*")
+            if (canReadAll || has(Manifest.permission.READ_MEDIA_IMAGES) || partialVisual) add(Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "image/*", AssetCategory.IMAGE.name to (canReadAll || has(Manifest.permission.READ_MEDIA_IMAGES))))
+            if (canReadAll || has(Manifest.permission.READ_MEDIA_VIDEO) || partialVisual) add(Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*", AssetCategory.VIDEO.name to (canReadAll || has(Manifest.permission.READ_MEDIA_VIDEO))))
+            if (canReadAll || (Build.VERSION.SDK_INT >= 33 && has(Manifest.permission.READ_MEDIA_AUDIO))) add(Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio/*", AssetCategory.AUDIO.name to (canReadAll || has(Manifest.permission.READ_MEDIA_AUDIO))))
         }
         var scanned = 0
-        collections.forEach { (collection, mime) ->
+        collections.forEach { (collection, mime, scanInfo) ->
+            val (category, fullAccess) = scanInfo
             val folderColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "_data"
             val projection = arrayOf(folderColumn, MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
-            try { resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")?.use { cursor ->
+            try {
+                val cursor = resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC") ?: return@forEach
+                cursor.use {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                 val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
@@ -203,6 +209,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val uri = ContentUris.withAppendedId(collection, id)
+                    seenUris += uri.toString()
                     val name = cursor.getString(nameCol) ?: "未命名文件"
                     val location = cursor.getString(cursor.getColumnIndexOrThrow(folderColumn))
                     val folder = if (Build.VERSION.SDK_INT >= 29) location?.trimEnd('/') else location?.substringBeforeLast('/', "")
@@ -211,21 +218,96 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
                         sizeBytes = cursor.getLong(sizeCol), modifiedAt = cursor.getLong(dateCol) * 1000,
                         sourceFolder = folder)
                     val existing = dao.getByUri(asset.uri)
-                    if (existing == null) dao.insert(asset) else {
-                        val unchanged = existing.modifiedAt == asset.modifiedAt
+                    val moved = if (existing == null) dao.findMovedMediaCandidates(asset.category, asset.displayName, asset.sizeBytes)
+                        .filter { it.uri !in seenUris }.singleOrNull() else null
+                    val previous = existing ?: moved
+                    if (previous == null) dao.insert(asset) else {
+                        val unchanged = previous.modifiedAt == asset.modifiedAt
                         dao.upsert(asset.copy(
-                            id = existing.id, note = existing.note, userLabel = existing.userLabel,
-                            lastIndexedAt = if (unchanged) existing.lastIndexedAt else null,
-                            visionLabels = if (unchanged) existing.visionLabels else "",
-                            imageDescription = if (unchanged) existing.imageDescription else "",
-                            source = existing.source, inTrash = existing.inTrash, trashedAt = existing.trashedAt
+                            id = previous.id, note = previous.note, userLabel = previous.userLabel,
+                            lastIndexedAt = if (unchanged) previous.lastIndexedAt else null,
+                            visionLabels = if (unchanged) previous.visionLabels else "",
+                            imageDescription = if (unchanged) previous.imageDescription else "",
+                            visualDescription = if (unchanged) previous.visualDescription else "",
+                            visualIndexedAt = if (unchanged) previous.visualIndexedAt else null,
+                            source = previous.source, inTrash = previous.inTrash, trashedAt = previous.trashedAt
                         ))
                     }
                     scanned++
                 }
-            } } catch (_: SecurityException) { /* Android 14 may grant only selected media; skip inaccessible collections. */ }
+                }
+                if (fullAccess) fullyScanned += category
+            } catch (_: SecurityException) { /* Partial Android media permissions must not trigger stale-entry cleanup. */ }
+            catch (_: Exception) { /* A failed provider query is not proof that its media disappeared. */ }
+        }
+        // Reconcile only fully readable MediaStore categories. This removes stale app-library rows,
+        // never the underlying photos/videos/audio, and leaves SAF-imported or partially visible media alone.
+        if (fullyScanned.isNotEmpty()) {
+            val stale = dao.getDeviceMediaAssets().filter { it.category in fullyScanned && it.uri !in seenUris }
+            stale.forEach { semanticDao.deleteChunksFor(it.id) }
+            stale.map { it.id }.chunked(500).forEach { dao.deleteAssets(it) }
         }
         scanned
+    }
+
+    /** Fast path for MediaStore row notifications; avoids a full library scan for one changed file. */
+    suspend fun syncChangedMedia(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+        if (uri.authority != MediaStore.AUTHORITY || uri.lastPathSegment?.toLongOrNull() == null) return@withContext false
+        val path = uri.path.orEmpty()
+        val category = when {
+            "/images/" in path -> AssetCategory.IMAGE.name
+            "/video/" in path || "/videos/" in path -> AssetCategory.VIDEO.name
+            "/audio/" in path -> AssetCategory.AUDIO.name
+            else -> return@withContext false
+        }
+        val folderColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "_data"
+        val projection = arrayOf(folderColumn, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+        val row = try { resolverQuery(uri, projection) } catch (_: Exception) { return@withContext false }
+        if (row == null) {
+            val old = dao.getByUri(uri.toString()) ?: return@withContext true
+            semanticDao.deleteChunksFor(old.id)
+            dao.deleteDeviceMediaUri(uri.toString())
+            return@withContext true
+        }
+        val name = row.name
+        val mime = row.mime
+        val size = row.size
+        val modified = row.modified
+        val folder = row.folder
+        val existing = dao.getByUri(uri.toString())
+        val movedCandidate = if (existing == null) dao.findMovedMediaCandidates(category, name, size).singleOrNull() else null
+        val previous = existing ?: movedCandidate
+        val unchanged = previous != null && previous.sizeBytes == size && previous.modifiedAt == modified
+        val updated = Asset(uri = uri.toString(), displayName = name, mimeType = mime, category = category,
+            sizeBytes = size, modifiedAt = modified, sourceFolder = folder, id = previous?.id ?: 0,
+            source = previous?.source ?: "device", note = previous?.note.orEmpty(), userLabel = previous?.userLabel,
+            inTrash = previous?.inTrash ?: false, trashedAt = previous?.trashedAt,
+            visionLabels = if (unchanged) previous?.visionLabels.orEmpty() else "",
+            imageDescription = if (unchanged) previous?.imageDescription.orEmpty() else "",
+            searchableText = if (unchanged) previous?.searchableText.orEmpty() else "",
+            lastIndexedAt = if (unchanged) previous?.lastIndexedAt else null,
+            visualDescription = if (unchanged) previous?.visualDescription.orEmpty() else "",
+            visualIndexedAt = if (unchanged) previous?.visualIndexedAt else null)
+        dao.upsert(updated)
+        true
+    }
+
+    private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long, val folder: String?)
+
+    private fun resolverQuery(uri: Uri, projection: Array<String>): MediaStoreRow? {
+        val cursor = context.contentResolver.query(uri, projection, null, null, null)
+            ?: throw IOException("媒体库暂时无法读取该文件记录")
+        cursor.use {
+            if (!it.moveToFirst()) return null
+            val name = it.getString(1) ?: "未命名文件"
+            val mime = it.getString(2) ?: "application/octet-stream"
+            val size = it.getLong(3).coerceAtLeast(0)
+            val modified = it.getLong(4) * 1000
+            val location = it.getString(0)
+            val folder = if (Build.VERSION.SDK_INT >= 29) location?.trimEnd('/') else location?.substringBeforeLast('/', "")
+            return MediaStoreRow(name, mime, size, modified, folder)
+        }
     }
 
     private fun documentFolder(uri: Uri): String? {

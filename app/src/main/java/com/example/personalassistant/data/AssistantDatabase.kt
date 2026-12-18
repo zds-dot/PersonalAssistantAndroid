@@ -3,7 +3,7 @@ package com.example.personalassistant.data
 import androidx.room.Database
 import androidx.room.RoomDatabase
 
-@Database(entities = [Asset::class, AssetChunk::class], version = 10, exportSchema = false)
+@Database(entities = [Asset::class, AssetChunk::class], version = 11, exportSchema = false)
 abstract class AssistantDatabase : RoomDatabase() {
     abstract fun assetDao(): AssetDao
     abstract fun semanticDao(): SemanticDao
@@ -23,6 +23,13 @@ internal val assetChunksMigration = object : androidx.room.migration.Migration(9
             )
         """.trimIndent())
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_asset_chunks_assetId` ON `asset_chunks` (`assetId`)")
+    }
+}
+
+internal val visualDescriptionMigration = object : androidx.room.migration.Migration(10, 11) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE assets ADD COLUMN visualDescription TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE assets ADD COLUMN visualIndexedAt INTEGER")
     }
 }
 

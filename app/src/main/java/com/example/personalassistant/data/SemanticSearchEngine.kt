@@ -65,7 +65,8 @@ class SemanticSearchEngine(
                 val label = buildString {
                     if (asset.userLabel?.isNotBlank() == true) append(asset.userLabel).append('\n')
                     if (asset.note.isNotBlank()) append(asset.note).append('\n')
-                    if (asset.imageDescription.isNotBlank()) append(asset.imageDescription)
+                    if (asset.imageDescription.isNotBlank()) append(asset.imageDescription).append('\n')
+                    if (asset.visualDescription.isNotBlank()) append(asset.visualDescription)
                 }.trim()
                 if (label.isNotEmpty()) return label
                 // Fall back to a cleaned file name (strip the long media hashes).

@@ -143,6 +143,8 @@ private fun decodeChatMessage(item: JSONObject): ChatMessage {
             sourceFolder = if (value.isNull("sourceFolder")) null else value.optString("sourceFolder"),
             visionLabels = value.optString("visionLabels"),
             imageDescription = value.optString("imageDescription"),
+            visualDescription = value.optString("visualDescription"),
+            visualIndexedAt = if (value.isNull("visualIndexedAt")) null else value.optLong("visualIndexedAt"),
         )
     }
     val isUser = item.optBoolean("user")
@@ -179,7 +181,9 @@ private fun encodeChat(messages: List<ChatMessage>): String = JSONArray().apply 
                     .put("inTrash", asset.inTrash).put("trashedAt", asset.trashedAt)
                     .put("sourceFolder", asset.sourceFolder)
                     .put("visionLabels", asset.visionLabels)
-                    .put("imageDescription", asset.imageDescription))
+                    .put("imageDescription", asset.imageDescription)
+                    .put("visualDescription", asset.visualDescription)
+                    .put("visualIndexedAt", asset.visualIndexedAt))
             }
         }))
     }
@@ -242,8 +246,8 @@ private fun chatContext(messages: List<ChatMessage>): String = messages.takeLast
 private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|截图|视频|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|记得|印象|情节|片段|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
 private fun assetEvidenceSnippet(asset: com.example.personalassistant.data.Asset, query: String): String {
-    val body = asset.searchableText
-    if (body.isBlank()) return asset.imageDescription.take(240)
+    val body = asset.searchableText.ifBlank { asset.visualDescription.ifBlank { asset.imageDescription } }
+    if (body.isBlank()) return ""
     val terms = Regex("[\\u3400-\\u9fff]{2,}|[\\p{L}\\p{N}]{3,}").findAll(query).map { it.value }.toList()
     val hit = terms.firstNotNullOfOrNull { term -> body.indexOf(term, ignoreCase = true).takeIf { it >= 0 } } ?: 0
     val start = (hit - 90).coerceAtLeast(0)
@@ -298,7 +302,7 @@ class MainActivity : ComponentActivity() {
         val trashTimestampMigration = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) { database.execSQL("ALTER TABLE assets ADD COLUMN trashedAt INTEGER") }
         }
-        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration).build()
+        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration).build()
         repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         lifecycleScope.launch { runCatching { repository.indexPendingTextAssets() } }
         handleSharedLink(intent)
@@ -336,7 +340,15 @@ class MainActivity : ComponentActivity() {
         val observer = object : ContentObserver(mediaHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 mediaHandler.removeCallbacks(mediaRescan)
-                mediaHandler.postDelayed(mediaRescan, 900)
+                if (uri != null) {
+                    lifecycleScope.launch {
+                        val synced = runCatching { repository.syncChangedMedia(uri) }.getOrDefault(false)
+                        if (synced) {
+                            if (EmbeddingModelInstaller.isInstalled(applicationContext)) ImageOcrWorker.enqueue(applicationContext)
+                            ImageIndexScheduler.enqueue(applicationContext)
+                        } else mediaHandler.postDelayed(mediaRescan, 900)
+                    }
+                } else mediaHandler.postDelayed(mediaRescan, 900)
             }
         }
         mediaObserver = observer
@@ -471,6 +483,18 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var ocrDone by remember { mutableIntStateOf(0) }
     var ocrPending by remember { mutableIntStateOf(0) }
     var ocrRunning by remember { mutableStateOf(false) }
+    var visualIndexed by remember { mutableIntStateOf(0) }
+    var visualPending by remember { mutableIntStateOf(0) }
+    var visualRunning by remember { mutableStateOf(false) }
+    var visualStatus by remember { mutableStateOf("") }
+    var pilotPickerOpen by remember { mutableStateOf(false) }
+    var visualIndexDialogOpen by remember { mutableStateOf(false) }
+    var pilotQuery by remember { mutableStateOf("") }
+    var pilotOffset by remember { mutableIntStateOf(0) }
+    var pilotRows by remember { mutableStateOf<List<Asset>>(emptyList()) }
+    var selectedPilotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var indexedVisualRows by remember { mutableStateOf<List<Asset>>(emptyList()) }
+    var indexedVisualOffset by remember { mutableIntStateOf(0) }
     var embeddingPickerLauncher by remember { mutableStateOf<((android.net.Uri?) -> Unit)?>(null) }
     val embeddingPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         embeddingPickerLauncher?.let { it(uri) }
@@ -485,8 +509,38 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 ocrPending = repository.semanticDao.countImagesNeedingOcr()
                 semanticIndexed = semanticSearch.indexedCount()
                 if (ocrPending == 0) ocrRunning = false
+                visualPending = repository.assetDao.countPendingVisualIndexes()
+                visualIndexed = repository.assetDao.countVisualIndexed()
+                val work = withContext(Dispatchers.IO) {
+                    runCatching { WorkManager.getInstance(context).getWorkInfosForUniqueWork(VisionImageIndexWorker.UNIQUE_WORK).get() }.getOrDefault(emptyList())
+                }
+                val currentWork = work.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED }
+                    ?: work.lastOrNull()
+                visualRunning = currentWork?.state == androidx.work.WorkInfo.State.RUNNING || currentWork?.state == androidx.work.WorkInfo.State.ENQUEUED
+                if (!visualRunning && currentWork?.state == androidx.work.WorkInfo.State.FAILED) {
+                    visualStatus = currentWork.outputData.getString(VisionImageIndexWorker.KEY_ERROR).orEmpty().ifBlank { "画面识别失败，可修复文件权限后重新选择试验图片。" }
+                } else if (!visualRunning && currentWork?.state == androidx.work.WorkInfo.State.SUCCEEDED && visualStatus.startsWith("正在识别")) {
+                    visualStatus = "本次试验图片识别完成；已建立 $visualIndexed 张图片的画面描述索引。"
+                } else if (visualRunning) {
+                    val progress = currentWork?.progress?.getInt(VisionImageIndexWorker.KEY_PROGRESS, 0) ?: 0
+                    val total = currentWork?.progress?.getInt(VisionImageIndexWorker.KEY_TOTAL, 0) ?: 0
+                    visualStatus = "正在用 InferWay Qwen 35B 识别试验图片（本批 $progress / $total）…"
+                }
             }
             kotlinx.coroutines.delay(1500)
+        }
+    }
+    LaunchedEffect(pilotPickerOpen, pilotQuery, pilotOffset) {
+        if (pilotPickerOpen) {
+            if (pilotOffset == 0) kotlinx.coroutines.delay(250)
+            val rows = withContext(Dispatchers.IO) { repository.assetDao.getImagesForPilotPicker(pilotQuery.trim(), 80, pilotOffset) }
+            pilotRows = if (pilotOffset == 0) rows else (pilotRows + rows).distinctBy { it.id }
+        }
+    }
+    LaunchedEffect(visualIndexDialogOpen, indexedVisualOffset) {
+        if (visualIndexDialogOpen) {
+            val rows = withContext(Dispatchers.IO) { repository.assetDao.getVisualIndexedImages(50, indexedVisualOffset) }
+            indexedVisualRows = if (indexedVisualOffset == 0) rows else (indexedVisualRows + rows).distinctBy { it.id }
         }
     }
     fun stopResponse() {
@@ -1161,6 +1215,87 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Text("语义搜索", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     if (semanticIndexed > 0) Text("已建索引 $semanticIndexed 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("图片画面索引 · 试验田", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "只处理你勾选的图片，按文件名正序；画面会发送给 InferWay Qwen 35B 生成描述，描述保存在本机供搜索。不会自动扫完整图库。已完成 $visualIndexed 张，待处理 $visualPending 张。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        if (!apiClient.hasInferWayQwen35BChannel()) {
+                            Text("请先在 API 渠道中配置 InferWay Qwen 35B 和密钥；图片识别不会改用其他模型。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        if (visualStatus.isNotBlank()) Text(visualStatus, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = { pilotQuery = ""; pilotOffset = 0; pilotRows = emptyList(); selectedPilotIds = emptySet(); pilotPickerOpen = true }, enabled = !visualRunning && apiClient.hasInferWayQwen35BChannel()) {
+                                Text("选择试验图片")
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            OutlinedButton(onClick = { indexedVisualRows = emptyList(); indexedVisualOffset = 0; visualIndexDialogOpen = true }, enabled = visualIndexed > 0) {
+                                Text("查看识别内容（$visualIndexed）")
+                            }
+                            if (visualRunning) TextButton(onClick = { VisionImageIndexWorker.cancel(context); visualStatus = "已暂停试验田识别" }) { Text("暂停") }
+                        }
+                    }
+                }
+                if (pilotPickerOpen) AlertDialog(
+                    onDismissRequest = { pilotPickerOpen = false },
+                    title = { Text("选择图片试验田") },
+                    text = {
+                        Column {
+                            Text("图片只会在你点“开始识别”后发给 Qwen 35B。按文件名正序显示，每轮最多 30 张。", style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(value = pilotQuery, onValueChange = { pilotQuery = it; pilotOffset = 0; pilotRows = emptyList() }, singleLine = true, label = { Text("按文件名筛选") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                            LazyColumn(Modifier.heightIn(max = 360.dp).fillMaxWidth()) {
+                                items(pilotRows, key = { it.id }) { asset ->
+                                    Row(Modifier.fillMaxWidth().clickable { selectedPilotIds = if (asset.id in selectedPilotIds) selectedPilotIds - asset.id else selectedPilotIds + asset.id }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = asset.id in selectedPilotIds, onCheckedChange = { checked ->
+                                            selectedPilotIds = if (checked && selectedPilotIds.size < 30) selectedPilotIds + asset.id
+                                                else if (!checked) selectedPilotIds - asset.id else selectedPilotIds
+                                        })
+                                        Column(Modifier.weight(1f)) {
+                                            Text(asset.userLabel ?: asset.displayName, maxLines = 1, fontWeight = FontWeight.Medium)
+                                            Text("${formatSize(asset.sizeBytes)} · ${asset.sourceFolder ?: "来源位置未知"}", maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                                item {
+                                    TextButton(onClick = { pilotOffset += 80 }) { Text("加载更多图片") }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = {
+                        val ids = selectedPilotIds.toList()
+                        if (ids.isNotEmpty()) {
+                            VisionImageIndexWorker.enqueue(context, ids)
+                            visualStatus = "正在识别你选定的 ${ids.size} 张试验图片…"
+                            pilotPickerOpen = false
+                        }
+                    }, enabled = selectedPilotIds.isNotEmpty() && selectedPilotIds.size <= 30) { Text("开始识别（${selectedPilotIds.size}/30）") } },
+                    dismissButton = { TextButton(onClick = { pilotPickerOpen = false }) { Text("取消") } }
+                )
+                if (visualIndexDialogOpen) AlertDialog(
+                    onDismissRequest = { visualIndexDialogOpen = false },
+                    title = { Text("图片画面识别内容") },
+                    text = {
+                        Column {
+                            Text("按文件名正序；这里展示模型实际写入本机索引的描述。", style = MaterialTheme.typography.bodySmall)
+                            LazyColumn(Modifier.heightIn(max = 460.dp).fillMaxWidth()) {
+                                items(indexedVisualRows, key = { it.id }) { asset ->
+                                    Column(Modifier.fillMaxWidth().clickable { showAssetPreview(asset, listOf(asset), "图片画面索引") }.padding(vertical = 8.dp)) {
+                                        Text(asset.userLabel ?: asset.displayName, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        Text(asset.visualDescription.ifBlank { "（没有画面描述）" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (asset.imageDescription.isNotBlank()) Text("图片文字（OCR）：${asset.imageDescription.take(500)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
+                                    }
+                                    HorizontalDivider()
+                                }
+                                item { TextButton(onClick = { indexedVisualOffset += 50 }) { Text("加载更多") } }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { visualIndexDialogOpen = false }) { Text("完成") } }
+                )
                 if (!embeddingInstalled) {
                     Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Column(Modifier.padding(14.dp)) {
@@ -2113,36 +2248,42 @@ private fun PhotoViewer(photos: List<Asset>, initial: Asset, onClose: () -> Unit
 @Composable
 private fun ClearImagePreview(asset: Asset, modifier: Modifier) {
     val resolver = LocalContext.current.contentResolver
-    val bitmap by produceState<Bitmap?>(null, asset.uri) {
+    val loaded by produceState<Pair<Bitmap?, String?>>(null to null, asset.uri) {
         value = withContext(Dispatchers.IO) {
             val uri = Uri.parse(asset.uri)
-            runCatching {
-                val maxEdge = 4096
+            try {
+                val maxEdge = 2560
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                    val bitmap = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
                         val size = info.size
                         val scale = minOf(1f, maxEdge.toFloat() / maxOf(size.width, size.height))
                         decoder.setTargetSize((size.width * scale).toInt().coerceAtLeast(1), (size.height * scale).toInt().coerceAtLeast(1))
                     }
+                    bitmap to null
                 } else {
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    val input = resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException("系统找不到原图")
+                    input.use { BitmapFactory.decodeStream(it, null, options) }
                     options.inJustDecodeBounds = false
                     options.inSampleSize = 1
                     while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge) {
                         options.inSampleSize *= 2
                     }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    val image = resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException("系统找不到原图")
+                    (image.use { BitmapFactory.decodeStream(it, null, options) } ?: error("图片解码失败")) to null
                 }
-            }.getOrNull()
+            } catch (_: SecurityException) { null to "系统读取授权已失效，请重新扫描并授权访问图片。" }
+            catch (_: java.io.FileNotFoundException) { null to "原图已移动或删除，请重新扫描资源库。" }
+            catch (_: OutOfMemoryError) { null to "图片尺寸过大，已降低预览负载；请稍后重试。" }
+            catch (e: Exception) { null to (e.message?.takeIf { it.isNotBlank() } ?: "图片格式暂不支持或原文件不可读。") }
         }
     }
-    val loaded = bitmap
-    if (loaded == null) {
-        Text("正在读取图片，或原文件无法访问", color = Color.White)
+    val bitmap = loaded.first
+    if (bitmap == null) {
+        Text(loaded.second ?: "正在读取图片…", color = Color.White)
     } else {
         androidx.compose.foundation.Image(
-            bitmap = loaded.asImageBitmap(),
+            bitmap = bitmap.asImageBitmap(),
             contentDescription = asset.userLabel ?: asset.displayName,
             modifier = modifier,
             contentScale = androidx.compose.ui.layout.ContentScale.Fit

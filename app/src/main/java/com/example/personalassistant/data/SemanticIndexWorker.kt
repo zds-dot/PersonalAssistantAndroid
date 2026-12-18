@@ -19,7 +19,7 @@ class SemanticIndexWorker(context: Context, parameters: WorkerParameters) : Coro
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val db = androidx.room.Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
-                .addMigrations(assetChunksMigration)
+                .addMigrations(assetChunksMigration, visualDescriptionMigration)
                 .build()
             val engine = OnnxEmbeddingEngine(applicationContext)
             if (!engine.isModelPresent()) return@withContext Result.success()

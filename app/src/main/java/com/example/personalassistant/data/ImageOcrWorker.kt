@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 class ImageOcrWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val database = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
-            .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration)
+            .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
             .build()
         val recognizer = ImageTextRecognizer()
         try {

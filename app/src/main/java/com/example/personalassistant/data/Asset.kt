@@ -25,7 +25,9 @@ data class Asset(
     val sourceFolder: String? = null,
     val visionLabels: String = "", // Legacy v7 field; retained for safe database migration.
     val imageDescription: String = "",
-    @ColumnInfo(defaultValue = "") val searchableText: String = ""
+    @ColumnInfo(defaultValue = "") val searchableText: String = "",
+    @ColumnInfo(defaultValue = "") val visualDescription: String = "",
+    val visualIndexedAt: Long? = null
 )
 
 fun categoryFor(mime: String?, name: String): AssetCategory {
