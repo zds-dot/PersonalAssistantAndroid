@@ -132,8 +132,13 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
             const url = entry.name || ''; if (/^https?:/i.test(url)) media.push([url, '']);
           }
           const pageLinks = Array.from(document.links).filter(a => a.getAttribute('href') && !a.getAttribute('href').startsWith('#') && /^https?:$/.test(a.protocol)).map(a => a.href);
+          const isZhihu = location.hostname === 'zhihu.com' || location.hostname.endsWith('.zhihu.com');
+          const zhihuBody = isZhihu
+            ? Array.from(document.querySelectorAll('.Post-RichText, .RichContent-inner .RichText, .RichText.ztext, .story .content'))
+                .map(node => node.innerText?.trim()).find(Boolean)
+            : '';
           const article = document.querySelector('article, [role="article"], main');
-          const visible = article?.innerText?.trim() || document.body?.innerText || '';
+          const visible = zhihuBody || article?.innerText?.trim() || document.body?.innerText || '';
           const captions = Array.from(document.querySelectorAll('meta[name="description"],meta[property="og:description"],meta[name="twitter:description"]')).map(m => m.content).filter(t => t && !visible.includes(t));
           return JSON.stringify({media, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
         })()
