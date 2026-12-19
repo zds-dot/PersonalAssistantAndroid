@@ -38,6 +38,20 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         }
         indexed
     }
+    /** Explicitly (re)extract text for the selected text-bearing assets and mark them indexed. */
+    suspend fun indexTextAssets(ids: List<Long>): Int = withContext(Dispatchers.IO) {
+        val textCategories = setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name)
+        var indexed = 0
+        ids.distinct().chunked(200).forEach { chunk ->
+            dao.getMany(chunk).filter { !it.inTrash && it.category in textCategories }.forEach { asset ->
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val text = runCatching { AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName) }.getOrDefault("")
+                dao.updateTextIndex(asset.id, text, System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
+                if (text.isNotBlank()) indexed++
+            }
+        }
+        indexed
+    }
     suspend fun saveCapturedLink(rawUrl: String): Boolean = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return@withContext false
         if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return@withContext false

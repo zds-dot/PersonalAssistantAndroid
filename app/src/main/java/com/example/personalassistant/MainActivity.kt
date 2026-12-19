@@ -433,7 +433,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var selected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("chat") }
     var pageBackStack by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var returnToModelPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var openedFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var fileQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var searchReturnPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("library") }
@@ -514,79 +513,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     // --- On-device semantic search (Qwen3-Embedding-0.6B via ONNX Runtime) ---
     val embeddingEngine = remember { OnnxEmbeddingEngine(context.applicationContext) }
     val semanticSearch = remember { SemanticSearchEngine(context.applicationContext, repository.semanticDao, embeddingEngine) }
-    var embeddingInstalled by remember { mutableStateOf(EmbeddingModelInstaller.isInstalled(context)) }
-    var embeddingInstalling by remember { mutableStateOf(false) }
-    var embeddingStatus by remember { mutableStateOf("") }
-    var semanticIndexed by remember { mutableIntStateOf(0) }
-    var semanticWorking by remember { mutableStateOf(false) }
-    var semanticResults by remember { mutableStateOf<List<com.example.personalassistant.data.SemanticHit>>(emptyList()) }
-    var semanticProgress by remember { mutableStateOf("") }
-    var indexSection by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
-    var indexCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AssetCategory.IMAGE.name) }
-    var ocrDone by remember { mutableIntStateOf(0) }
-    var ocrPending by remember { mutableIntStateOf(0) }
-    var ocrRunning by remember { mutableStateOf(false) }
-    var visualIndexed by remember { mutableIntStateOf(0) }
-    var visualPending by remember { mutableIntStateOf(0) }
-    var visualRunning by remember { mutableStateOf(false) }
-    var visualStatus by remember { mutableStateOf("") }
-    var pilotPickerOpen by remember { mutableStateOf(false) }
-    var visualIndexDialogOpen by remember { mutableStateOf(false) }
-    var pilotQuery by remember { mutableStateOf("") }
-    var pilotFolder by remember { mutableStateOf("A1鸡肋") }
-    var pilotOffset by remember { mutableIntStateOf(0) }
-    var pilotRows by remember { mutableStateOf<List<Asset>>(emptyList()) }
-    var selectedPilotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var indexedVisualRows by remember { mutableStateOf<List<Asset>>(emptyList()) }
-    var indexedVisualOffset by remember { mutableIntStateOf(0) }
-    var embeddingPickerLauncher by remember { mutableStateOf<((android.net.Uri?) -> Unit)?>(null) }
-    val embeddingPicker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        embeddingPickerLauncher?.let { it(uri) }
-    }
-    LaunchedEffect(embeddingInstalled, page) {
-        if (embeddingInstalled) {
-            runCatching { semanticIndexed = semanticSearch.indexedCount() }
-        }
-        while (page == "semantic") {
-            runCatching {
-                ocrDone = repository.semanticDao.countImagesOcrDone()
-                ocrPending = repository.semanticDao.countImagesNeedingOcr()
-                semanticIndexed = semanticSearch.indexedCount()
-                if (ocrPending == 0) ocrRunning = false
-                visualPending = repository.assetDao.countPendingVisualIndexes()
-                visualIndexed = repository.assetDao.countVisualIndexed()
-                val work = withContext(Dispatchers.IO) {
-                    runCatching { WorkManager.getInstance(context).getWorkInfosForUniqueWork(VisionImageIndexWorker.UNIQUE_WORK).get() }.getOrDefault(emptyList())
-                }
-                val currentWork = work.firstOrNull { it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.ENQUEUED }
-                    ?: work.lastOrNull()
-                visualRunning = currentWork?.state == androidx.work.WorkInfo.State.RUNNING || currentWork?.state == androidx.work.WorkInfo.State.ENQUEUED
-                if (!visualRunning && currentWork?.state == androidx.work.WorkInfo.State.FAILED) {
-                    visualStatus = currentWork.outputData.getString(VisionImageIndexWorker.KEY_ERROR).orEmpty().ifBlank { "画面识别失败，可修复文件权限后重新选择试验图片。" }
-                } else if (!visualRunning && currentWork?.state == androidx.work.WorkInfo.State.SUCCEEDED && visualStatus.startsWith("正在识别")) {
-                    visualStatus = "本次试验图片识别完成；已建立 $visualIndexed 张图片的画面描述索引。"
-                } else if (visualRunning) {
-                    val progress = currentWork?.progress?.getInt(VisionImageIndexWorker.KEY_PROGRESS, 0) ?: 0
-                    val total = currentWork?.progress?.getInt(VisionImageIndexWorker.KEY_TOTAL, 0) ?: 0
-                    visualStatus = "正在用 InferWay Qwen 35B 识别试验图片（本批 $progress / $total）…"
-                }
-            }
-            kotlinx.coroutines.delay(1500)
-        }
-    }
-    LaunchedEffect(pilotPickerOpen, pilotQuery, pilotFolder, pilotOffset) {
-        if (pilotPickerOpen) {
-            if (pilotOffset == 0) kotlinx.coroutines.delay(250)
-            val rows = withContext(Dispatchers.IO) { repository.assetDao.getImagesForPilotPicker(pilotQuery.trim(), pilotFolder.trim(), 80, pilotOffset) }
-            pilotRows = if (pilotOffset == 0) rows else (pilotRows + rows).distinctBy { it.id }
-        }
-    }
-    LaunchedEffect(visualIndexDialogOpen, indexedVisualOffset) {
-        if (visualIndexDialogOpen) {
-            val rows = withContext(Dispatchers.IO) { repository.assetDao.getVisualIndexedImages(50, indexedVisualOffset) }
-            indexedVisualRows = if (indexedVisualOffset == 0) rows else (indexedVisualRows + rows).distinctBy { it.id }
-        }
-    }
+    val embeddingInstalled = remember { EmbeddingModelInstaller.isInstalled(context) }
+    var indexFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
     fun stopResponse() {
         apiClient.cancelActiveRequest()
         activeSendJob?.cancel()
@@ -652,13 +580,20 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     val trashCount by repository.observeTrashCount().collectAsState(initial = 0)
     var sort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(BrowseSort.RECENT) }
     var sorting by remember { mutableStateOf(false) }
+    var indexFilterMenu by remember { mutableStateOf(false) }
     val assets = if (showTrash) trashAssets else activeAssets
-    val visibleFiles = remember(assets, page, openedFolder, sort) {
-        val files = if (page == "folder") assets.filter { it.sourceFolder == openedFolder } else assets
+    // Index filter only applies to library category pages (browse / folder), never to trash.
+    val filterActive = (page == "browse" || page == "folder") && indexFilter != "all"
+    val filteredAssets = remember(assets, filterActive, indexFilter) {
+        if (!filterActive) assets
+        else assets.filter { it.isContentIndexed() == (indexFilter == "indexed") }
+    }
+    val visibleFiles = remember(filteredAssets, page, openedFolder, sort) {
+        val files = if (page == "folder") filteredAssets.filter { it.sourceFolder == openedFolder } else filteredAssets
         files.sortedWith(sort.comparator({ it.userLabel ?: it.displayName }, { it.sizeBytes }, { it.modifiedAt }))
     }
-    val folders = remember(assets, sort) {
-        assets.groupBy { it.sourceFolder }.entries.sortedWith(
+    val folders = remember(filteredAssets, sort) {
+        filteredAssets.groupBy { it.sourceFolder }.entries.sortedWith(
             sort.comparator({ folderLabel(it.key).substringAfterLast('/') }, { it.value.sumOf(Asset::sizeBytes) }, { it.value.maxOf(Asset::modifiedAt) })
         )
     }
@@ -921,13 +856,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     }
     fun goBack() {
         selectedIds = emptySet()
-        if (page == "semantic" && returnToModelPicker) {
-            returnToModelPicker = false
-            page = "chat"
-            pageBackStack = pageBackStack.dropLast(1)
-            showModelPicker = true
-            return
-        }
         if (pageBackStack.isNotEmpty()) {
             page = pageBackStack.last()
             pageBackStack = pageBackStack.dropLast(1)
@@ -940,6 +868,39 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             "library" -> "chat"
             else -> "chat"
         }
+    }
+    /** Queues content indexing for the batch-selected assets: OCR + visual description for images, text extraction for documents. */
+    fun startBatchIndex(ids: Set<Long>) {
+        val chosen = visibleFiles.filter { it.id in ids }
+        if (chosen.isEmpty()) return
+        val images = chosen.filter { it.category == AssetCategory.IMAGE.name }
+        val textDocs = chosen.filter { it.category in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) }
+        val unsupported = chosen.filter { it.category in setOf(AssetCategory.VIDEO.name, AssetCategory.AUDIO.name, AssetCategory.OTHER.name) }
+        val notes = mutableListOf<String>()
+        if (images.isNotEmpty()) {
+            if (images.size > VisionImageIndexWorker.MAX_SELECTED_IMAGES) {
+                notes += "图片一次最多索引 ${VisionImageIndexWorker.MAX_SELECTED_IMAGES} 张（本次选了 ${images.size} 张），请分批选择"
+            } else {
+                val imageIds = images.map { it.id }
+                ImageOcrWorker.enqueue(context, assetIds = imageIds)
+                notes += if (apiClient.hasInferWayQwen35BChannel()) {
+                    "已开始识别 ${imageIds.size} 张图片：本地 OCR + Qwen 35B 画面描述（后台每批 8 张）"
+                } else {
+                    "已开始识别 ${imageIds.size} 张图片的文字（OCR）；未配置 InferWay Qwen 35B，画面描述未启动"
+                }
+                if (apiClient.hasInferWayQwen35BChannel()) VisionImageIndexWorker.enqueue(context, imageIds)
+            }
+        }
+        if (textDocs.isNotEmpty()) {
+            scope.launch {
+                val n = runCatching { repository.indexTextAssets(textDocs.map { it.id }) }.getOrDefault(0)
+                SemanticIndexWorker.enqueue(context)
+                snackbarHostState.showSnackbar("已处理 ${textDocs.size} 个文档，其中 $n 个提取到文本")
+            }
+        }
+        if (unsupported.isNotEmpty()) notes += "视频、音频及其他类型的内容识别尚未接入，未加入索引队列"
+        selectedIds = emptySet()
+        if (notes.isNotEmpty()) scope.launch { snackbarHostState.showSnackbar(notes.joinToString("；")) }
     }
     androidx.activity.compose.BackHandler(enabled = page != "chat" || selectedIds.isNotEmpty()) {
         if (selectedIds.isNotEmpty()) selectedIds = emptySet() else goBack()
@@ -1191,6 +1152,20 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             }
             if (page == "browse" || page == "folder" || showTrash) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (!showTrash) {
+                    Box {
+                        TextButton(onClick = { indexFilterMenu = true }) { Text("索引：${indexFilterTitle(indexFilter)}") }
+                        DropdownMenu(expanded = indexFilterMenu, onDismissRequest = { indexFilterMenu = false }) {
+                            listOf("all" to "全显示", "indexed" to "已索引", "unindexed" to "未索引").forEach { (value, title) ->
+                                DropdownMenuItem(text = { Text(if (indexFilter == value) "✓ $title" else title) }, onClick = {
+                                    indexFilter = value
+                                    indexFilterMenu = false
+                                    selectedIds = emptySet()
+                                })
+                            }
+                        }
+                    }
+                }
                 Box {
                     TextButton(onClick = { sorting = true }) { Text("排序 · ${sort.label}") }
                     DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
@@ -1272,241 +1247,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             SearchResultRow(file) { showAssetPreview(file, results, "搜索结果") }
                         }
                     }
-                }
-            } else if (page == "semantic") {
-                // ---------- Semantic search page (on-device meaning-based retrieval) ----------
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = ::goBack) { Icon(Icons.Default.ArrowBack, "返回") }
-                    Text("资源库索引", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    if (semanticIndexed > 0) Text("已建索引 $semanticIndexed 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssetCategory.values().filter { it != AssetCategory.OTHER }.forEach { category ->
-                        FilterChip(selected = indexCategory == category.name, onClick = { indexCategory = category.name }, label = { Text(category.label()) })
-                    }
-                }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("选择索引", "已索引", "未索引").forEachIndexed { index, title ->
-                        FilterChip(selected = indexSection == index, onClick = { indexSection = index }, label = { Text(title) })
-                    }
-                }
-                val categoryIndexAssets = remember(indexAssets, indexCategory) { indexAssets.filter { it.category == indexCategory } }
-                fun assetContentIndexed(asset: Asset): Boolean = when (asset.category) {
-                    AssetCategory.IMAGE.name -> (asset.visualDescription.isNotBlank() && asset.visualIndexedAt != null && asset.visualIndexedAt >= asset.modifiedAt) || (asset.imageDescription.isNotBlank() && asset.lastIndexedAt != null && asset.lastIndexedAt >= asset.modifiedAt)
-                    AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name -> asset.searchableText.isNotBlank() && asset.lastIndexedAt != null && asset.lastIndexedAt >= asset.modifiedAt
-                    else -> false
-                }
-                if (indexSection == 0) {
-                Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("${categoryLabel(indexCategory)} · ${categoryIndexAssets.size} 项", fontWeight = FontWeight.SemiBold)
-                        when (indexCategory) {
-                            AssetCategory.IMAGE.name -> Text("先按文件夹或名称筛选，再勾选要识别的图片；按文件名正序处理。描述保存在本机，可逐张查看。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            AssetCategory.VIDEO.name, AssetCategory.AUDIO.name -> Text("该类型的内容转写索引流程尚未接入；现有资源库浏览和文件名搜索照常保留。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            else -> Text("从当前类别选择要建立索引的内容；文本/文档索引由本机向量模型处理。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                } else {
-                    val indexedRows = remember(categoryIndexAssets, indexSection) {
-                        categoryIndexAssets.filter { assetContentIndexed(it) == (indexSection == 1) }
-                            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayName })
-                    }
-                    Text("${categoryLabel(indexCategory)} · ${indexedRows.size} 项", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
-                    if (indexCategory == AssetCategory.VIDEO.name || indexCategory == AssetCategory.AUDIO.name) {
-                        Text("视频和音频内容识别流程尚未接入；这里不会把仅有文件名的条目误标为内容已索引。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (indexedRows.isEmpty()) {
-                        Text(if (indexSection == 1) "该类别还没有已完成的内容索引。" else "该类别没有待建内容索引的项目。", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 16.dp))
-                    } else LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(indexedRows, key = { it.id }) { asset ->
-                            SearchResultRow(asset) { showAssetPreview(asset, indexedRows, "${categoryLabel(indexCategory)}索引") }
-                        }
-                    }
-                }
-                if (indexSection == 0) {
-                if (indexCategory == AssetCategory.IMAGE.name) {
-                Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text("图片画面索引 · 试验田", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "只处理你勾选的图片，按文件名正序；画面会发送给 InferWay Qwen 35B 生成描述，描述保存在本机供搜索。不会自动扫完整图库。已完成 $visualIndexed 张，待处理 $visualPending 张。",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                        if (!apiClient.hasInferWayQwen35BChannel()) {
-                            Text("请先在 API 渠道中配置 InferWay Qwen 35B 和密钥；图片识别不会改用其他模型。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
-                        }
-                        if (visualStatus.isNotBlank()) Text(visualStatus, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = { pilotQuery = ""; pilotFolder = "A1鸡肋"; pilotOffset = 0; pilotRows = emptyList(); selectedPilotIds = emptySet(); pilotPickerOpen = true }, enabled = !visualRunning && apiClient.hasInferWayQwen35BChannel()) {
-                                Text("选择图片索引范围")
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = { indexedVisualRows = emptyList(); indexedVisualOffset = 0; visualIndexDialogOpen = true }, enabled = visualIndexed > 0) {
-                                Text("查看识别内容（$visualIndexed）")
-                            }
-                            if (visualRunning) TextButton(onClick = { VisionImageIndexWorker.cancel(context); visualStatus = "已暂停试验田识别" }) { Text("暂停") }
-                        }
-                    }
-                }
-                if (pilotPickerOpen) AlertDialog(
-                    onDismissRequest = { pilotPickerOpen = false },
-                    title = { Text("选择图片试验田") },
-                    text = {
-                        Column {
-                            Text("图片只会在你点“开始识别”后发给 Qwen 35B。默认筛选 A1鸡肋 文件夹；可修改筛选。按文件名正序显示，最多选 100 张，后台每批处理 8 张。", style = MaterialTheme.typography.bodySmall)
-                            OutlinedTextField(value = pilotFolder, onValueChange = { pilotFolder = it; pilotOffset = 0; pilotRows = emptyList(); selectedPilotIds = emptySet() }, singleLine = true, label = { Text("按文件夹筛选") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-                            OutlinedTextField(value = pilotQuery, onValueChange = { pilotQuery = it; pilotOffset = 0; pilotRows = emptyList() }, singleLine = true, label = { Text("按文件名筛选") }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-                            TextButton(onClick = {
-                                val visibleIds = pilotRows.map { it.id }.toSet()
-                                selectedPilotIds = if (visibleIds.isNotEmpty() && visibleIds.all { it in selectedPilotIds }) selectedPilotIds - visibleIds else (selectedPilotIds + visibleIds).take(VisionImageIndexWorker.MAX_SELECTED_IMAGES).toSet()
-                            }, enabled = pilotRows.isNotEmpty()) { Text("全选当前列表（${pilotRows.size}）") }
-                            LazyColumn(Modifier.heightIn(max = 360.dp).fillMaxWidth()) {
-                                items(pilotRows, key = { it.id }) { asset ->
-                                    Row(Modifier.fillMaxWidth().clickable { selectedPilotIds = if (asset.id in selectedPilotIds) selectedPilotIds - asset.id else selectedPilotIds + asset.id }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Checkbox(checked = asset.id in selectedPilotIds, onCheckedChange = { checked ->
-                                            selectedPilotIds = if (checked && selectedPilotIds.size < VisionImageIndexWorker.MAX_SELECTED_IMAGES) selectedPilotIds + asset.id
-                                                else if (!checked) selectedPilotIds - asset.id else selectedPilotIds
-                                        })
-                                        Column(Modifier.weight(1f)) {
-                                            Text(asset.userLabel ?: asset.displayName, maxLines = 1, fontWeight = FontWeight.Medium)
-                                            Text("${formatSize(asset.sizeBytes)} · ${asset.sourceFolder ?: "来源位置未知"}", maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                                item {
-                                    TextButton(onClick = { pilotOffset += 80 }) { Text("加载更多图片") }
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = {
-                        val ids = selectedPilotIds.toList()
-                        if (ids.isNotEmpty()) {
-                            VisionImageIndexWorker.enqueue(context, ids)
-                            visualStatus = "正在识别你选定的 ${ids.size} 张试验图片…"
-                            pilotPickerOpen = false
-                        }
-                    }, enabled = selectedPilotIds.isNotEmpty() && selectedPilotIds.size <= VisionImageIndexWorker.MAX_SELECTED_IMAGES) { Text("开始识别（${selectedPilotIds.size} 张）") } },
-                    dismissButton = { TextButton(onClick = { pilotPickerOpen = false }) { Text("取消") } }
-                )
-                if (visualIndexDialogOpen) AlertDialog(
-                    onDismissRequest = { visualIndexDialogOpen = false },
-                    title = { Text("图片画面识别内容") },
-                    text = {
-                        Column {
-                            Text("按文件名正序；这里展示模型实际写入本机索引的描述。", style = MaterialTheme.typography.bodySmall)
-                            LazyColumn(Modifier.heightIn(max = 460.dp).fillMaxWidth()) {
-                                items(indexedVisualRows, key = { it.id }) { asset ->
-                                    Column(Modifier.fillMaxWidth().clickable { showAssetPreview(asset, listOf(asset), "图片画面索引") }.padding(vertical = 8.dp)) {
-                                        Text(asset.userLabel ?: asset.displayName, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        Text(asset.visualDescription.ifBlank { "（没有画面描述）" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (asset.imageDescription.isNotBlank()) Text("图片文字（OCR）：${asset.imageDescription.take(500)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
-                                    }
-                                    HorizontalDivider()
-                                }
-                                item { TextButton(onClick = { indexedVisualOffset += 50 }) { Text("加载更多") } }
-                            }
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = { visualIndexDialogOpen = false }) { Text("完成") } }
-                )
-                }
-                if (indexCategory != AssetCategory.VIDEO.name && indexCategory != AssetCategory.AUDIO.name) {
-                if (!embeddingInstalled) {
-                    if (indexCategory == AssetCategory.IMAGE.name) Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text("还没有安装本地向量模型", fontWeight = FontWeight.SemiBold)
-                            Text("安装后，聊天时输入模糊印象（即使和原文没有一个字相同）也能按意思找到相关文本。模型完全在平板上运行，不联网。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                            Spacer(Modifier.height(8.dp))
-                            Button(onClick = {
-                                embeddingPickerLauncher = { uri ->
-                                    if (uri != null) scope.launch {
-                                        embeddingInstalling = true
-                                        embeddingStatus = "正在导入模型（约 620MB，可能需要几分钟）…"
-                                        try {
-                                            val bytes = EmbeddingModelInstaller.installFromZip(context, uri)
-                                            if (bytes > 0) {
-                                                embeddingInstalled = true
-                                                embeddingStatus = "模型已安装（${bytes / 1024 / 1024} MB），正在后台建立语义索引…"
-                                                SemanticIndexWorker.enqueue(context)
-                                                semanticWorking = true
-                                                semanticProgress = "正在建立语义索引…"
-                                                val indexed = runCatching { semanticSearch.indexPending(50) }.getOrDefault(0)
-                                                semanticIndexed = semanticSearch.indexedCount()
-                                                semanticProgress = "已索引 $semanticIndexed 条资源（本次新增 $indexed 条）；后台会继续处理剩余文本。"
-                                                semanticWorking = false
-                                            } else {
-                                                embeddingStatus = "导入失败：请选择包含 model.onnx（或 model_quantized.onnx）和 tokenizer.json 的 zip 压缩包。"
-                                            }
-                                        } finally { embeddingInstalling = false }
-                                    }
-                                }
-                                embeddingPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                            }, enabled = !embeddingInstalling) { Text(if (embeddingInstalling) "正在导入…" else "选择模型压缩包 (zip)") }
-                            if (embeddingStatus.isNotBlank()) Text(embeddingStatus, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                        }
-                    }
-                } else {
-                    if (semanticProgress.isNotBlank()) Text(semanticProgress, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = {
-                            if (semanticWorking) return@OutlinedButton
-                            scope.launch {
-                                semanticWorking = true
-                                semanticProgress = "正在建立语义索引（文本分块 + 向量化）…"
-                                try {
-                                    val n = runCatching { semanticSearch.indexPending(400) }.getOrDefault(0)
-                                    runCatching { semanticSearch.pruneStale() }
-                                    semanticIndexed = semanticSearch.indexedCount()
-                                    semanticProgress = "本次新索引 $n 条，当前共 $semanticIndexed 条资源可语义搜索"
-                                } finally { semanticWorking = false }
-                            }
-                        }, enabled = !semanticWorking) { Text(if (semanticWorking) "处理中…" else "更新语义索引") }
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = { SemanticIndexWorker.enqueue(context) }, enabled = !semanticWorking) { Text("后台建索引") }
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = ::goBack) { Text("返回") }
-                    }
-                    // ---- On-device image OCR: read text out of screenshots so images become searchable ----
-                    if (indexCategory == AssetCategory.IMAGE.name) Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("图片也能按意思搜", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "让平板自己把截图里的文字读出来（离线、不上传）。已识别 $ocrDone 张，待处理 $ocrPending 张。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Button(onClick = {
-                                    ImageOcrWorker.enqueue(context)
-                                    ocrRunning = true
-                                    semanticProgress = "已在后台开始识别图片文字，可离开页面；完成后会自动建语义索引。"
-                                }, enabled = !ocrRunning) { Text(if (ocrRunning) "识别中…" else if (ocrPending > 0) "识别图片文字（$ocrPending 张）" else "重新识别图片") }
-                                Spacer(Modifier.width(8.dp))
-                                TextButton(onClick = { ImageOcrWorker.cancel(context); ocrRunning = false; semanticProgress = "已暂停图片识别" }) { Text("暂停") }
-                            }
-                        }
-                    }
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(semanticResults) { hit ->
-                            Card(Modifier.fillMaxWidth().clickable { showAssetPreview(hit.asset, semanticResults.map { it.asset }, "语义搜索结果") }) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(categoryIcon(hit.asset.category), null, tint = MaterialTheme.colorScheme.primary)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(hit.asset.userLabel ?: hit.asset.displayName, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                        Text("%.0f%%".format(hit.score * 100), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Text(hit.chunkText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, modifier = Modifier.padding(top = 6.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-                }
                 }
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1629,7 +1369,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(visibleFiles, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
-                    AssetTile(asset, isSelected, showTrash, listView, densityLevel, onClick = {
+                    AssetTile(asset, isSelected, showTrash, listView, densityLevel, indexed = if (showTrash) null else asset.isContentIndexed(), onClick = {
                         if (selectedIds.isNotEmpty()) selectedIds = if (isSelected) selectedIds - asset.id else selectedIds + asset.id
                         else showAssetPreview(asset, visibleFiles, if (page == "folder") "当前文件夹" else "当前资源列表")
                     }, onLongClick = { selectedIds = if (isSelected) selectedIds - asset.id else selectedIds + asset.id })
@@ -1651,6 +1391,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             categories.filterNotNull().forEach { category -> DropdownMenuItem(text = { Text(category.label()) }, onClick = { showCategoryMenu = false; scope.launch { repository.updateCategory(selectedIds.toList(), category); selectedIds = emptySet() } }) }
                         }
                     }
+                    TextButton(onClick = { startBatchIndex(selectedIds) }) { Text("索引") }
                     TextButton(onClick = { chooseMove = true }) { Text("移动") }
                     TextButton(onClick = { confirmBulkRemove = true }) { Text("删除") }
                 }
@@ -1981,11 +1722,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     TextButton(onClick = { showModelPicker = false }) { Text("完成") }
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showModelPicker = false; returnToModelPicker = true; navigateTo("semantic") }) {
-                            Text("本地资料索引设置")
-                        }
-                    }
                     if (configuredChannels.isEmpty()) {
                         Text("还没有添加渠道。先添加一个兼容 OpenAI 或 Anthropic 的 API 渠道，再回来选择模型。", style = MaterialTheme.typography.bodyLarge)
                         Button(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
@@ -2171,8 +1907,25 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+/** Green = content indexed, red = not indexed yet. Shown at the top-right corner of thumbnails and list rows. */
 @Composable
-private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun IndexStatusBadge(indexed: Boolean, modifier: Modifier = Modifier) {
+    val background = if (indexed) Color(0xFF2E7D32) else Color(0xFFC62828)
+    Text(
+        if (indexed) "已索引" else "未索引",
+        color = Color.White,
+        fontSize = 9.sp,
+        lineHeight = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = modifier.background(background, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
+    )
+}
+
+private fun indexFilterTitle(value: String): String = when (value) { "indexed" -> "已索引"; "unindexed" -> "未索引"; else -> "全显示" }
+
+@Composable
+private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, indexed: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val compact = densityLevel <= 2
     if (listView) {
         Surface(
@@ -2180,14 +1933,17 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
         ) {
-            Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
                 AssetThumbnail(asset, Modifier.size((24 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = (4 + densityLevel * 2).dp)) {
                     Text(asset.userLabel ?: asset.displayName, maxLines = if (compact) 1 else 2)
                     if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
                     if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", style = MaterialTheme.typography.bodySmall)
                 }
-                if (selected) Text("已选")
+                Column(horizontalAlignment = Alignment.End) {
+                    if (indexed != null) IndexStatusBadge(indexed)
+                    if (selected) Text("已选", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
         return
@@ -2197,7 +1953,10 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
                 if (asset.category == AssetCategory.VIDEO.name) Icon(Icons.Default.PlayArrow, "播放视频", modifier = Modifier.align(Alignment.Center).size(42.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .86f), CircleShape).padding(8.dp), tint = MaterialTheme.colorScheme.primary)
-                if (selected || inTrash) Checkbox(checked = selected, onCheckedChange = { onLongClick() }, modifier = Modifier.align(Alignment.TopEnd).padding(2.dp))
+                Row(Modifier.align(Alignment.TopEnd).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (indexed != null) IndexStatusBadge(indexed)
+                    if (selected || inTrash) Checkbox(checked = selected, onCheckedChange = { onLongClick() }, modifier = Modifier.padding(2.dp))
+                }
                 if (asset.category == AssetCategory.AUDIO.name) Text("音频", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 5.dp else 8.dp, vertical = (2 + densityLevel).dp)) {

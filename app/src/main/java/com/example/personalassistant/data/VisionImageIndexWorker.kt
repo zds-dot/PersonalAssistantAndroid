@@ -99,7 +99,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
                 .setInputData(workDataOf(KEY_ASSET_IDS to assetIds.distinct().toLongArray()))
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
 
         private fun enqueueContinue(context: Context, assetIds: List<Long>) {

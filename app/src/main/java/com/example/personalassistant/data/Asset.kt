@@ -30,6 +30,16 @@ data class Asset(
     val visualIndexedAt: Long? = null
 )
 
+/** Shared content-index status for the library UI: OCR/visual description for images, extracted text for documents. */
+fun Asset.isContentIndexed(): Boolean = when (category) {
+    AssetCategory.IMAGE.name ->
+        (visualDescription.isNotBlank() && visualIndexedAt != null && visualIndexedAt >= modifiedAt) ||
+            (imageDescription.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt)
+    AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name ->
+        searchableText.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt
+    else -> false
+}
+
 fun categoryFor(mime: String?, name: String): AssetCategory {
     val m = mime.orEmpty().lowercase()
     val ext = name.substringAfterLast('.', "").lowercase()

@@ -26,12 +26,13 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
         val recognizer = ImageTextRecognizer()
         try {
             val dao = database.assetDao()
+            val selectedIds = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
             val deadline = System.currentTimeMillis() + TIME_BUDGET_MS
             var recognized = 0
             var withText = 0
             // Keep pulling batches within this run; don't rely on WorkManager re-enqueue chaining.
             while (!isStopped && System.currentTimeMillis() < deadline) {
-                val pending = dao.imagesNeedingOcr(DEFAULT_BATCH)
+                val pending = if (selectedIds.isEmpty()) dao.imagesNeedingOcr(DEFAULT_BATCH) else dao.imagesNeedingOcrByIds(selectedIds, DEFAULT_BATCH)
                 if (pending.isEmpty()) break
                 for (asset in pending) {
                     if (isStopped || System.currentTimeMillis() >= deadline) break
@@ -48,10 +49,10 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
             Log.i(TAG, "OCR run done: $recognized images ($withText had text)")
             // Feed freshly-read descriptions into the semantic vector index.
             SemanticIndexWorker.enqueue(applicationContext)
-            val remaining = dao.countImagesNeedingOcr()
+            val remaining = if (selectedIds.isEmpty()) dao.countImagesNeedingOcr() else dao.countImagesNeedingOcrByIds(selectedIds)
             // Re-enqueue ourselves only if there is more work. APPEND avoids KEEP dropping it
             // while this run is still marked active.
-            if (!isStopped && remaining > 0) enqueueContinue(applicationContext)
+            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, selectedIds)
             Result.success(workDataOf(KEY_RECOGNIZED to recognized, KEY_REMAINING to remaining))
         } catch (t: Throwable) {
             Log.e(TAG, "OCR worker failed: ${t.message}", t)
@@ -78,20 +79,24 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
         const val TAG = "AssistantImageOcr"
         const val UNIQUE_WORK = "image-ocr-index"
         const val KEY_LIMIT = "limit"
+        const val KEY_ASSET_IDS = "assetIds"
         const val KEY_RECOGNIZED = "recognized"
         const val KEY_REMAINING = "remaining"
         const val DEFAULT_BATCH = 40
         const val TIME_BUDGET_MS = 6 * 60 * 1000L
 
-        fun enqueue(context: Context, limit: Int = DEFAULT_BATCH) {
-            val request = OneTimeWorkRequestBuilder<ImageOcrWorker>()
-                .setInputData(workDataOf(KEY_LIMIT to limit))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.KEEP, request)
+        fun enqueue(context: Context, limit: Int = DEFAULT_BATCH, assetIds: List<Long>? = null) {
+            val data = if (assetIds.isNullOrEmpty()) workDataOf(KEY_LIMIT to limit)
+                else workDataOf(KEY_LIMIT to limit, KEY_ASSET_IDS to assetIds.distinct().toLongArray())
+            val request = OneTimeWorkRequestBuilder<ImageOcrWorker>().setInputData(data).build()
+            // A targeted batch must queue behind any running OCR pass instead of being dropped by KEEP.
+            val policy = if (assetIds.isNullOrEmpty()) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, policy, request)
         }
 
-        internal fun enqueueContinue(context: Context) {
-            val request = OneTimeWorkRequestBuilder<ImageOcrWorker>().build()
+        internal fun enqueueContinue(context: Context, assetIds: List<Long> = emptyList()) {
+            val data = if (assetIds.isEmpty()) workDataOf() else workDataOf(KEY_ASSET_IDS to assetIds.toLongArray())
+            val request = OneTimeWorkRequestBuilder<ImageOcrWorker>().setInputData(data).build()
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND, request)
         }
 
