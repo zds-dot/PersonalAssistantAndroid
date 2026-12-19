@@ -17,6 +17,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.lifecycle.lifecycleScope
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -47,6 +48,18 @@ class PackageCanvasActivity : ComponentActivity() {
     private var musicPlayer: MediaPlayer? = null
     private var activeMusic: Element? = null
     private var resumeMusic: Element? = null
+    private val textReader = registerForActivityResult(StartActivityForResult()) { result ->
+        if (result.resultCode == RESULT_OK) {
+            val page = result.data?.getIntExtra(PackageTextReaderActivity.EXTRA_PAGE, -1) ?: -1
+            val item = result.data?.getIntExtra(PackageTextReaderActivity.EXTRA_ITEM, -1) ?: -1
+            val text = result.data?.getStringExtra(PackageTextReaderActivity.EXTRA_RESULT_TEXT)
+            if (text != null) cards.getOrNull(page)?.getOrNull(item)?.let { element ->
+                element.value = text
+                save()
+                render()
+            }
+        }
+    }
     private data class MusicControls(val toggle: TextView, val seek: SeekBar)
     private val audioControls = java.util.IdentityHashMap<Element, MusicControls>()
     private val musicPositions = java.util.IdentityHashMap<Element, Int>()
@@ -151,13 +164,17 @@ class PackageCanvasActivity : ComponentActivity() {
     private fun showNovelReader(element: Element) {
         val projectId = intent.getStringExtra(PACKAGE_PROJECT_ID).orEmpty()
         val file = File(cacheDir, "package-reader-${java.util.UUID.randomUUID()}.txt")
+        val itemIndex = cards.getOrNull(cardIndex)?.indexOf(element) ?: -1
+        if (itemIndex < 0) return
         lifecycleScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { file.writeText(element.value, Charsets.UTF_8) }
-                startActivity(Intent(this@PackageCanvasActivity, PackageTextReaderActivity::class.java).apply {
+                textReader.launch(Intent(this@PackageCanvasActivity, PackageTextReaderActivity::class.java).apply {
                     putExtra(PackageTextReaderActivity.EXTRA_FILE, file.absolutePath)
                     putExtra(PackageTextReaderActivity.EXTRA_TITLE, "打包文本")
                     putExtra(PackageTextReaderActivity.EXTRA_ASSET_ID, ("$projectId:$cardIndex").hashCode().toLong())
+                    putExtra(PackageTextReaderActivity.EXTRA_PAGE, cardIndex)
+                    putExtra(PackageTextReaderActivity.EXTRA_ITEM, itemIndex)
                 })
             }.onFailure {
                 file.delete()

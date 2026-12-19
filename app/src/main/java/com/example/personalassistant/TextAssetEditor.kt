@@ -129,9 +129,10 @@ private val editorColors = listOf(
 @Composable
 internal fun TxtEditorScreen(
     asset: Asset,
-    repository: AssetRepository,
+    repository: AssetRepository?,
     onClose: () -> Unit,
     onSaved: (Asset) -> Unit,
+    onSaveText: (suspend (String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -169,12 +170,15 @@ internal fun TxtEditorScreen(
             try {
                 val updated = withContext(Dispatchers.IO) {
                     // Formatting-only edits keep the TXT untouched; only the local sidecar changes.
-                    val saved = if (textChanged) repository.saveTextAsset(asset, newText) else asset
+                    val saved = if (!textChanged) asset else if (onSaveText != null) {
+                        onSaveText(newText)
+                        asset.copy(sizeBytes = newText.toByteArray(Charsets.UTF_8).size.toLong(), modifiedAt = System.currentTimeMillis())
+                    } else checkNotNull(repository) { "TXT 保存目标不可用" }.saveTextAsset(asset, newText)
                     saveEditorSidecar(context, asset.id, newText, newHtml, headings)
-                    if (textChanged) runCatching { repository.indexTextAssets(listOf(asset.id)) }
+                    if (textChanged && onSaveText == null) runCatching { repository?.indexTextAssets(listOf(asset.id)) }
                     saved
                 }
-                if (textChanged) SemanticIndexWorker.enqueue(context)
+                if (textChanged && onSaveText == null) SemanticIndexWorker.enqueue(context)
                 saving = false
                 onSaved(updated)
             } catch (e: Exception) {
