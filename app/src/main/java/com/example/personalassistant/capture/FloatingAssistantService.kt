@@ -43,6 +43,7 @@ class FloatingAssistantService : Service() {
     private val derivedFiles = mutableSetOf<java.io.File>()
     private var bubbleParams: WindowManager.LayoutParams? = null
     private val uiHandler = Handler(Looper.getMainLooper())
+    private var pendingSharedLink: String? = null
     private val updatePage = Runnable {
         currentPageLink.takeIf { it.isNotBlank() && linkField?.text.isNullOrBlank() }?.let { linkField?.setText(it) }
         refreshResults?.invoke()
@@ -65,6 +66,24 @@ class FloatingAssistantService : Service() {
         )
         navigationRegistered = true
         showBubble()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_OPEN_SHARED_LINK) {
+            val link = intent.getStringExtra(EXTRA_SHARED_LINK)?.trim().orEmpty()
+            if (webLink(link) != null) {
+                pendingSharedLink = link
+                val field = linkField
+                if (expanded && field != null) {
+                    field.setText(link)
+                    field.setSelection(link.length)
+                    pendingSharedLink = null
+                } else if (!expanded) {
+                    showPanel()
+                }
+            }
+        }
+        return START_STICKY
     }
 
     private fun params(width: Int, height: Int) = WindowManager.LayoutParams(
@@ -158,6 +177,11 @@ class FloatingAssistantService : Service() {
         val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(10, 2, 10, 2); background = rounded(0xff172943.toInt(), 22) }
         val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(Color.WHITE); setHintTextColor(0xffa9b7cc.toInt()); setBackgroundColor(Color.TRANSPARENT) }
         linkField = link
+        pendingSharedLink?.let { sharedLink ->
+            link.setText(sharedLink)
+            link.setSelection(sharedLink.length)
+            pendingSharedLink = null
+        }
         urlRow.addView(label("🔗", 18f, Color.WHITE), LinearLayout.LayoutParams(36, 48))
         urlRow.addView(link, LinearLayout.LayoutParams(0, dp(52), 1f))
         var publicPage: PublicPage? = null
@@ -580,6 +604,8 @@ class FloatingAssistantService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        const val ACTION_OPEN_SHARED_LINK = "com.example.personalassistant.capture.OPEN_SHARED_LINK"
+        const val EXTRA_SHARED_LINK = "shared_link"
         @Volatile var currentPageText: String = ""
         @Volatile var currentPageLink: String = ""
         @Volatile var onPageUpdated: (() -> Unit)? = null

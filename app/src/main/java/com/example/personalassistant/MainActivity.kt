@@ -355,9 +355,23 @@ class MainActivity : ComponentActivity() {
 
     private fun handleSharedLink(incoming: Intent?) {
         if (incoming?.action != Intent.ACTION_SEND) return
-        val text = incoming.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
-        val link = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(text)?.value?.trimEnd('.', ',', ')', '，', '。') ?: return
+        val text = buildList {
+            incoming.getStringExtra(Intent.EXTRA_TEXT)?.let(::add)
+            incoming.getStringExtra(Intent.EXTRA_HTML_TEXT)?.let(::add)
+            incoming.dataString?.let(::add)
+            incoming.clipData?.let { clip ->
+                for (index in 0 until clip.itemCount) add(runCatching { clip.getItemAt(index).coerceToText(this@MainActivity)?.toString() }.getOrNull().orEmpty())
+            }
+        }.joinToString("\n")
+        val link = Regex("https?://[^\\s<>\\\"“”]+", RegexOption.IGNORE_CASE)
+            .find(text)?.value?.trimEnd('.', ',', ')', '，', '。', '）', '】', '！', '；') ?: return
+        val parsed = runCatching { Uri.parse(link) }.getOrNull() ?: return
+        if (parsed.host.isNullOrBlank()) return
         lifecycleScope.launch { repository.saveCapturedLink(link) }
+        val captureIntent = Intent(this, com.example.personalassistant.capture.FloatingAssistantService::class.java)
+            .setAction(com.example.personalassistant.capture.FloatingAssistantService.ACTION_OPEN_SHARED_LINK)
+            .putExtra(com.example.personalassistant.capture.FloatingAssistantService.EXTRA_SHARED_LINK, link)
+        runCatching { startService(captureIntent) }
     }
 
     override fun onStart() {
