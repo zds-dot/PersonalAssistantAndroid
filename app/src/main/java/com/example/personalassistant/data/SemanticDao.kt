@@ -51,6 +51,9 @@ interface SemanticDao {
     @Query("SELECT * FROM asset_chunks ORDER BY assetId, chunkIndex")
     suspend fun allChunks(): List<AssetChunk>
 
+    @Query("SELECT asset_chunks.* FROM asset_chunks INNER JOIN assets ON assets.id = asset_chunks.assetId WHERE assets.inTrash = 0 AND (:category IS NULL OR (:category = 'TEXTLIKE' AND assets.category IN ('TEXT','WORD','EXCEL','PPT','PDF')) OR assets.category = :category) ORDER BY asset_chunks.assetId, asset_chunks.chunkIndex")
+    suspend fun chunksForSearch(category: String?): List<AssetChunk>
+
     @Query("SELECT COUNT(*) FROM asset_chunks")
     suspend fun chunkCount(): Int
 

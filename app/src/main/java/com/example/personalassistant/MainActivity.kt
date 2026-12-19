@@ -404,7 +404,16 @@ private fun chatContext(messages: List<ChatMessage>): String = messages.takeLast
     message.text.takeIf { it.isNotBlank() }?.let { "${if (message.fromUser) "用户" else "助手"}：$it" }
 }.joinToString("\n").takeLast(5_500)
 
-private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|截图|视频|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|记得|印象|情节|片段|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
+private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|图像|图里|图中|那张|这张|一张|画面|画着|拍到|视频|片段|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|记得|印象|模糊|大概|相近|类似|像是|情节|内容大概|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
+
+private const val TEXT_SEARCH_GROUP = "TEXTLIKE"
+private fun requestedResourceCategory(text: String): String? = when {
+    Regex("搜视频|视频|录像|短片|影片", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.VIDEO.name
+    Regex("搜音频|音频|录音|歌曲|音乐|播客", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.AUDIO.name
+    Regex("搜图|图片|照片|相片|图像|截图|那张图|这张图|画面", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.IMAGE.name
+    Regex("搜文本|文字|文章|小说|TXT|PDF|文档|word|excel|ppt|表格|笔记", RegexOption.IGNORE_CASE).containsMatchIn(text) -> TEXT_SEARCH_GROUP
+    else -> null
+}
 
 private fun assetEvidenceSnippet(asset: com.example.personalassistant.data.Asset, query: String): String {
     val body = asset.searchableText.ifBlank { asset.visualDescription.ifBlank { asset.imageDescription } }
@@ -1077,49 +1086,79 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 // Resource lookup is a chat tool: invoke it when the request is about local files,
                 // and carry the previous result set forward for follow-up questions.
                 val previousAssets = if (useLocalResourceSearch) chatMessages.dropLast(1).lastOrNull { !it.fromUser && it.assets.isNotEmpty() }?.assets.orEmpty() else emptyList()
+                val isResourceQuery = likelyResourceRequest(message)
+                val requestedCategory = requestedResourceCategory(message)
+                val activeChannel = apiClient.activeChannel()
+                // Expand a vague recollection into a few grounded search phrasings using the
+                // currently selected API. Keep the original words and media type authoritative.
+                val searchQueries = if (useLocalResourceSearch && isResourceQuery && activeChannel != null) {
+                    runCatching {
+                        apiClient.complete(
+                            "为本地资料检索改写用户查询。只根据原句，输出最多3行简短中文检索表达：保留原意，补充合理近义词、口语说法和可能的隐喻/梗表达；隐喻不确定时不要编造。不得回答问题、添加原句没有的人物或情节、改变明确的媒体类型。每行一个表达，不要编号。\n原句：$message",
+                            maxTokens = 180,
+                        ).lineSequence().map { it.trim().removePrefix("- ").removePrefix("• ") }
+                            .filter { it.isNotBlank() && it.length <= 100 }
+                            .take(3).toList()
+                    }.getOrDefault(emptyList())
+                } else emptyList()
+                val retrievalQueries = (listOf(message) + searchQueries).distinct()
                 val keywordFound = if (!useLocalResourceSearch) emptyList() else when {
-                    likelyResourceRequest(message) -> repository.searchByMetadata(message)
+                    isResourceQuery -> retrievalQueries.flatMap { repository.searchByMetadata(it, requestedCategory) }.distinctBy { it.id }
                     previousAssets.isNotEmpty() && Regex("它|那个|这些|这几个|上面|刚才|哪个|里面|文件夹|详细", RegexOption.IGNORE_CASE).containsMatchIn(message) -> previousAssets
                     else -> emptyList()
                 }
                 // Semantic (meaning-based) retrieval: catches matches that share no literal words
                 // with the query, e.g. asking about "出轨" finds a passage about "养了小三".
-                val semanticHits = if (useLocalResourceSearch && likelyResourceRequest(message) && embeddingInstalled) {
-                    runCatching { semanticSearch.search(message, 10) }.getOrDefault(emptyList())
+                val semanticHits = if (useLocalResourceSearch && isResourceQuery && embeddingInstalled) {
+                    runCatching { semanticSearch.searchMany(retrievalQueries, 10, requestedCategory) }.getOrDefault(emptyList())
                 } else emptyList()
                 val semanticSnippets = semanticHits.associate { it.asset.id to it.chunkText }
                 val semanticScoreById = semanticHits.associate { it.asset.id to it.score }
-                val queryTerms = historySearchTerms(message).filterNot { it in setOf("帮我", "找一", "一下", "这个", "那个", "有没有", "记得", "之前", "内容", "资料") }
-                val found: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
+                val rankedPrimary: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
                     .sortedByDescending { asset ->
                         val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
-                        val lexical = queryTerms.count { searchable.contains(it.lowercase()) }
+                        val lexical = retrievalQueries.flatMap(::historySearchTerms).distinct().count { searchable.contains(it.lowercase()) }
                         (semanticScoreById[asset.id] ?: 0f) * 2f + lexical.toFloat()
-                    }.take(10)
+                    }
+                val textSupplements = if (requestedCategory != null && requestedCategory != TEXT_SEARCH_GROUP && isResourceQuery) {
+                    (retrievalQueries.flatMap { repository.searchByMetadata(it, TEXT_SEARCH_GROUP) } +
+                        runCatching { semanticSearch.searchMany(retrievalQueries, 5, TEXT_SEARCH_GROUP) }.getOrDefault(emptyList()).map { it.asset })
+                        .distinctBy { it.id }
+                        .filterNot { asset -> rankedPrimary.any { it.id == asset.id } }
+                        .take(3)
+                } else emptyList()
+                val found: List<Asset> = (rankedPrimary.take(if (textSupplements.isNotEmpty()) 7 else 10) + textSupplements).take(10)
                 val semanticIds = semanticHits.map { it.asset.id }.toSet()
                 val evidence = found.mapIndexed { index, asset ->
                     val snippet = semanticSnippets[asset.id]?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, message)
-                    "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；${if (asset.id in semanticIds) "语义匹配" else "关键词匹配"}；命中片段：${snippet.ifBlank { "无" }}"
+                    val lane = if (textSupplements.any { it.id == asset.id }) "补充文本" else "主结果"
+                    "${index + 1}. $lane；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；${if (asset.id in semanticIds) "语义匹配" else "关键词匹配"}；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
                 }.map { (if (it.fromUser) "user" else "assistant") to it.text }
-                val activeChannel = apiClient.activeChannel()
                 val reasoningOptions = apiClient.reasoningOptions(activeChannel)
                 val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
                     ?: reasoningOptions.firstOrNull { it.depth > 0 }
                     ?: reasoningOptions.firstOrNull()
                 val reasoningEffort = selectedReasoningOption?.effort
                 val prompt = buildString {
-                    if (evidence.isNotBlank()) appendLine("本地资料候选（按相关度排序，最多十条；不足十条不补凑。若与问题不相关请忽略）：\n$evidence")
+                    if (evidence.isNotBlank()) appendLine("本地资料候选（按相关度排序，最多十条；若用户明确要求某种媒体，主结果优先该类型，最多附带三条相关文本补充；不足不补凑。若与问题不相关请忽略）：\n$evidence")
+                    if (found.any { it.category == AssetCategory.IMAGE.name || it.category == AssetCategory.VIDEO.name } && apiClient.activeImageChannel() != null)
+                        appendLine("最相关的少量图片/视频候选也作为实际视觉附件附上了。请结合附件画面核对索引描述；若不匹配就明确说不匹配，不要声称看到了未附上的资源。")
                     append(message)
                 }
                 if (apiClient.activeChannel() == null) {
                     chatMessages.add(ChatMessage("还没有选择 API 渠道。点顶部的模型名称，进入管理渠道后添加 OpenAI 或 Anthropic 兼容接口后即可使用。", fromUser = false, assets = found))
                     return@launch
                 }
-                val preparedAttachments = if (outgoingAttachments.isEmpty()) emptyList() else
-                    prepareChatApiAttachments(context, outgoingAttachments, apiClient)
+                val visualSearchAttachments = if (apiClient.activeImageChannel() != null) {
+                    found.filter { it.category == AssetCategory.IMAGE.name || it.category == AssetCategory.VIDEO.name }
+                        .take(3).map { ChatAttachment(it.uri, it.userLabel ?: it.displayName, it.mimeType) }
+                } else emptyList()
+                val allAttachments = outgoingAttachments + visualSearchAttachments
+                val preparedAttachments = if (allAttachments.isEmpty()) emptyList() else
+                    prepareChatApiAttachments(context, allAttachments, apiClient)
                 val replyIndex = chatMessages.size
                 chatMessages.add(ChatMessage("正在请求 ${apiClient.activeLabel()} API…", fromUser = false, assets = found))
                 val limit = responseBudget

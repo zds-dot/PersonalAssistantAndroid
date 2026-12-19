@@ -139,24 +139,34 @@ class SemanticSearchEngine(
     }
 
     /** Semantic search: returns top matching assets with the best-matching chunk excerpt. */
-    suspend fun search(query: String, limit: Int = 5): List<SemanticHit> = withContext(Dispatchers.IO) {
-        if (query.isBlank() || !engine.isModelPresent()) return@withContext emptyList()
-        val qvec = engine.embed(query, query = true) ?: return@withContext emptyList()
-        val qNorm = sqrt(qvec.fold(0.0) { acc, v -> acc + v * v }).toFloat().takeIf { it > 1e-6f } ?: 1f
-        val scored = ArrayList<Triple<AssetChunk, Float, Long>>()
-        for (c in dao.allChunks()) {
-            val v = bytesToF32(c.vector)
-            if (v.size != qvec.size) continue
-            var dot = 0.0
-            var norm = 0.0
-            for (i in v.indices) { dot += v[i] * qvec[i]; norm += v[i] * v[i] }
-            val cos = (dot / (qNorm * (sqrt(norm).toFloat().takeIf { it > 1e-6f } ?: 1f))).toFloat()
-            scored.add(Triple(c, cos, c.assetId))
+    suspend fun search(query: String, limit: Int = 5, category: String? = null): List<SemanticHit> =
+        searchMany(listOf(query), limit, category)
+
+    /** Search original and expanded phrasings in one pass over the stored vectors. */
+    suspend fun searchMany(queries: List<String>, limit: Int = 5, category: String? = null): List<SemanticHit> = withContext(Dispatchers.IO) {
+        if (queries.none { it.isNotBlank() } || !engine.isModelPresent()) return@withContext emptyList()
+        val queryVectors = mutableListOf<Pair<FloatArray, Float>>()
+        for (query in queries.filter { it.isNotBlank() }.distinct()) {
+            val vector = engine.embed(query, query = true) ?: continue
+            val norm = sqrt(vector.fold(0.0) { acc, value -> acc + value * value }).toFloat().takeIf { it > 1e-6f } ?: 1f
+            queryVectors += vector to norm
         }
+        if (queryVectors.isEmpty()) return@withContext emptyList()
         val bestPerAsset = HashMap<Long, Pair<AssetChunk, Float>>()
-        for ((chunk, cos, assetId) in scored) {
-            val cur = bestPerAsset[assetId]
-            if (cur == null || cos > cur.second) bestPerAsset[assetId] = chunk to cos
+        for (chunk in dao.chunksForSearch(category)) {
+            val vector = bytesToF32(chunk.vector)
+            var best = Float.NEGATIVE_INFINITY
+            for ((qvec, qNorm) in queryVectors) {
+                if (vector.size != qvec.size) continue
+                var dot = 0.0
+                var norm = 0.0
+                for (i in vector.indices) { dot += vector[i] * qvec[i]; norm += vector[i] * vector[i] }
+                val cosine = (dot / (qNorm * (sqrt(norm).toFloat().takeIf { it > 1e-6f } ?: 1f))).toFloat()
+                if (cosine > best) best = cosine
+            }
+            if (!best.isFinite()) continue
+            val current = bestPerAsset[chunk.assetId]
+            if (current == null || best > current.second) bestPerAsset[chunk.assetId] = chunk to best
         }
         val ranked = bestPerAsset.entries.sortedByDescending { it.value.second }.take(limit)
         val assets = dao.assetsByIds(ranked.map { it.key }).associateBy { it.id }

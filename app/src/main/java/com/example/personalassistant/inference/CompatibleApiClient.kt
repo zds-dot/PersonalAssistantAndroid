@@ -133,8 +133,23 @@ class CompatibleApiClient(context: Context) {
             ApiProtocol.OPENAI -> if (base.endsWith("/v1", ignoreCase = true)) "$base/chat/completions" else "$base/v1/chat/completions"
             ApiProtocol.ANTHROPIC -> if (base.endsWith("/v1", ignoreCase = true)) "$base/messages" else "$base/v1/messages"
         }
-        val prompt = if (isVideo) "这些是同一段视频按时间抽取的关键帧。请用简体中文概括视频可见的场景变化、人物、动作、物体和环境，作为视频检索描述。只描述画面证据，不猜身份或无法确认的细节。"
-            else "请用简体中文描述这张图片中可见的场景、人物数量、服饰、物体、动作、颜色、环境和整体氛围，供个人图库检索。只描述画面证据，不猜身份、关系或无法确认的细节；用简洁的关键词和一两句话回答。"
+        val prompt = if (isVideo) """
+            你在为个人资源库建立可语义检索的视频索引。输入是同一段视频按时间抽取的关键帧。
+            请用简体中文按以下结构输出，尽量覆盖用户可能记得的不同说法：
+            画面概述：一到两句话概括人物/物体、动作、场景变化；若多帧能看出先后过程，可谨慎写出可能的故事线。
+            可见细节：人物数量与外观、服饰款式/颜色、物体、环境、构图、字幕或显著文字、光线、情绪氛围。
+            可能表达：仅当画面组合确实像某种常见梗、隐喻、反差或情绪表达时，写一条带“可能/像是”的解释；否则写“无明确隐喻线索”。
+            相关检索说法：给出 3 到 5 个简短口语/近义/场景表达，覆盖用户可能只记得的情节、氛围或画面细节；短语必须能由画面支持。
+            事实和解读分开；不猜身份、关系、真实事件或不可见内容，不把可能的故事/梗说成事实，不确定就明确标记。避免只堆单个名词。
+        """.trimIndent()
+            else """
+            你在为个人资源库建立可语义检索的图片索引。请用简体中文输出：
+            画面概述：一到两句话说明主要人物/物体、动作、场景和氛围；若能从画面证据看出一个瞬间的可能情节，可谨慎表达。
+            可见细节：人物数量与外观、服饰款式/颜色/图案、物体、环境、构图、显著文字、光线及可确认的细节。
+            可能表达：若画面中的物件组合、动作或反差明显像常见梗、隐喻或情绪表达，写一条带“可能/像是”的解释；没有清楚依据就写“无明确隐喻线索”。
+            相关检索说法：给出 3 到 5 个简短中文短语，涵盖口语、近义、氛围、场景和情节记忆入口，例如“很喜庆”“穿白色礼服的人”“像婚礼合照”；只写有画面依据的说法。
+            把画面事实和可能解读分开；不猜身份、关系、经历或画面外信息，不把可能的故事/梗说成事实；避免笼统标签和重复堆词。
+        """.trimIndent()
         val content = org.json.JSONArray().apply {
             put(JSONObject().put("type", "text").put("text", prompt))
             frames.forEach { frame ->
@@ -147,9 +162,9 @@ class CompatibleApiClient(context: Context) {
             }
         }
         val body = when (channel.protocol) {
-            ApiProtocol.OPENAI -> JSONObject().put("model", channel.model).put("max_tokens", 220).put("temperature", 0.2)
+            ApiProtocol.OPENAI -> JSONObject().put("model", channel.model).put("max_tokens", 380).put("temperature", 0.2)
                 .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", content)))
-            ApiProtocol.ANTHROPIC -> JSONObject().put("model", channel.model).put("max_tokens", 220)
+            ApiProtocol.ANTHROPIC -> JSONObject().put("model", channel.model).put("max_tokens", 380)
                 .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", content)))
         }
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
