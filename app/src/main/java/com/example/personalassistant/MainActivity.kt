@@ -2179,13 +2179,18 @@ private fun AssetCollectionViewer(
         return
     }
     val pager = rememberPagerState(initialPage = assets.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)) { assets.size }
+    // The full-screen "view" page keeps an independent zoom for each image.
+    val imageZoomStates = remember(assets.map { it.uri }) { mutableStateMapOf<String, ImageZoomState>() }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VerticalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { assets[it].id }) { index ->
                 val asset = assets[index]
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     when (asset.category) {
-                        AssetCategory.IMAGE.name -> ClearImagePreview(asset, Modifier.fillMaxSize())
+                        AssetCategory.IMAGE.name -> {
+                            val zoomState = imageZoomStates.getOrPut(asset.uri) { ImageZoomState() }
+                            ClearImagePreview(asset, Modifier.fillMaxSize(), zoomState)
+                        }
                         AssetCategory.VIDEO.name -> VideoPreview(
                             asset.uri,
                             modifier = Modifier.fillMaxWidth(0.96f).aspectRatio(16f / 9f),
