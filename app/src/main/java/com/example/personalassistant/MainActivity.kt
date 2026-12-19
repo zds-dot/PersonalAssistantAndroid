@@ -575,28 +575,36 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         persistChatSessions(context, remaining, nextActive)
         pendingDeleteSession = null
     }
-    val activeAssets by repository.observe(selected).collectAsState(initial = emptyList())
-    val trashAssets by repository.observeTrash().collectAsState(initial = emptyList())
-    val trashCount by repository.observeTrashCount().collectAsState(initial = 0)
+    // Only observe the large asset tables on pages that actually render them; chat/library stay light.
+    val assetListNeeded = page == "browse" || page == "folder" || showTrash
+    val activeAssets by remember(repository, selected, assetListNeeded, showTrash) {
+        if (assetListNeeded && !showTrash) repository.observe(selected) else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val trashAssets by remember(repository, showTrash) {
+        if (showTrash) repository.observeTrash() else kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
+    val trashCount by remember(repository, showTrash) {
+        if (showTrash) repository.observeTrashCount() else kotlinx.coroutines.flow.flowOf(0)
+    }.collectAsState(initial = 0)
     var sort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(BrowseSort.RECENT) }
     var sorting by remember { mutableStateOf(false) }
     var indexFilterMenu by remember { mutableStateOf(false) }
     val assets = if (showTrash) trashAssets else activeAssets
-    // Index filter only applies to library category pages (browse / folder), never to trash.
-    val filterActive = (page == "browse" || page == "folder") && indexFilter != "all"
-    val filteredAssets = remember(assets, filterActive, indexFilter) {
-        if (!filterActive) assets
-        else assets.filter { it.isContentIndexed() == (indexFilter == "indexed") }
+    // Small folders are filtered/sorted synchronously (no flicker); big libraries are computed off the main thread.
+    val syncLibraryView = if (assets.size <= 800) remember(assets, page, openedFolder, sort, indexFilter) {
+        computeLibraryView(assets, page, openedFolder, sort, indexFilter)
+    } else null
+    var asyncVisibleFiles by remember { mutableStateOf<List<Asset>>(emptyList()) }
+    var asyncFolders by remember { mutableStateOf<List<Pair<String?, List<Asset>>>>(emptyList()) }
+    LaunchedEffect(assets, page, openedFolder, sort, indexFilter) {
+        if (assets.size > 800) {
+            val computed = withContext(Dispatchers.Default) { computeLibraryView(assets, page, openedFolder, sort, indexFilter) }
+            asyncVisibleFiles = computed.first
+            asyncFolders = computed.second
+        }
     }
-    val visibleFiles = remember(filteredAssets, page, openedFolder, sort) {
-        val files = if (page == "folder") filteredAssets.filter { it.sourceFolder == openedFolder } else filteredAssets
-        files.sortedWith(sort.comparator({ it.userLabel ?: it.displayName }, { it.sizeBytes }, { it.modifiedAt }))
-    }
-    val folders = remember(filteredAssets, sort) {
-        filteredAssets.groupBy { it.sourceFolder }.entries.sortedWith(
-            sort.comparator({ folderLabel(it.key).substringAfterLast('/') }, { it.value.sumOf(Asset::sizeBytes) }, { it.value.maxOf(Asset::modifiedAt) })
-        )
-    }
+    val visibleFiles = syncLibraryView?.first ?: asyncVisibleFiles
+    val folders = syncLibraryView?.second ?: asyncFolders
     LaunchedEffect(page, pendingChatJump, chatMessages.size) {
         if (page == "chat" && pendingChatJump >= 0 && chatMessages.isNotEmpty()) {
             chatListState.animateScrollToItem(pendingChatJump.coerceIn(0, chatMessages.lastIndex))
@@ -1995,13 +2003,17 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
     val isImage = asset.category == AssetCategory.IMAGE.name
     val isVideo = asset.category == AssetCategory.VIDEO.name
     val isText = asset.category == AssetCategory.TEXT.name || asset.displayName.endsWith(".txt", ignoreCase = true)
-    val bitmap by produceState<Bitmap?>(null, asset.uri, asset.modifiedAt, asset.category) {
-        value = if (!isImage && !isVideo) null else withContext(Dispatchers.IO) {
+    val thumbKey = if (isImage || isVideo) asset.uri + "@" + asset.modifiedAt else ""
+    val bitmap by produceState<Bitmap?>(initialValue = if (thumbKey.isEmpty()) null else ThumbnailCache.get(thumbKey), thumbKey, isImage, isVideo) {
+        if (thumbKey.isEmpty()) { value = null; return@produceState }
+        value = ThumbnailCache.get(thumbKey) ?: withContext(Dispatchers.IO) {
+            val cached = ThumbnailCache.get(thumbKey)
+            if (cached != null) return@withContext cached
             val uri = Uri.parse(asset.uri)
             val thumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { context.contentResolver.loadThumbnail(uri, Size(384, 384), CancellationSignal()) }.getOrNull()
             } else null
-            thumbnail ?: runCatching {
+            val loaded = thumbnail ?: runCatching {
                 if (isImage) {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -2019,6 +2031,8 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
                     } finally { retriever.release() }
                 }
             }.getOrNull()
+            if (loaded != null) ThumbnailCache.put(thumbKey, loaded)
+            loaded
         }
     }
     val storedExcerpt = remember(asset.searchableText) { asset.searchableText.trimStart().take(220) }
@@ -2784,6 +2798,33 @@ private fun trashDaysLeft(trashedAt: Long?): Long {
 }
 
 private fun folderLabel(path: String?): String = when (path) { null -> "来源文件夹未知"; "" -> "存储根目录"; else -> path }
+
+/** Shared thumbnail cache so scrolling back to previously seen cells doesn't decode again. */
+private object ThumbnailCache {
+    private val cache = object : android.util.LruCache<String, Bitmap>(24 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
+}
+
+/** Applies the index filter, folder scope and sort order for the library pages. Safe to call off the main thread. */
+private fun computeLibraryView(
+    assets: List<Asset>,
+    page: String,
+    openedFolder: String?,
+    sort: BrowseSort,
+    indexFilter: String,
+): Pair<List<Asset>, List<Pair<String?, List<Asset>>>> {
+    val filter = if ((page == "browse" || page == "folder") && indexFilter != "all") indexFilter else null
+    val base = if (filter == null) assets else assets.filter { it.isContentIndexed() == (filter == "indexed") }
+    val files = (if (page == "folder") base.filter { it.sourceFolder == openedFolder } else base)
+        .sortedWith(sort.comparator({ it.userLabel ?: it.displayName }, { it.sizeBytes }, { it.modifiedAt }))
+    val folders = if (page == "browse") base.groupBy { it.sourceFolder }.entries.sortedWith(
+        sort.comparator({ folderLabel(it.key).substringAfterLast('/') }, { it.value.sumOf(Asset::sizeBytes) }, { it.value.maxOf(Asset::modifiedAt) })
+    ).map { it.key to it.value } else emptyList()
+    return files to folders
+}
 
 private enum class BrowseSort(val label: String) {
     RECENT("时间从新到旧"), OLDEST("时间从旧到新"),
