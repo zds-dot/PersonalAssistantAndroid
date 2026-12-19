@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.onSizeChanged
@@ -2315,7 +2316,7 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                     awaitFirstDown(requireUnconsumed = false)
                     var pinchInProgress = false
                     do {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size >= 2) {
                             pinchInProgress = true
@@ -2351,7 +2352,7 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                         } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
                             // Once zoomed in, a one-finger drag pans around the image instead of paging.
                             val change = pressed.first()
-                            val pan = (change.position - change.previousPosition) * 1.4f
+                            val pan = (change.position - change.previousPosition) * 1.8f
                             zoomState.offset = clampImageOffset(
                                 bitmap,
                                 viewportSize,
