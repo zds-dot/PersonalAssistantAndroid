@@ -8,9 +8,14 @@ import androidx.compose.material.icons.filled.Delete
 import com.example.personalassistant.data.sourceFolderMigration
 import com.example.personalassistant.data.imageLabelsMigration
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.material.icons.filled.Settings
 import android.Manifest
@@ -117,6 +122,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private data class ChatMessage(val text: String, val fromUser: Boolean, val assets: List<Asset> = emptyList())
+private class ImageZoomState {
+    var scale by mutableFloatStateOf(1f)
+    var offset by mutableStateOf(Offset.Zero)
+}
 private data class ChatSession(
     val id: String,
     val title: String,
@@ -2226,11 +2235,15 @@ private fun AssetCollectionViewer(
 @Composable
 private fun PhotoViewer(photos: List<Asset>, initial: Asset, onClose: () -> Unit, onEdit: (Asset) -> Unit) {
     val pager = rememberPagerState(initialPage = photos.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)) { photos.size }
+    // Keep each photo's zoom independently while paging; a newly opened photo stays at 1x.
+    val zoomStates = remember(photos.map { it.uri }) { mutableStateMapOf<String, ImageZoomState>() }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VerticalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { photos[it].id }) { index ->
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ClearImagePreview(photos[index], Modifier.fillMaxSize())
+                    val photo = photos[index]
+                    val zoomState = zoomStates.getOrPut(photo.uri) { ImageZoomState() }
+                    ClearImagePreview(photo, Modifier.fillMaxSize(), zoomState)
                 }
             }
             Row(
@@ -2246,7 +2259,7 @@ private fun PhotoViewer(photos: List<Asset>, initial: Asset, onClose: () -> Unit
 }
 
 @Composable
-private fun ClearImagePreview(asset: Asset, modifier: Modifier) {
+private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: ImageZoomState? = null) {
     val resolver = LocalContext.current.contentResolver
     val loaded by produceState<Pair<Bitmap?, String?>>(null to null, asset.uri) {
         value = withContext(Dispatchers.IO) {
@@ -2282,10 +2295,74 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier) {
     if (bitmap == null) {
         Text(loaded.second ?: "正在读取图片…", color = Color.White)
     } else {
+        var viewportSize by remember(asset.uri) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        val imageModifier = if (zoomState == null) modifier else modifier
+            .onSizeChanged { viewportSize = it }
+            .graphicsLayer {
+                scaleX = zoomState.scale
+                scaleY = zoomState.scale
+                translationX = zoomState.offset.x
+                translationY = zoomState.offset.y
+                transformOrigin = TransformOrigin.Center
+            }
+            .pointerInput(asset.uri, bitmap, viewportSize, zoomState) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var pinchInProgress = false
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) {
+                            pinchInProgress = true
+                            val first = pressed[0]
+                            val second = pressed[1]
+                            val centroid = Offset(
+                                (first.position.x + second.position.x) / 2f,
+                                (first.position.y + second.position.y) / 2f,
+                            )
+                            val previousFirst = first.previousPosition
+                            val previousSecond = second.previousPosition
+                            val distance = (first.position - second.position).getDistance()
+                            val oldDistance = (previousFirst - previousSecond).getDistance()
+                            if (oldDistance > 0f && distance > 0f) {
+                                val factor = distance / oldDistance
+                                val oldScale = zoomState.scale
+                                val newScale = (oldScale * factor).coerceIn(1f, 6f)
+                                val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                val focal = centroid - center
+                                var nextOffset = Offset(
+                                    newScale / oldScale * zoomState.offset.x + (1f - newScale / oldScale) * focal.x,
+                                    newScale / oldScale * zoomState.offset.y + (1f - newScale / oldScale) * focal.y,
+                                )
+                                if (newScale <= 1f) {
+                                    nextOffset = Offset.Zero
+                                } else if (viewportSize.width > 0 && viewportSize.height > 0) {
+                                    val fit = minOf(
+                                        viewportSize.width / bitmap.width.toFloat(),
+                                        viewportSize.height / bitmap.height.toFloat(),
+                                    )
+                                    val boundX = ((bitmap.width * fit * newScale - viewportSize.width) / 2f).coerceAtLeast(0f)
+                                    val boundY = ((bitmap.height * fit * newScale - viewportSize.height) / 2f).coerceAtLeast(0f)
+                                    nextOffset = Offset(
+                                        nextOffset.x.coerceIn(-boundX, boundX),
+                                        nextOffset.y.coerceIn(-boundY, boundY),
+                                    )
+                                }
+                                zoomState.scale = newScale
+                                zoomState.offset = nextOffset
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (pinchInProgress) {
+                            // Do not let the tail of a pinch accidentally turn into a page swipe.
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (pressed.isNotEmpty())
+                }
+            }
         androidx.compose.foundation.Image(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = asset.userLabel ?: asset.displayName,
-            modifier = modifier,
+            modifier = imageModifier,
             contentScale = androidx.compose.ui.layout.ContentScale.Fit
         )
     }
