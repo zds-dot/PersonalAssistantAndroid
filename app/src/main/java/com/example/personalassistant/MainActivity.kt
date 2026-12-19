@@ -448,6 +448,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var descriptionAsset by remember { mutableStateOf<Asset?>(null) }
+    var editingTxtAsset by remember { mutableStateOf<Asset?>(null) }
     var previewAsset by remember { mutableStateOf<Asset?>(null) }
     var previewCandidates by remember { mutableStateOf<List<Asset>>(emptyList()) }
     var previewScopeLabel by remember { mutableStateOf("本次结果") }
@@ -985,6 +986,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             confirmButton = { TextButton(onClick = { deleteChatSession(session) }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } },
         )
+    }
+    editingTxtAsset?.let { asset ->
+        LaunchedEffect(asset.id) {
+            runCatching {
+                context.startActivity(Intent(context, TxtEditorActivity::class.java).putExtra(TxtEditorActivity.EXTRA_ASSET_ID, asset.id))
+            }
+            editingTxtAsset = null
+        }
     }
     descriptionAsset?.let { asset ->
         AlertDialog(
@@ -1869,6 +1878,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(selectedAsset.uri), selectedAsset.mimeType).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
                 catch (_: Exception) { status = "没有可打开此文件的应用" }
             },
+            // Keep the reader open underneath so returning from the editor lands straight back in reading.
+            onEditText = { selectedAsset -> editingTxtAsset = selectedAsset },
         )
     }
     if (chooseMove) {
@@ -1927,11 +1938,12 @@ private fun indexFilterTitle(value: String): String = when (value) { "indexed" -
 @Composable
 private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, indexed: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val compact = densityLevel <= 2
+    val tileModifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
     if (listView) {
         Surface(
             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
+            modifier = tileModifier
         ) {
             Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
                 AssetThumbnail(asset, Modifier.size((24 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
@@ -1948,7 +1960,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
         }
         return
     }
-    Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(shape = RoundedCornerShape(16.dp), modifier = tileModifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
@@ -2049,9 +2061,10 @@ private fun AssetCollectionViewer(
     onClose: () -> Unit,
     onEdit: (Asset) -> Unit,
     onOpen: (Asset) -> Unit,
+    onEditText: (Asset) -> Unit = onEdit,
 ) {
     if (initial.category == AssetCategory.TEXT.name || initial.displayName.endsWith(".txt", ignoreCase = true)) {
-        TextAssetReaderDialog(initial, onClose)
+        TextAssetReaderDialog(initial, onClose, onEdit = { onEditText(initial) })
         return
     }
     val pager = rememberPagerState(initialPage = assets.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)) { assets.size }

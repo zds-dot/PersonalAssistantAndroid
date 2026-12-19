@@ -21,6 +21,7 @@
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <activity android:name=".PackageDirectoryActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".TxtEditorActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".PackageCanvasActivity" android:exported="false" android:screenOrientation="portrait" android:windowSoftInputMode="adjustResize" />
         <service android:name=".capture.FloatingAssistantService" android:exported="false" />
         <service android:name=".capture.PageCaptureAccessibilityService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">

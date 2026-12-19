@@ -8,6 +8,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -71,7 +73,7 @@ private val readerMuted = Color(0xFF716A5C)
 private val readerHighlight = Color(0xFFF5D58D)
 
 @Composable
-internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
+internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: () -> Unit) {
     val context = LocalContext.current
     val title = asset.userLabel ?: asset.displayName
     var colorIndex by rememberSaveable { mutableIntStateOf(1) }
@@ -88,11 +90,37 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
     val scroll = rememberLazyListState()
     val blockLayouts = remember(asset.uri) { mutableStateMapOf<Int, TextLayoutResult>() }
     var seekJob by remember { mutableStateOf<Job?>(null) }
+    // Reload the file when returning from the editor so saved changes show up without leaving the reader.
+    var reloadKey by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) reloadKey++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    LaunchedEffect(asset.uri) {
+    LaunchedEffect(asset.uri, reloadKey) {
+        if (reloadKey > 0) {
+            document = null
+            selectedMatch = null
+        }
         var cacheFile: File? = null
         try {
             withContext(Dispatchers.IO) {
+                // Headings marked as 大目录 / 小目录 in the TXT editor become table-of-contents entries.
+                val editorHeadings = runCatching {
+                    val file = File(File(context.filesDir, "txt_formats"), "${asset.id}.json")
+                    if (!file.exists()) emptySet() else {
+                        val array = org.json.JSONObject(file.readText(Charsets.UTF_8)).optJSONArray("headings")
+                        buildSet {
+                            if (array != null) for (i in 0 until array.length()) {
+                                array.optJSONObject(i)?.optString("t")?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                            }
+                        }
+                    }
+                }.getOrDefault(emptySet())
                 val cache = File.createTempFile("reader-", ".txt", context.cacheDir)
                 cacheFile = cache
                 val input = context.contentResolver.openInputStream(Uri.parse(asset.uri))?.buffered()
@@ -104,6 +132,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                             val prefix = StringBuilder()
                             val starts = mutableListOf<Int>()
                             val laterHeadings = mutableListOf<ReaderTocEntry>()
+                            val editorToc = mutableListOf<ReaderTocEntry>()
                             val line = StringBuilder()
                             var lineStart = 0
                             var position = 0
@@ -128,6 +157,9 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                                 block.forEachIndexed { index, char ->
                                     if (char == '\n') {
                                         val heading = line.toString().trim()
+                                        if (heading.isNotEmpty() && heading in editorHeadings && heading.length <= 120) {
+                                            editorToc += ReaderTocEntry(lineStart, heading)
+                                        }
                                         if (lineStart >= 256_000 && laterHeadings.size < 500 && heading.length <= 80 && readerChapter.matches(heading)) {
                                             laterHeadings += ReaderTocEntry(lineStart, heading)
                                         }
@@ -145,7 +177,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                                     previewPublished = true
                                 }
                             }
-                            val contents = readContents(prefix.toString()) + laterHeadings
+                            val contents = (editorToc + readContents(prefix.toString()) + laterHeadings).distinctBy { it.index }.sortedBy { it.index }
                             writer.flush()
                             val loaded = ReaderDocument(cache, position, starts.toIntArray(), contents.distinctBy { it.index }, complete = true)
                             withContext(Dispatchers.Main) { document = loaded }
@@ -264,7 +296,8 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit) {
                                     }
                                     Text(
                                         text = body,
-                                        modifier = Modifier.fillMaxWidth(),
+                                        // Long-pressing the reading content opens the TXT edit page.
+                                        modifier = Modifier.fillMaxWidth().pointerInput(index, onEdit) { detectTapGestures(onLongPress = { onEdit() }) },
                                         color = readerInk,
                                         fontSize = fontSize.sp,
                                         lineHeight = (fontSize * 1.85f).sp,

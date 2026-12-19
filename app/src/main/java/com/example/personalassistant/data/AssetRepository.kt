@@ -52,6 +52,41 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         }
         indexed
     }
+    /** Writes edited plain text back to the asset's original TXT file, keeping its charset/BOM, then refreshes metadata. */
+    suspend fun saveTextAsset(asset: Asset, text: String): Asset = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(asset.uri)
+        val original = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+        val (charset, bom) = textWriteEncoding(original)
+        val body = text.toByteArray(charset)
+        val bytes = if (bom.isEmpty()) body else bom + body
+        val written = runCatching {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } != null
+        }.getOrDefault(false)
+        if (!written) {
+            // FileProvider URIs created by the shared-storage scan map back to the real file under external storage.
+            val file = uri.path?.removePrefix("/shared/")?.let { java.io.File(android.os.Environment.getExternalStorageDirectory(), it) }
+            if (uri.authority == context.packageName + ".sharedfiles" && file != null) file.writeBytes(bytes)
+            else throw IOException("无法写入该 TXT 文件，请检查存储权限")
+        }
+        val updated = asset.copy(sizeBytes = bytes.size.toLong(), modifiedAt = System.currentTimeMillis())
+        dao.upsert(updated)
+        updated
+    }
+    private fun textWriteEncoding(original: ByteArray?): Pair<java.nio.charset.Charset, ByteArray> {
+        val b = original ?: return Charsets.UTF_8 to ByteArray(0)
+        if (b.size >= 3 && b[0] == 0xEF.toByte() && b[1] == 0xBB.toByte() && b[2] == 0xBF.toByte()) return Charsets.UTF_8 to byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+        if (b.size >= 2 && b[0] == 0xFF.toByte() && b[1] == 0xFE.toByte()) return Charsets.UTF_16LE to byteArrayOf(0xFF.toByte(), 0xFE.toByte())
+        if (b.size >= 2 && b[0] == 0xFE.toByte() && b[1] == 0xFF.toByte()) return Charsets.UTF_16BE to byteArrayOf(0xFE.toByte(), 0xFF.toByte())
+        val sampleSize = minOf(b.size, 8192)
+        val evenZeros = (0 until sampleSize).count { it % 2 == 0 && b[it] == 0.toByte() }
+        val oddZeros = (0 until sampleSize).count { it % 2 != 0 && b[it] == 0.toByte() }
+        if (oddZeros > 4 && oddZeros > evenZeros * 4) return Charsets.UTF_16LE to ByteArray(0)
+        if (evenZeros > 4 && evenZeros > oddZeros * 4) return Charsets.UTF_16BE to ByteArray(0)
+        val sample = b.copyOf(sampleSize)
+        val strict = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        val ok = runCatching { strict.decode(java.nio.ByteBuffer.wrap(sample), java.nio.CharBuffer.allocate(sampleSize + 4), false) }.isSuccess
+        return (if (ok) Charsets.UTF_8 else java.nio.charset.Charset.forName("GB18030")) to ByteArray(0)
+    }
     suspend fun saveCapturedLink(rawUrl: String): Boolean = withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return@withContext false
         if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return@withContext false
