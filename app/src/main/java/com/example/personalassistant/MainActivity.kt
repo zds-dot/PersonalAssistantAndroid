@@ -661,6 +661,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         previewScopeLabel = scopeLabel
         previewAsset = asset
     }
+    fun showChatAttachment(file: ChatAttachment) {
+        val asset = Asset(
+            uri = file.uri,
+            displayName = file.name,
+            mimeType = file.mimeType,
+            category = categoryFor(file.mimeType, file.name).name,
+            sizeBytes = 0L,
+            modifiedAt = 0L,
+        )
+        showAssetPreview(asset, listOf(asset), "聊天附件")
+    }
     fun snapshotActiveSession(): List<ChatSession> = sessions.map { session ->
         if (session.id == activeSession.id) session.copy(
             title = sessionTitle(chatMessages),
@@ -1292,7 +1303,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
                                         message.attachments.forEach { file ->
-                                            Text("📎 ${file.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            ChatAttachmentTile(
+                                                file = file,
+                                                onClick = { showChatAttachment(file) },
+                                                modifier = Modifier.padding(top = 5.dp),
+                                            )
                                         }
                                         message.assets.forEach { asset ->
                                             SearchResultRow(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
@@ -1305,14 +1320,12 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }
             }
             if (selectedChatAttachments.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     selectedChatAttachments.forEach { file ->
-                        AssistChip(
-                            onClick = { selectedChatAttachments.remove(file) },
-                            label = { Text("${file.name}  ×", maxLines = 1) },
+                        ChatAttachmentTile(
+                            file = file,
+                            onClick = { showChatAttachment(file) },
+                            onRemove = { selectedChatAttachments.remove(file) },
                         )
                     }
                 }
@@ -1630,6 +1643,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     TextButton(onClick = { composerExpanded = false }) { Text("收起") }
                 }
                 Spacer(Modifier.height(10.dp))
+                if (selectedChatAttachments.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        selectedChatAttachments.forEach { file ->
+                            ChatAttachmentTile(
+                                file = file,
+                                onClick = { showChatAttachment(file) },
+                                onRemove = { selectedChatAttachments.remove(file) },
+                            )
+                        }
+                    }
+                }
                 val currentDensity = LocalDensity.current
                 Box(Modifier.fillMaxWidth().weight(1f).padding(bottom = 8.dp)) {
                     CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(currentDensity.density, fontScale = 1f)) {
@@ -2260,6 +2284,42 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             )
             else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
         }
+    }
+}
+
+@Composable
+private fun ChatAttachmentTile(
+    file: ChatAttachment,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onRemove: (() -> Unit)? = null,
+) {
+    val asset = remember(file.uri, file.name, file.mimeType) {
+        Asset(
+            uri = file.uri,
+            displayName = file.name,
+            mimeType = file.mimeType,
+            category = categoryFor(file.mimeType, file.name).name,
+            sizeBytes = 0L,
+            modifiedAt = 0L,
+        )
+    }
+    Column(modifier.width(122.dp)) {
+        Box(
+            Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            AssetThumbnail(asset, Modifier.fillMaxSize())
+            if (onRemove != null) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.align(Alignment.TopEnd).size(28.dp)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = .92f), CircleShape),
+                ) { Text("×", style = MaterialTheme.typography.titleMedium) }
+            }
+        }
+        Text(file.name, Modifier.fillMaxWidth().padding(top = 3.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
     }
 }
 

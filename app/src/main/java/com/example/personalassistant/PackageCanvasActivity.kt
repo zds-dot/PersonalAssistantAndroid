@@ -144,23 +144,60 @@ class PackageCanvasActivity : ComponentActivity() {
 
     /** Read-only alternate presentation: never writes back to Element.value or the package JSON. */
     private fun showNovelReader(element: Element) {
+        val reader = android.app.Dialog(this)
+        val paper = 0xffe9e3cf.toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paper)
+        }
+        val toolbar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            setBackgroundColor(paper)
+        }
+        val back = tool("‹").apply {
+            contentDescription = "返回打包库"
+            setOnClickListener { reader.dismiss() }
+        }
+        toolbar.addView(back, LinearLayout.LayoutParams(dp(48), dp(56)))
+        toolbar.addView(TextView(this).apply {
+            text = "小说阅读样式"
+            textSize = 18f
+            setTextColor(0xff302d27.toInt())
+            gravity = Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(0, dp(56), 1f))
+        toolbar.addView(TextView(this).apply {
+            text = "完成"
+            textSize = 15f
+            setTextColor(0xff716a5c.toInt())
+            gravity = Gravity.CENTER
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { reader.dismiss() }
+        }, LinearLayout.LayoutParams(-2, dp(56)))
+        root.addView(toolbar, LinearLayout.LayoutParams(-1, dp(56)))
         val content = TextView(this).apply {
             text = element.value
-            textSize = 20f
-            setTextColor(0xff302617.toInt())
-            setLineSpacing(dp(5).toFloat(), 1f)
-            setPadding(dp(20), dp(18), dp(20), dp(24))
+            textSize = 19f
+            setTextColor(0xff302d27.toInt())
+            setLineSpacing(0f, 1.85f)
+            letterSpacing = .018f
+            setPadding(dp(26), dp(12), dp(26), dp(12))
             setTextIsSelectable(true)
         }
         val scroll = ScrollView(this).apply {
             addView(content, FrameLayout.LayoutParams(-1, -2))
             isFillViewport = true
         }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("小说阅读样式")
-            .setView(scroll)
-            .setPositiveButton("返回打包库", null)
-            .show()
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        reader.setContentView(root)
+        reader.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        reader.show()
+        reader.window?.setLayout(-1, -1)
     }
 
     private fun showAdd(anchor: View, x: Float, y: Float) {

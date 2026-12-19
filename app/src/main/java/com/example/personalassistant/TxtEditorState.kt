@@ -110,6 +110,11 @@ internal class TxtEditorState(initial: List<TxtBlock>, val originalText: String)
         anchor = pos; head = pos; mode = EditorMode.EDIT
     }
 
+    /** Keep the platform text field active while exposing its native selection to formatting tools. */
+    fun setEditingSelection(start: DocPos, end: DocPos) {
+        anchor = start; head = end; mode = EditorMode.EDIT
+    }
+
     private fun pushUndo() {
         undoStack.addLast(blocks)
         if (undoStack.size > maxHistory) undoStack.removeFirst()

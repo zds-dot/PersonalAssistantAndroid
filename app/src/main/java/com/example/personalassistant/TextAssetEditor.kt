@@ -300,28 +300,6 @@ internal fun TxtEditorScreen(
                 HorizontalDivider(color = editorLine)
                 TxtEditorToolbar(
                     state = state,
-                    onUndo = { state.undo(); state.syncPendingFromSelection() },
-                    onRedo = { state.redo(); state.syncPendingFromSelection() },
-                    onCopy = { copySelection() },
-                    onPaste = { pasteClipboard() },
-                    onSelectAll = { state.setSelection(DocPos(0, 0), DocPos(state.blocks.lastIndex, state.blocks.lastOrNull()?.plain?.length ?: 0)); state.syncPendingFromSelection(); focusManager.clearFocus() },
-                    onCursor = {
-                        // "光标"：enter edit mode at the current caret / selection start.
-                        val pos = state.selectionStart()
-                        enterEdit(pos.block.coerceIn(0, state.blocks.lastIndex), pos.offset)
-                    },
-                    onDelete = {
-                        when {
-                            state.hasSelection() -> { state.replaceSelection(""); state.clearSelection() }
-                            state.mode == EditorMode.EDIT -> {
-                                if (state.deleteBackward() != null) {
-                                    editTarget = state.head.block
-                                    editFocusTick++
-                                }
-                            }
-                            else -> toast("请先长按选中要删除的文字")
-                        }
-                    },
                     onFormat = { action -> runFormat(action) },
                     onBlockKind = { kind -> runFormat { it.setBlockKind(kind) } },
                     onAlign = { side -> runFormat { it.setAlign(side) } },
@@ -560,9 +538,21 @@ private fun TxtBlockRow(
                 }
                 value = newValue
                 if (newValue.selection.collapsed) onEditCaret(newCaret)
+                else {
+                    val start = minOf(newValue.selection.start, newValue.selection.end)
+                    val end = maxOf(newValue.selection.start, newValue.selection.end)
+                    state.setEditingSelection(DocPos(index, start), DocPos(index, end))
+                    state.syncPendingFromSelection()
+                }
             },
             textStyle = baseStyle.copy(textAlign = align, color = editorInk),
             cursorBrush = SolidColor(editorInk),
+            visualTransformation = androidx.compose.ui.text.input.VisualTransformation {
+                androidx.compose.ui.text.input.TransformedText(
+                    paragraphAnnotated(block, null, true),
+                    androidx.compose.ui.text.input.OffsetMapping.Identity,
+                )
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
@@ -705,13 +695,6 @@ private fun sameGlyph(a: TxtGlyph, b: TxtGlyph): Boolean =
 @Composable
 private fun TxtEditorToolbar(
     state: TxtEditorState,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onCopy: () -> Unit,
-    onPaste: () -> Unit,
-    onSelectAll: () -> Unit,
-    onCursor: () -> Unit,
-    onDelete: () -> Unit,
     onFormat: ((TxtEditorState) -> Unit) -> Unit,
     onBlockKind: (String) -> Unit,
     onAlign: (String) -> Unit,
@@ -742,25 +725,10 @@ private fun TxtEditorToolbar(
             EditorToolButton("正文") { onBlockKind(TxtEditorModel.KIND_BODY) }
             EditorToolButton("大目录") { onBlockKind(TxtEditorModel.KIND_H1) }
             EditorToolButton("小目录") { onBlockKind(TxtEditorModel.KIND_H2) }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
             EditorToolButton("左对齐") { onAlign("left") }
             EditorToolButton("居中") { onAlign("center") }
             EditorToolButton("右对齐") { onAlign("right") }
-            EditorToolButton("撤销", enabled = state.canUndo, onClick = onUndo)
-            EditorToolButton("重做", enabled = state.canRedo, onClick = onRedo)
-            EditorToolButton("复制", onClick = onCopy)
-            EditorToolButton("粘贴", onClick = onPaste)
-            EditorToolButton("全选", onClick = onSelectAll)
-            EditorToolButton("光标", onClick = onCursor)
-            EditorToolButton("删除", onClick = onDelete)
         }
-        Spacer(Modifier.height(6.dp))
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
