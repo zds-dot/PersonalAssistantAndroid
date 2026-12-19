@@ -125,6 +125,9 @@ import android.media.PlaybackParams
 import android.widget.VideoView
 import android.widget.MediaController
 import android.view.ViewGroup
+import android.view.Surface
+import android.view.TextureView
+import android.graphics.SurfaceTexture
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.exp
@@ -2200,11 +2203,10 @@ private fun AssetCollectionViewer(
                             val zoomState = imageZoomStates.getOrPut(asset.uri) { ImageZoomState() }
                             ClearImagePreview(asset, Modifier.fillMaxSize(), zoomState)
                         }
-                        AssetCategory.VIDEO.name -> VideoPreview(
+                        AssetCategory.VIDEO.name -> FullScreenVideoPreview(
                             asset.uri,
                             modifier = Modifier.fillMaxSize(),
                             shouldPlay = pager.currentPage == index,
-                            showCustomControls = true,
                             title = asset.userLabel ?: asset.displayName,
                         )
                         AssetCategory.AUDIO.name -> AudioPreview(
@@ -2460,16 +2462,32 @@ private fun AssetPreviewDialog(asset: Asset, onDismiss: () -> Unit, onEdit: () -
 }
 
 @Composable
-private fun VideoPreview(
-    uri: String,
-    modifier: Modifier = Modifier.fillMaxWidth().height(220.dp),
-    shouldPlay: Boolean = true,
-    showCustomControls: Boolean = false,
-    title: String = "",
-) {
+private fun VideoPreview(uri: String, modifier: Modifier = Modifier.fillMaxWidth().height(220.dp), shouldPlay: Boolean = true) {
     val context = LocalContext.current
     var videoView by remember(uri) { mutableStateOf<VideoView?>(null) }
-    var mediaPlayer by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
+    AndroidView(factory = { viewContext ->
+        VideoView(viewContext).apply {
+            val controls = MediaController(viewContext).also { it.setAnchorView(this) }
+            setMediaController(controls)
+            setOnPreparedListener { if (shouldPlay) start() }
+            setVideoURI(Uri.parse(uri))
+            videoView = this
+        }
+    }, modifier = modifier)
+    LaunchedEffect(shouldPlay) { videoView?.let { if (shouldPlay) it.start() else it.pause() } }
+    DisposableEffect(uri) { onDispose { videoView?.stopPlayback() } }
+}
+
+@Composable
+private fun FullScreenVideoPreview(
+    uri: String,
+    modifier: Modifier = Modifier.fillMaxSize(),
+    shouldPlay: Boolean,
+    title: String,
+) {
+    val context = LocalContext.current
+    var texture by remember(uri) { mutableStateOf<SurfaceTexture?>(null) }
+    var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(uri) { mutableStateOf(false) }
     var playing by remember(uri) { mutableStateOf(false) }
     var failed by remember(uri) { mutableStateOf(false) }
@@ -2480,94 +2498,107 @@ private fun VideoPreview(
     var speed by remember(uri) { mutableFloatStateOf(1f) }
     var looping by remember(uri) { mutableStateOf(false) }
     var showSpeedMenu by remember(uri) { mutableStateOf(false) }
+    val outputSurface = remember(texture) { texture?.let(::Surface) }
 
-    Box(modifier.background(Color.Black)) {
-        AndroidView(factory = { viewContext ->
-            VideoView(viewContext).apply {
-                setBackgroundColor(android.graphics.Color.BLACK)
-                if (showCustomControls) {
-                    setMediaController(null)
-                } else {
-                    val controls = MediaController(viewContext).also { it.setAnchorView(this) }
-                    setMediaController(controls)
-                }
-                setOnPreparedListener { player ->
-                    mediaPlayer = player
-                    durationMs = player.duration.coerceAtLeast(0)
-                    prepared = true
-                }
-                setOnCompletionListener { player ->
-                    if (!looping) { playing = false; positionMs = player.duration.coerceAtLeast(0) }
-                }
-                setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
-                videoView = this
-                setVideoURI(Uri.parse(uri))
-            }
-        }, modifier = Modifier.fillMaxSize())
-
-        if (showCustomControls) {
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
-                    .background(Color.Black.copy(alpha = .82f)).padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (title.isNotBlank()) Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
-                if (failed) Text("视频无法播放", color = Color.White, style = MaterialTheme.typography.bodySmall)
-                Slider(
-                    value = if (scrubbing) seekPosition else positionMs.toFloat(),
-                    onValueChange = { seekPosition = it; scrubbing = true },
-                    onValueChangeFinished = {
-                        videoView?.seekTo(seekPosition.toInt())
-                        positionMs = seekPosition.toInt()
-                        scrubbing = false
-                    },
-                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
-                    enabled = prepared && !failed,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                    Text("/ ${formatMediaTime(durationMs)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                    Spacer(Modifier.weight(1f))
-                    Button(
-                        onClick = {
-                            val view = videoView ?: return@Button
-                            if (playing) view.pause() else view.start()
-                            playing = !playing
-                        }, enabled = prepared && !failed,
-                    ) { Text(if (playing) "暂停" else "播放") }
-                    Box {
-                        TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = Color.White) }
-                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
-                            listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
-                                DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
-                            }
-                        }
-                    }
-                    TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = Color.White) }
-                }
-            }
+    DisposableEffect(outputSurface) { onDispose { outputSurface?.release() } }
+    DisposableEffect(uri) {
+        val mediaPlayer = MediaPlayer()
+        player = mediaPlayer
+        mediaPlayer.setOnPreparedListener {
+            durationMs = mediaPlayer.duration.coerceAtLeast(0)
+            prepared = true
         }
+        mediaPlayer.setOnCompletionListener {
+            if (!looping) { playing = false; positionMs = durationMs; runCatching { mediaPlayer.seekTo(0) } }
+        }
+        mediaPlayer.setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
+        try {
+            mediaPlayer.setDataSource(context, Uri.parse(uri))
+            mediaPlayer.prepareAsync()
+        } catch (_: Exception) { failed = true }
+        onDispose { runCatching { mediaPlayer.release() }; player = null }
     }
-
-    LaunchedEffect(shouldPlay, prepared) {
-        if (prepared) {
-            if (shouldPlay && videoView?.isPlaying == false) { videoView?.start(); playing = true }
-            if (!shouldPlay && videoView?.isPlaying == true) { videoView?.pause(); playing = false }
+    LaunchedEffect(player, outputSurface) {
+        if (player != null && outputSurface != null) runCatching { player?.setSurface(outputSurface) }
+    }
+    LaunchedEffect(shouldPlay, prepared, outputSurface) {
+        val mediaPlayer = player
+        if (prepared && outputSurface != null && mediaPlayer != null) {
+            if (shouldPlay) { runCatching { mediaPlayer.start() }; playing = true }
+            else { runCatching { mediaPlayer.pause() }; playing = false }
         }
     }
     LaunchedEffect(speed, looping, prepared) {
-        mediaPlayer?.let { player ->
-            player.isLooping = looping
-            runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
+        player?.let { mediaPlayer ->
+            mediaPlayer.isLooping = looping
+            runCatching { mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed) }
         }
     }
     LaunchedEffect(prepared, playing, scrubbing) {
         while (prepared && playing) {
-            if (!scrubbing) positionMs = videoView?.currentPosition?.coerceAtLeast(0) ?: positionMs
+            if (!scrubbing) positionMs = player?.currentPosition?.coerceAtLeast(0) ?: positionMs
             delay(200)
         }
     }
-    DisposableEffect(uri) { onDispose { videoView?.stopPlayback(); mediaPlayer = null } }
+
+    Box(modifier.background(Color.Black)) {
+        AndroidView(
+            factory = { viewContext ->
+                TextureView(viewContext).apply {
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { texture = surface }
+                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                            if (texture === surface) texture = null
+                            return true
+                        }
+                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                    }
+                    if (isAvailable) texture = surfaceTexture
+                }
+            },
+            update = { view -> if (view.isAvailable && texture !== view.surfaceTexture) texture = view.surfaceTexture },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp)
+                .background(Color.Black.copy(alpha = .86f)).padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+            if (failed) Text("视频无法读取或解码", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = if (scrubbing) seekPosition else positionMs.toFloat(),
+                onValueChange = { seekPosition = it; scrubbing = true },
+                onValueChangeFinished = {
+                    runCatching { player?.seekTo(seekPosition.toInt()) }
+                    positionMs = seekPosition.toInt()
+                    scrubbing = false
+                },
+                valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+                enabled = prepared && !failed,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                Text("/ ${formatMediaTime(durationMs)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.weight(1f))
+                Button(onClick = {
+                    val mediaPlayer = player ?: return@Button
+                    if (playing) runCatching { mediaPlayer.pause() } else runCatching { mediaPlayer.start() }
+                    playing = !playing
+                }, enabled = prepared && !failed && outputSurface != null) { Text(if (playing) "暂停" else "播放") }
+                Box {
+                    TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = Color.White) }
+                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                        listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
+                            DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
+                        }
+                    }
+                }
+                TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = Color.White) }
+            }
+        }
+    }
 }
 
 @Composable
@@ -2650,7 +2681,7 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
             }
             controls(
                 Color.White,
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp)
                     .background(Color.Black.copy(alpha = .82f)).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
