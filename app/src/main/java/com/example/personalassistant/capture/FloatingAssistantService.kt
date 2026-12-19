@@ -15,8 +15,11 @@ import android.content.Context
 import android.content.IntentFilter
 import android.view.KeyEvent
 import android.graphics.PixelFormat
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.webkit.CookieManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -30,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.TextUtils
@@ -363,10 +367,24 @@ class FloatingAssistantService : Service() {
                 }
                 val items = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 matches.forEach { url ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(4), 0, dp(4))
+                    }
+                    if (category == "图片" && Uri.parse(url).scheme in setOf("http", "https")) {
+                        val preview = ImageView(this).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            setBackgroundColor(0xff26364c.toInt())
+                            tag = url
+                        }
+                        row.addView(preview, LinearLayout.LayoutParams(dp(92), dp(72)).apply { rightMargin = dp(8) })
+                        loadCaptureThumbnail(url, sourceInputLink, preview)
+                    }
                     val box = CheckBox(this).apply {
                         text = if (Uri.parse(url).scheme == "file") {
                             "视频音轨 · " + Uri.parse(url).path.orEmpty().substringAfterLast('.').uppercase()
-                        } else url
+                        } else captureDisplayLabel(url, category)
                         setTextColor(Color.WHITE)
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
@@ -374,7 +392,8 @@ class FloatingAssistantService : Service() {
                     }
                     selected[url] = box
                     box.setOnCheckedChangeListener { _, _ -> if (!updatingSelection) syncSelection() }
-                    items.addView(box)
+                    row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+                    items.addView(row)
                 }
                 if (matches.isEmpty()) {
                     val message = when {
@@ -567,6 +586,47 @@ class FloatingAssistantService : Service() {
         if (name.isNotBlank() && name.endsWith(suffix) && suffix.isNotEmpty() &&
             name.length <= 80 && name.all { it.isLetterOrDigit() || it in "._-" }) return name
         return "采集-${java.util.UUID.randomUUID().toString().take(12)}$suffix"
+    }
+
+    private fun captureDisplayLabel(rawUrl: String, category: String): String {
+        val uri = Uri.parse(rawUrl)
+        val host = uri.host.orEmpty().removePrefix("www.")
+        val name = uri.lastPathSegment.orEmpty().substringBefore('?').takeIf {
+            it.length in 1..48 && it.any(Char::isLetterOrDigit)
+        }
+        return listOfNotNull(category, name ?: host.takeIf(String::isNotBlank)).joinToString(" · ")
+    }
+
+    private fun loadCaptureThumbnail(url: String, referer: String?, view: ImageView) {
+        scope.launch {
+            val bitmap = runCatching {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    connection.connectTimeout = 8_000
+                    connection.readTimeout = 8_000
+                    connection.instanceFollowRedirects = true
+                    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+                    connection.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    referer?.let { connection.setRequestProperty("Referer", it) }
+                    runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                        ?.takeIf(String::isNotBlank)?.let { connection.setRequestProperty("Cookie", it) }
+                    try {
+                        if (connection.responseCode !in 200..299) return@withContext null
+                        val bytes = connection.inputStream.use { it.readBytes() }
+                        if (bytes.isEmpty() || bytes.size > 12 * 1024 * 1024) return@withContext null
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                        val sample = maxOf(1, minOf(bounds.outWidth / 320, bounds.outHeight / 240))
+                        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+            }.getOrNull()
+            if (view.tag == url && bitmap != null) view.setImageBitmap(bitmap)
+        }
     }
 
     private fun mediaCategory(url: String): String {

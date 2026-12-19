@@ -2,6 +2,7 @@ package com.example.personalassistant.capture
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -81,6 +82,11 @@ internal suspend fun saveCapturePackage(
                         File(checkNotNull(source.path)).copyTo(file)
                     } else downloadCapture(item.url, file, item.referer)
                     check(file.isFile && file.length() > 0L) { "下载结果为空" }
+                    if (kind == "image") {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        check(bounds.outWidth > 0 && bounds.outHeight > 0) { "返回内容不是可识别的图片文件（可能只是网页链接或需要登录的页面）" }
+                    }
                 } catch (failure: Exception) {
                     throw IllegalStateException("${item.category}「${item.name}」保存失败：${failure.message ?: "读取媒体失败"}", failure)
                 }
