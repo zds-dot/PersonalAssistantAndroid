@@ -1325,6 +1325,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
                 if (indexSection == 0) {
+                if (indexCategory == AssetCategory.IMAGE.name) {
                 Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Text("图片画面索引 · 试验田", fontWeight = FontWeight.SemiBold)
@@ -1411,8 +1412,10 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     },
                     confirmButton = { TextButton(onClick = { visualIndexDialogOpen = false }) { Text("完成") } }
                 )
+                }
+                if (indexCategory != AssetCategory.VIDEO.name && indexCategory != AssetCategory.AUDIO.name) {
                 if (!embeddingInstalled) {
-                    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    if (indexCategory == AssetCategory.IMAGE.name) Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Column(Modifier.padding(14.dp)) {
                             Text("还没有安装本地向量模型", fontWeight = FontWeight.SemiBold)
                             Text("安装后，聊天时输入模糊印象（即使和原文没有一个字相同）也能按意思找到相关文本。模型完全在平板上运行，不联网。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
@@ -1467,7 +1470,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         TextButton(onClick = ::goBack) { Text("返回") }
                     }
                     // ---- On-device image OCR: read text out of screenshots so images become searchable ----
-                    Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    if (indexCategory == AssetCategory.IMAGE.name) Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         Column(Modifier.padding(12.dp)) {
                             Text("图片也能按意思搜", fontWeight = FontWeight.SemiBold)
                             Text(
@@ -1502,6 +1505,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             }
                         }
                     }
+                }
                 }
                 }
             } else if (page == "library") {
