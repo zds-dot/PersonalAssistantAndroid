@@ -47,6 +47,8 @@ class FloatingAssistantService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private val uiHandler = Handler(Looper.getMainLooper())
     private var pendingSharedLink: String? = null
+    private var pendingAutoParse = false
+    private var parseLinkAction: (() -> Unit)? = null
     private val updatePage = Runnable {
         currentPageLink.takeIf { it.isNotBlank() && linkField?.text.isNullOrBlank() }?.let { linkField?.setText(it) }
         refreshResults?.invoke()
@@ -76,11 +78,18 @@ class FloatingAssistantService : Service() {
             val link = intent.getStringExtra(EXTRA_SHARED_LINK)?.trim().orEmpty()
             if (webLink(link) != null) {
                 pendingSharedLink = link
+                pendingAutoParse = true
                 val field = linkField
                 if (expanded && field != null) {
                     field.setText(link)
                     field.setSelection(link.length)
                     pendingSharedLink = null
+                    field.post {
+                        if (pendingAutoParse) {
+                            pendingAutoParse = false
+                            parseLinkAction?.invoke()
+                        }
+                    }
                 } else if (!expanded) {
                     showPanel()
                 }
@@ -200,7 +209,7 @@ class FloatingAssistantService : Service() {
             feedback.text = message
             feedback.visibility = if (message.isBlank()) View.GONE else View.VISIBLE
         }
-        urlRow.addView(action("确认") {
+        val confirmLink: () -> Unit = {
             val value = Regex("https?://[^\\s<>，。]+", RegexOption.IGNORE_CASE)
                 .find(link.text.toString())?.value?.trimEnd(')', ',', '.')?.let(::webLink)
             if (value == null) {
@@ -289,7 +298,9 @@ class FloatingAssistantService : Service() {
                     })
                 }
             }
-        }.apply {
+        }
+        parseLinkAction = confirmLink
+        urlRow.addView(action("确认", confirmLink).apply {
             setSingleLine(true)
             setPadding(dp(4), 0, dp(4), 0)
         }, LinearLayout.LayoutParams(dp(80), dp(44)))
@@ -479,6 +490,10 @@ class FloatingAssistantService : Service() {
             collapse()
             return
         }
+        if (pendingAutoParse && link.text.isNotBlank()) {
+            pendingAutoParse = false
+            link.post { parseLinkAction?.invoke() }
+        }
         val floatingView = bubble
         val floatingLayout = bubbleParams
         if (floatingView != null && floatingLayout != null) {
@@ -598,7 +613,7 @@ class FloatingAssistantService : Service() {
         PageCaptureAccessibilityService.onAppWindowChanged = null
         lookup?.cancel()
         panel?.let { runCatching { windowManager.removeView(it) } }; panel = null
-        refreshResults = null; onPageUpdated = null; pageText = null; linkField = null; expanded = false
+        refreshResults = null; parseLinkAction = null; onPageUpdated = null; pageText = null; linkField = null; expanded = false
         if (bubble == null) showBubble()
     }
 
