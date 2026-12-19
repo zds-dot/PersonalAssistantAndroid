@@ -2341,22 +2341,24 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                                 )
                                 if (newScale <= 1f) {
                                     nextOffset = Offset.Zero
-                                } else if (viewportSize.width > 0 && viewportSize.height > 0) {
-                                    val fit = minOf(
-                                        viewportSize.width / bitmap.width.toFloat(),
-                                        viewportSize.height / bitmap.height.toFloat(),
-                                    )
-                                    val boundX = ((bitmap.width * fit * newScale - viewportSize.width) / 2f).coerceAtLeast(0f)
-                                    val boundY = ((bitmap.height * fit * newScale - viewportSize.height) / 2f).coerceAtLeast(0f)
-                                    nextOffset = Offset(
-                                        nextOffset.x.coerceIn(-boundX, boundX),
-                                        nextOffset.y.coerceIn(-boundY, boundY),
-                                    )
+                                } else {
+                                    nextOffset = clampImageOffset(bitmap, viewportSize, newScale, nextOffset)
                                 }
                                 zoomState.scale = newScale
                                 zoomState.offset = nextOffset
                             }
                             event.changes.forEach { it.consume() }
+                        } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
+                            // Once zoomed in, a one-finger drag pans around the image instead of paging.
+                            val change = pressed.first()
+                            val pan = change.position - change.previousPosition
+                            zoomState.offset = clampImageOffset(
+                                bitmap,
+                                viewportSize,
+                                zoomState.scale,
+                                zoomState.offset + pan,
+                            )
+                            change.consume()
                         } else if (pinchInProgress) {
                             // Do not let the tail of a pinch accidentally turn into a page swipe.
                             event.changes.forEach { it.consume() }
@@ -2371,6 +2373,19 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
             contentScale = androidx.compose.ui.layout.ContentScale.Fit
         )
     }
+}
+
+private fun clampImageOffset(
+    bitmap: Bitmap,
+    viewport: androidx.compose.ui.unit.IntSize,
+    scale: Float,
+    offset: Offset,
+): Offset {
+    if (viewport.width <= 0 || viewport.height <= 0) return offset
+    val fit = minOf(viewport.width / bitmap.width.toFloat(), viewport.height / bitmap.height.toFloat())
+    val boundX = ((bitmap.width * fit * scale - viewport.width) / 2f).coerceAtLeast(0f)
+    val boundY = ((bitmap.height * fit * scale - viewport.height) / 2f).coerceAtLeast(0f)
+    return Offset(offset.x.coerceIn(-boundX, boundX), offset.y.coerceIn(-boundY, boundY))
 }
 
 @Composable
