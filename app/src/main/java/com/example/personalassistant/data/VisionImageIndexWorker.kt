@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.media.MediaMetadataRetriever
 import androidx.room.Room
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
@@ -31,18 +32,21 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             val dao = database.assetDao()
             val ids = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
             val allPending = inputData.getBoolean(KEY_ALL_PENDING, false)
-            check(ids.isNotEmpty() || allPending) { "请先选择要索引的图片。" }
-            if (!allPending) check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 张试验图片。" }
+            check(ids.isNotEmpty() || allPending) { "请先选择要索引的图片或视频。" }
+            if (!allPending) check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 个图片或视频。" }
             val batch = if (allPending) dao.getPendingVisualIndexes(BATCH_SIZE) else dao.getPendingVisualIndexesForIds(ids, BATCH_SIZE)
             if (batch.isEmpty()) return@withContext Result.success(workDataOf(KEY_REMAINING to 0, KEY_DONE to ids.size))
             var completed = 0
             for (asset in batch) {
                 if (isStopped) break
                 setProgress(workDataOf(KEY_PROGRESS to completed, KEY_TOTAL to batch.size, KEY_REMAINING to dao.countPendingVisualIndexes()))
-                val jpeg = try { loadJpeg(Uri.parse(asset.uri)) } catch (e: Exception) {
-                    throw IllegalStateException("读取图片“${asset.displayName}”失败：原图可能已移动，或系统读取授权已失效。请重新扫描媒体库后重试。", e)
+                val frames = try {
+                    if (asset.category == AssetCategory.VIDEO.name) loadVideoFrames(Uri.parse(asset.uri)) else listOf(loadJpeg(Uri.parse(asset.uri)))
+                } catch (e: Exception) {
+                    throw IllegalStateException("读取媒体“${asset.displayName}”失败：源文件可能已移动，或系统读取授权已失效。请重新扫描媒体库后重试。", e)
                 }
-                val description = api.describeImageWithChannel(jpeg, channelId)
+                val description = if (asset.category == AssetCategory.VIDEO.name) api.describeVideoFramesWithChannel(frames, channelId)
+                    else api.describeImageWithChannel(frames.single(), channelId)
                 dao.updateVisualIndex(asset.id, description.take(MAX_DESCRIPTION_CHARS), System.currentTimeMillis())
                 completed++
             }
@@ -81,6 +85,22 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             if (scaled !== decoded) scaled.recycle()
             decoded.recycle()
         }
+    }
+
+    private fun loadVideoFrames(uri: Uri): List<ByteArray> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(applicationContext, uri)
+            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(1L)
+                ?: error("无法读取视频时长")
+            val count = 5
+            return (0 until count).mapNotNull { index ->
+                val timeMs = duration * index / (count - 1)
+                val frame = retriever.getScaledFrameAtTime(timeMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MAX_EDGE, MAX_EDGE) ?: return@mapNotNull null
+                try { ByteArrayOutputStream().use { out -> if (frame.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) out.toByteArray() else null } }
+                finally { frame.recycle() }
+            }.also { check(it.isNotEmpty()) { "视频中没有可读取的关键帧" } }
+        } finally { runCatching { retriever.release() } }
     }
 
     companion object {

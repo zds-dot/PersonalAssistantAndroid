@@ -42,8 +42,12 @@ fun Asset.contentIndexStatus(): ContentIndexStatus = when (category) {
             else -> ContentIndexStatus.NONE
         }
     }
+    AssetCategory.VIDEO.name ->
+        if (visualIndexedAt != null && visualIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
     AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name ->
-        if (lastIndexedAt != null && lastIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
+        if (searchableText.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
+    AssetCategory.AUDIO.name ->
+        if (searchableText.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
     else -> ContentIndexStatus.NONE
 }
 
@@ -58,10 +62,15 @@ fun categoryFor(mime: String?, name: String): AssetCategory {
         m.startsWith("video/") -> AssetCategory.VIDEO
         m.startsWith("audio/") -> AssetCategory.AUDIO
         ext == "pdf" || m == "application/pdf" -> AssetCategory.PDF
-        ext in setOf("doc", "docx", "odt") || m == "application/msword" || m.contains("wordprocessingml") -> AssetCategory.WORD
-        ext in setOf("xls", "xlsx", "ods") || m == "application/vnd.ms-excel" || m.contains("spreadsheetml") -> AssetCategory.EXCEL
-        ext in setOf("ppt", "pptx", "odp") || m == "application/vnd.ms-powerpoint" || m.contains("presentationml") -> AssetCategory.PPT
-        m.startsWith("text/") || ext in setOf("txt", "md", "rtf", "csv", "json", "xml") -> AssetCategory.TEXT
+        ext == "docx" || m.contains("wordprocessingml") -> AssetCategory.WORD
+        ext == "xlsx" || m.contains("spreadsheetml") -> AssetCategory.EXCEL
+        ext == "pptx" || m.contains("presentationml") -> AssetCategory.PPT
+        m.startsWith("text/") || ext in setOf(
+            "txt", "md", "markdown", "rtf", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "epub",
+            "log", "ini", "conf", "cfg", "yaml", "yml", "toml", "sql", "js", "jsx", "ts", "tsx", "css",
+            "java", "kt", "kts", "py", "sh", "bash", "bat", "cmd", "ps1", "properties", "srt", "vtt",
+            "ass", "sub", "tex", "org"
+        ) -> AssetCategory.TEXT
         else -> AssetCategory.OTHER
     }
 }

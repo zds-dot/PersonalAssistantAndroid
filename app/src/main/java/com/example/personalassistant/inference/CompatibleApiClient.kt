@@ -112,13 +112,20 @@ class CompatibleApiClient(context: Context) {
     fun activeImageChannel(): ApiChannel? = activeChannel()?.takeIf { channel ->
         prefs.contains("channel_secret_${channel.id}") && supportsInputModality(channel, "image") != false
     }
+    fun activeAudioChannel(): ApiChannel? = activeChannel()?.takeIf { channel ->
+        channel.protocol == ApiProtocol.OPENAI && prefs.contains("channel_secret_${channel.id}") && supportsInputModality(channel, "audio") != false
+    }
 
-    suspend fun describeImageWithChannel(jpeg: ByteArray, channelId: String): String = withContext(Dispatchers.IO) {
+    suspend fun describeImageWithChannel(jpeg: ByteArray, channelId: String): String = describeVisualFramesWithChannel(listOf(jpeg), channelId, false)
+
+    suspend fun describeVideoFramesWithChannel(frames: List<ByteArray>, channelId: String): String = describeVisualFramesWithChannel(frames, channelId, true)
+
+    private suspend fun describeVisualFramesWithChannel(frames: List<ByteArray>, channelId: String, isVideo: Boolean): String = withContext(Dispatchers.IO) {
         val channel = channels().firstOrNull { it.id == channelId }
             ?: error("图片索引使用的 API 渠道已不存在，请重新选择模型后继续")
         require(prefs.contains("channel_secret_${channel.id}")) { "当前聊天 API 渠道没有可用密钥" }
         require(supportsInputModality(channel, "image") != false) { "当前聊天模型已声明不支持图片输入；请切换到支持图片的模型后重试。" }
-        require(jpeg.isNotEmpty()) { "图片内容为空" }
+        require(frames.isNotEmpty() && frames.all { it.isNotEmpty() }) { "没有可读取的媒体画面" }
         val stored = prefs.getString("channel_secret_${channel.id}", null) ?: error("当前聊天 API 渠道没有可用密钥")
         val secret = decrypt(Base64.decode(stored, Base64.NO_WRAP))
         val base = channel.baseUrl.trimEnd('/')
@@ -126,15 +133,17 @@ class CompatibleApiClient(context: Context) {
             ApiProtocol.OPENAI -> if (base.endsWith("/v1", ignoreCase = true)) "$base/chat/completions" else "$base/v1/chat/completions"
             ApiProtocol.ANTHROPIC -> if (base.endsWith("/v1", ignoreCase = true)) "$base/messages" else "$base/v1/messages"
         }
-        val imageData = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-        val prompt = "请用简体中文描述这张图片中可见的场景、人物数量、服饰、物体、动作、颜色、环境和整体氛围，供个人图库检索。只描述画面证据，不猜身份、关系或无法确认的细节；用简洁的关键词和一两句话回答。"
+        val prompt = if (isVideo) "这些是同一段视频按时间抽取的关键帧。请用简体中文概括视频可见的场景变化、人物、动作、物体和环境，作为视频检索描述。只描述画面证据，不猜身份或无法确认的细节。"
+            else "请用简体中文描述这张图片中可见的场景、人物数量、服饰、物体、动作、颜色、环境和整体氛围，供个人图库检索。只描述画面证据，不猜身份、关系或无法确认的细节；用简洁的关键词和一两句话回答。"
         val content = org.json.JSONArray().apply {
-            if (channel.protocol == ApiProtocol.ANTHROPIC) {
-                put(JSONObject().put("type", "text").put("text", prompt))
-                put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", imageData)))
-            } else {
-                put(JSONObject().put("type", "text").put("text", prompt))
-                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageData")))
+            put(JSONObject().put("type", "text").put("text", prompt))
+            frames.forEach { frame ->
+                val imageData = Base64.encodeToString(frame, Base64.NO_WRAP)
+                if (channel.protocol == ApiProtocol.ANTHROPIC) {
+                    put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", imageData)))
+                } else {
+                    put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageData")))
+                }
             }
         }
         val body = when (channel.protocol) {
@@ -162,7 +171,7 @@ class CompatibleApiClient(context: Context) {
                 ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             check(code in 200..299) {
                 val message = runCatching { JSONObject(response).optJSONObject("error")?.optString("message") }.getOrNull()
-                "${channel.name} 图片识别失败（HTTP $code）${message?.takeIf { it.isNotBlank() }?.let { "：${it.take(180)}" }.orEmpty()}"
+                "${channel.name} ${if (isVideo) "视频" else "图片"}识别失败（HTTP $code）${message?.takeIf { it.isNotBlank() }?.let { "：${it.take(180)}" }.orEmpty()}"
             }
             val root = JSONObject(response)
             root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { error("${channel.name} 返回错误：${it.take(180)}") }
@@ -182,6 +191,15 @@ class CompatibleApiClient(context: Context) {
             }.trim()
             text.ifBlank { error("${channel.name} 返回了空图片描述") }
         } finally { connection.disconnect() }
+    }
+
+    suspend fun transcribeAudioWithChannel(audio: ByteArray, mimeType: String, name: String, format: String, channelId: String): String = withContext(Dispatchers.IO) {
+        val channel = channels().firstOrNull { it.id == channelId } ?: error("音频索引使用的聊天 API 渠道已不存在。")
+        require(channel.protocol == ApiProtocol.OPENAI) { "当前 API 协议不支持音频输入。" }
+        require(supportsInputModality(channel, "audio") != false) { "当前聊天模型已声明不支持音频输入。" }
+        require(audio.isNotEmpty() && audio.size <= 20 * 1024 * 1024) { "音频为空或超过 20 MB，暂不能转写。" }
+        val attachment = ApiAttachmentPart(name, mimeType, Base64.encodeToString(audio, Base64.NO_WRAP), "audio", "待转写音频：$name", format)
+        completeChannel(channel, "请完整转写这段音频的可辨认语音，保留人名、数字和原语言；如果没有人声，简要描述能确认的声音内容。只返回可搜索的转写文本。", 4096, emptyList(), null, false, listOf(attachment))
     }
 
     /** Expose controls only when the provider's fetched catalog declares them. */

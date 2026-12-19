@@ -38,6 +38,16 @@ class ImageTextRecognizer {
         }
     }
 
+    /** Recognizes an already-rendered page (used for scanned PDFs). */
+    suspend fun recognizeBitmap(bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+        try {
+            cleanText(recognizer.process(InputImage.fromBitmap(bitmap, 0)).await().text)
+        } catch (t: Throwable) {
+            Log.w(TAG, "OCR bitmap failed: ${t.message}")
+            ""
+        }
+    }
+
     fun close() { recognizer.close() }
 
     /** Decode with a sample size that keeps the long edge <= maxDimension, to bound memory on 7000+ images. */

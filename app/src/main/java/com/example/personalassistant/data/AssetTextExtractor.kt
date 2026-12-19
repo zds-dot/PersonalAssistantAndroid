@@ -7,12 +7,18 @@ import java.util.zip.ZipInputStream
 
 /** Extracts searchable text locally; it never sends source files to an API or uses an ML model. */
 internal object AssetTextExtractor {
-    private const val MAX_SOURCE_BYTES = 2 * 1024 * 1024
+    private const val MAX_SOURCE_BYTES = 20 * 1024 * 1024
     private const val MAX_INDEX_CHARS = 16_000
 
     fun extract(resolver: ContentResolver, uri: Uri, displayName: String): String {
         val extension = displayName.substringAfterLast('.', "").lowercase()
-        if (extension !in setOf("txt", "md", "csv", "json", "xml", "html", "htm", "rtf", "docx", "xlsx", "pptx")) return ""
+        val plainTextExtensions = setOf(
+            "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "rtf",
+            "log", "ini", "conf", "cfg", "yaml", "yml", "toml", "sql", "js", "jsx", "ts", "tsx",
+            "css", "java", "kt", "kts", "py", "sh", "bash", "bat", "cmd", "ps1", "properties",
+            "srt", "vtt", "ass", "sub", "tex", "org"
+        )
+        if (extension !in plainTextExtensions && extension !in setOf("docx", "xlsx", "pptx", "epub")) return ""
         val bytes = resolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
@@ -27,7 +33,7 @@ internal object AssetTextExtractor {
             output.toByteArray()
         } ?: return ""
 
-        val text = if (extension in setOf("docx", "xlsx", "pptx")) {
+        val text = if (extension in setOf("docx", "xlsx", "pptx", "epub")) {
             unzipXml(bytes, extension)
         } else {
             bytes.toString(Charsets.UTF_8).let { raw ->
@@ -51,6 +57,7 @@ internal object AssetTextExtractor {
                 val relevant = when (extension) {
                     "docx" -> name == "word/document.xml" || name.startsWith("word/header") || name.startsWith("word/footer")
                     "pptx" -> name.matches(Regex("ppt/slides/slide\\d+\\.xml"))
+                    "epub" -> name.endsWith(".xhtml", true) || name.endsWith(".html", true) || name.endsWith(".htm", true)
                     else -> name == "xl/sharedStrings.xml" || name.matches(Regex("xl/worksheets/sheet\\d+\\.xml"))
                 }
                 if (relevant) {
