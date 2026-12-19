@@ -11,7 +11,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -134,6 +140,55 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     val visibleFolders = folders.filter { it.parentId == currentFolderId }
     val visibleProjects = projects.filter { it.folderId == currentFolderId }
     val currentFolder = folders.firstOrNull { it.id == currentFolderId }
+    val grid = rememberLazyGridState()
+    val list = rememberLazyListState()
+    val feedback = LocalHapticFeedback.current
+    val dragSelection = Modifier.pointerInput(currentFolderId, thumbnailView, visibleFolders, visibleProjects) {
+        fun hit(x: Float, y: Float): Int? {
+            val index = if (thumbnailView) {
+                grid.layoutInfo.visibleItemsInfo.firstOrNull {
+                    x >= it.offset.x && x < it.offset.x + it.size.width &&
+                        y >= it.offset.y && y < it.offset.y + it.size.height
+                }?.index
+            } else {
+                list.layoutInfo.visibleItemsInfo.firstOrNull {
+                    y >= it.offset && y < it.offset + it.size
+                }?.index
+            }
+            return index?.minus(visibleFolders.size)?.takeIf { it in visibleProjects.indices }
+        }
+        var anchor = -1
+        var last = -1
+        var removing = false
+        val selection = linkedSetOf<String>()
+        fun extend(end: Int) {
+            if (anchor < 0 || last == end) return
+            val start = if (last < 0) anchor else last
+            for (index in minOf(start, end)..maxOf(start, end)) {
+                val id = visibleProjects[index].id
+                if (removing) selection.remove(id) else selection.add(id)
+            }
+            last = end
+            selectedIds = selection.toList()
+        }
+        detectDragGesturesAfterLongPress(
+            onDragStart = { point ->
+                anchor = hit(point.x, point.y) ?: -1
+                if (anchor >= 0) {
+                    selection.clear()
+                    selection.addAll(selectedIds)
+                    removing = visibleProjects[anchor].id in selection
+                    last = -1
+                    selecting = true
+                    extend(anchor)
+                    feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            },
+            onDrag = { change, _ ->
+                hit(change.position.x, change.position.y)?.let { extend(it) }
+            }
+        )
+    }
 
     fun open(project: PackageProject) {
         context.startActivity(Intent(context, PackageCanvasActivity::class.java)
@@ -185,8 +240,9 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 }
             } else if (thumbnailView) {
                 LazyVerticalGrid(
+                    state = grid,
                     columns = GridCells.Adaptive(minSize = 160.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxWidth().weight(1f).then(dragSelection),
                     contentPadding = PaddingValues(vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -200,7 +256,6 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     gridItems(visibleProjects, key = { "project-${it.id}" }) { project ->
                         ProjectTile(project, directory, selecting, project.id in selectedIds,
                             onOpen = { if (selecting) toggle(project.id) else open(project) },
-                            onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
                             onRename = { name = project.name; editing = project.id },
                             onDelete = { pendingDelete = listOf(project.id) },
                             onCheck = { toggle(project.id) })
@@ -208,7 +263,8 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    state = list,
+                    modifier = Modifier.fillMaxWidth().weight(1f).then(dragSelection),
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -221,7 +277,6 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     items(visibleProjects, key = { "project-${it.id}" }) { project ->
                         ProjectRow(project, selecting, project.id in selectedIds,
                             onOpen = { if (selecting) toggle(project.id) else open(project) },
-                            onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
                             onRename = { name = project.name; editing = project.id },
                             onDelete = { pendingDelete = listOf(project.id) },
                             onCheck = { toggle(project.id) })
@@ -389,12 +444,12 @@ private fun FolderMenu(expanded: Boolean, onExpanded: (Boolean) -> Unit, onRenam
 @Composable
 private fun ProjectRow(
     project: PackageProject, selecting: Boolean, checked: Boolean,
-    onOpen: () -> Unit, onLongClick: () -> Unit, onRename: () -> Unit,
+    onOpen: () -> Unit, onRename: () -> Unit,
     onDelete: () -> Unit, onCheck: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onLongClick = onLongClick)
+        Row(Modifier.fillMaxWidth().clickable(onClick = onOpen)
             .padding(start = 16.dp, end = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) Checkbox(checked, onCheckedChange = { onCheck() }) else Icon(Icons.Default.FolderOpen, null)
             Text(project.name, Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -407,7 +462,7 @@ private fun ProjectRow(
 @Composable
 private fun ProjectTile(
     project: PackageProject, directory: PackageDirectory, selecting: Boolean, checked: Boolean,
-    onOpen: () -> Unit, onLongClick: () -> Unit, onRename: () -> Unit,
+    onOpen: () -> Unit, onRename: () -> Unit,
     onDelete: () -> Unit, onCheck: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -427,7 +482,7 @@ private fun ProjectTile(
     }
     var menuOpen by remember { mutableStateOf(false) }
     Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.combinedClickable(onClick = onOpen, onLongClick = onLongClick).padding(10.dp)) {
+        Column(Modifier.clickable(onClick = onOpen).padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(project.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 if (selecting) Checkbox(checked, onCheckedChange = { onCheck() })
