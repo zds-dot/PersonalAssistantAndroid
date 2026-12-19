@@ -2351,7 +2351,7 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                         } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
                             // Once zoomed in, a one-finger drag pans around the image instead of paging.
                             val change = pressed.first()
-                            val pan = change.position - change.previousPosition
+                            val pan = (change.position - change.previousPosition) * 1.4f
                             zoomState.offset = clampImageOffset(
                                 bitmap,
                                 viewportSize,
