@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.onSizeChanged
@@ -110,17 +111,24 @@ import com.example.personalassistant.data.*
 import com.example.personalassistant.semantic.EmbeddingModelInstaller
 import com.example.personalassistant.semantic.OnnxEmbeddingEngine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.widget.VideoView
 import android.widget.MediaController
 import android.view.ViewGroup
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.exp
+import kotlin.math.sqrt
 
 private data class ChatMessage(val text: String, val fromUser: Boolean, val assets: List<Asset> = emptyList())
 private class ImageZoomState {
@@ -2194,10 +2202,17 @@ private fun AssetCollectionViewer(
                         }
                         AssetCategory.VIDEO.name -> VideoPreview(
                             asset.uri,
-                            modifier = Modifier.fillMaxWidth(0.96f).aspectRatio(16f / 9f),
+                            modifier = Modifier.fillMaxSize(),
                             shouldPlay = pager.currentPage == index,
+                            showCustomControls = true,
+                            title = asset.userLabel ?: asset.displayName,
                         )
-                        AssetCategory.AUDIO.name -> AudioPreview(asset.uri)
+                        AssetCategory.AUDIO.name -> AudioPreview(
+                            asset.uri,
+                            modifier = Modifier.fillMaxSize(),
+                            fullScreen = true,
+                            title = asset.userLabel ?: asset.displayName,
+                        )
                         else -> Column(
                             Modifier.fillMaxWidth().padding(32.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2220,7 +2235,7 @@ private fun AssetCollectionViewer(
                 Text("$scopeLabel · ${pager.currentPage + 1} / ${assets.size}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
             }
             val current = assets.getOrNull(pager.currentPage)
-            if (current != null) {
+            if (current != null && current.category != AssetCategory.VIDEO.name && current.category != AssetCategory.AUDIO.name) {
                 Column(
                     Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding()
                         .background(Color.Black.copy(alpha = .72f)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2312,9 +2327,13 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                 transformOrigin = TransformOrigin.Center
             }
             .pointerInput(asset.uri, bitmap, viewportSize, zoomState) {
+                val flingScope = CoroutineScope(currentCoroutineContext())
+                var flingJob: Job? = null
                 awaitEachGesture {
+                    flingJob?.cancel()
                     awaitFirstDown(requireUnconsumed = false)
                     var pinchInProgress = false
+                    var velocityTracker: VelocityTracker? = null
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.filter { it.pressed }
@@ -2352,7 +2371,9 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                         } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
                             // Once zoomed in, a one-finger drag pans around the image instead of paging.
                             val change = pressed.first()
-                            val pan = (change.position - change.previousPosition) * 2.4f
+                            val tracker = velocityTracker ?: VelocityTracker().also { velocityTracker = it }
+                            tracker.addPosition(change.uptimeMillis, change.position)
+                            val pan = (change.position - change.previousPosition) * 3.5f
                             zoomState.offset = clampImageOffset(
                                 bitmap,
                                 viewportSize,
@@ -2365,6 +2386,30 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
                             event.changes.forEach { it.consume() }
                         }
                     } while (pressed.isNotEmpty())
+
+                    val trackedVelocity = velocityTracker?.calculateVelocity()
+                    if (trackedVelocity != null && zoomState.scale > 1f) {
+                        flingJob = flingScope.launch {
+                            var velocityX = trackedVelocity.x * 3.5f
+                            var velocityY = trackedVelocity.y * 3.5f
+                            var previousFrame = 0L
+                            while (velocityX * velocityX + velocityY * velocityY > 2_500f) {
+                                withFrameNanos { frameTime ->
+                                    if (previousFrame != 0L) {
+                                        val elapsed = ((frameTime - previousFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                                        val current = zoomState.offset
+                                        val attempted = current + Offset(velocityX * elapsed, velocityY * elapsed)
+                                        val clamped = clampImageOffset(bitmap, viewportSize, zoomState.scale, attempted)
+                                        zoomState.offset = clamped
+                                        val decay = exp(-5.5f * elapsed)
+                                        velocityX = if (kotlin.math.abs(clamped.x - attempted.x) > 0.5f) 0f else velocityX * decay
+                                        velocityY = if (kotlin.math.abs(clamped.y - attempted.y) > 0.5f) 0f else velocityY * decay
+                                    }
+                                    previousFrame = frameTime
+                                }
+                            }
+                        }
+                    }
                 }
             }
         androidx.compose.foundation.Image(
@@ -2415,46 +2460,214 @@ private fun AssetPreviewDialog(asset: Asset, onDismiss: () -> Unit, onEdit: () -
 }
 
 @Composable
-private fun VideoPreview(uri: String, modifier: Modifier = Modifier.fillMaxWidth().height(220.dp), shouldPlay: Boolean = true) {
+private fun VideoPreview(
+    uri: String,
+    modifier: Modifier = Modifier.fillMaxWidth().height(220.dp),
+    shouldPlay: Boolean = true,
+    showCustomControls: Boolean = false,
+    title: String = "",
+) {
     val context = LocalContext.current
     var videoView by remember(uri) { mutableStateOf<VideoView?>(null) }
-    AndroidView(factory = { viewContext ->
-        VideoView(viewContext).apply {
-            val controls = MediaController(viewContext).also { it.setAnchorView(this) }
-            setMediaController(controls)
-            setVideoURI(Uri.parse(uri))
-            setOnPreparedListener { if (shouldPlay) start() }
-            videoView = this
+    var mediaPlayer by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
+    var prepared by remember(uri) { mutableStateOf(false) }
+    var playing by remember(uri) { mutableStateOf(false) }
+    var failed by remember(uri) { mutableStateOf(false) }
+    var durationMs by remember(uri) { mutableIntStateOf(0) }
+    var positionMs by remember(uri) { mutableIntStateOf(0) }
+    var scrubbing by remember(uri) { mutableStateOf(false) }
+    var seekPosition by remember(uri) { mutableFloatStateOf(0f) }
+    var speed by remember(uri) { mutableFloatStateOf(1f) }
+    var looping by remember(uri) { mutableStateOf(false) }
+    var showSpeedMenu by remember(uri) { mutableStateOf(false) }
+
+    Box(modifier.background(Color.Black)) {
+        AndroidView(factory = { viewContext ->
+            VideoView(viewContext).apply {
+                setBackgroundColor(android.graphics.Color.BLACK)
+                if (showCustomControls) {
+                    setMediaController(null)
+                } else {
+                    val controls = MediaController(viewContext).also { it.setAnchorView(this) }
+                    setMediaController(controls)
+                }
+                setOnPreparedListener { player ->
+                    mediaPlayer = player
+                    durationMs = player.duration.coerceAtLeast(0)
+                    prepared = true
+                }
+                setOnCompletionListener { player ->
+                    if (!looping) { playing = false; positionMs = player.duration.coerceAtLeast(0) }
+                }
+                setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
+                videoView = this
+                setVideoURI(Uri.parse(uri))
+            }
+        }, modifier = Modifier.fillMaxSize())
+
+        if (showCustomControls) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                    .background(Color.Black.copy(alpha = .82f)).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (title.isNotBlank()) Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                if (failed) Text("视频无法播放", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = if (scrubbing) seekPosition else positionMs.toFloat(),
+                    onValueChange = { seekPosition = it; scrubbing = true },
+                    onValueChangeFinished = {
+                        videoView?.seekTo(seekPosition.toInt())
+                        positionMs = seekPosition.toInt()
+                        scrubbing = false
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+                    enabled = prepared && !failed,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    Text("/ ${formatMediaTime(durationMs)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            val view = videoView ?: return@Button
+                            if (playing) view.pause() else view.start()
+                            playing = !playing
+                        }, enabled = prepared && !failed,
+                    ) { Text(if (playing) "暂停" else "播放") }
+                    Box {
+                        TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = Color.White) }
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
+                                DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
+                            }
+                        }
+                    }
+                    TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = Color.White) }
+                }
+            }
         }
-    }, modifier = modifier)
-    LaunchedEffect(shouldPlay) {
-        videoView?.let { view -> if (shouldPlay) view.start() else view.pause() }
     }
-    DisposableEffect(uri) { onDispose { videoView?.stopPlayback() } }
+
+    LaunchedEffect(shouldPlay, prepared) {
+        if (prepared) {
+            if (shouldPlay && videoView?.isPlaying == false) { videoView?.start(); playing = true }
+            if (!shouldPlay && videoView?.isPlaying == true) { videoView?.pause(); playing = false }
+        }
+    }
+    LaunchedEffect(speed, looping, prepared) {
+        mediaPlayer?.let { player ->
+            player.isLooping = looping
+            runCatching { player.playbackParams = player.playbackParams.setSpeed(speed) }
+        }
+    }
+    LaunchedEffect(prepared, playing, scrubbing) {
+        while (prepared && playing) {
+            if (!scrubbing) positionMs = videoView?.currentPosition?.coerceAtLeast(0) ?: positionMs
+            delay(200)
+        }
+    }
+    DisposableEffect(uri) { onDispose { videoView?.stopPlayback(); mediaPlayer = null } }
 }
 
 @Composable
-private fun AudioPreview(uri: String) {
+private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen: Boolean = false, title: String = "") {
     val context = LocalContext.current
     var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(uri) { mutableStateOf(false) }
     var playing by remember(uri) { mutableStateOf(false) }
     var failed by remember(uri) { mutableStateOf(false) }
+    var durationMs by remember(uri) { mutableIntStateOf(0) }
+    var positionMs by remember(uri) { mutableIntStateOf(0) }
+    var scrubbing by remember(uri) { mutableStateOf(false) }
+    var seekPosition by remember(uri) { mutableFloatStateOf(0f) }
+    var speed by remember(uri) { mutableFloatStateOf(1f) }
+    var looping by remember(uri) { mutableStateOf(false) }
+    var showSpeedMenu by remember(uri) { mutableStateOf(false) }
     DisposableEffect(uri) {
         val mediaPlayer = MediaPlayer()
         player = mediaPlayer
-        mediaPlayer.setOnPreparedListener { prepared = true }
+        mediaPlayer.setOnPreparedListener { prepared = true; durationMs = mediaPlayer.duration.coerceAtLeast(0) }
         mediaPlayer.setOnCompletionListener { playing = false; runCatching { mediaPlayer.seekTo(0) } }
         mediaPlayer.setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
         try { mediaPlayer.setDataSource(context, Uri.parse(uri)); mediaPlayer.prepareAsync() } catch (_: Exception) { failed = true }
         onDispose { runCatching { mediaPlayer.release() }; player = null }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
-        Button(onClick = { if (playing) player?.pause() else player?.start(); playing = !playing }, enabled = prepared && !failed) { Text(if (playing) "暂停" else "播放") }
-        if (!prepared && !failed) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-        if (failed) Text("此音频无法在应用内播放", style = MaterialTheme.typography.bodySmall)
+    LaunchedEffect(prepared, playing, scrubbing) {
+        while (prepared && playing) {
+            if (!scrubbing) positionMs = player?.currentPosition?.coerceAtLeast(0) ?: positionMs
+            delay(200)
+        }
     }
+    LaunchedEffect(speed, looping, prepared) {
+        player?.let { mediaPlayer ->
+            mediaPlayer.isLooping = looping
+            runCatching { mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed) }
+        }
+    }
+    @Composable
+    fun controls(contentColor: Color, controlModifier: Modifier) {
+        Column(controlModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (title.isNotBlank()) Text(title, color = contentColor, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+            if (failed) Text("此音频无法在应用内播放", color = contentColor, style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = if (scrubbing) seekPosition else positionMs.toFloat(),
+                onValueChange = { seekPosition = it; scrubbing = true },
+                onValueChangeFinished = {
+                    player?.seekTo(seekPosition.toInt())
+                    positionMs = seekPosition.toInt()
+                    scrubbing = false
+                },
+                valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+                enabled = prepared && !failed,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = contentColor, style = MaterialTheme.typography.labelSmall)
+                Text("/ ${formatMediaTime(durationMs)}", color = contentColor, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.weight(1f))
+                Button(onClick = {
+                    if (playing) player?.pause() else player?.start()
+                    playing = !playing
+                }, enabled = prepared && !failed) { Text(if (playing) "暂停" else "播放") }
+                Box {
+                    TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = contentColor) }
+                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                        listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
+                            DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
+                        }
+                    }
+                }
+                TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = contentColor) }
+            }
+        }
+    }
+    if (fullScreen) {
+        Box(modifier.fillMaxSize().background(Color.Black)) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.AudioFile, null, tint = Color.White, modifier = Modifier.size(76.dp))
+                if (title.isNotBlank()) Text(title, color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleMedium)
+                if (!prepared && !failed) CircularProgressIndicator(modifier = Modifier.padding(12.dp).size(22.dp), color = Color.White, strokeWidth = 2.dp)
+            }
+            controls(
+                Color.White,
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                    .background(Color.Black.copy(alpha = .82f)).padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+    } else {
+        Column(modifier.fillMaxWidth().padding(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.AudioFile, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                if (!prepared && !failed) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            }
+            controls(MaterialTheme.colorScheme.onSurface, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+private fun formatMediaTime(milliseconds: Int): String {
+    val seconds = (milliseconds.coerceAtLeast(0) / 1000)
+    return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
 private fun AssetCategory.label() = when (this) { AssetCategory.IMAGE -> "图片"; AssetCategory.VIDEO -> "视频"; AssetCategory.AUDIO -> "音频"; AssetCategory.TEXT -> "文本 / TXT"; AssetCategory.WORD -> "Word · DOC / DOCX"; AssetCategory.EXCEL -> "Excel"; AssetCategory.PPT -> "PPT"; AssetCategory.PDF -> "PDF"; AssetCategory.OTHER -> "其他" }
