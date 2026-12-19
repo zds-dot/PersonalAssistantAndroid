@@ -110,17 +110,19 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
         try {
             withContext(Dispatchers.IO) {
                 // Headings marked as 大目录 / 小目录 in the TXT editor become table-of-contents entries.
-                val editorHeadings = runCatching {
+                val editorHeadings: Map<String, String> = runCatching {
                     val file = File(File(context.filesDir, "txt_formats"), "${asset.id}.json")
-                    if (!file.exists()) emptySet() else {
+                    if (!file.exists()) emptyMap() else {
                         val array = org.json.JSONObject(file.readText(Charsets.UTF_8)).optJSONArray("headings")
-                        buildSet {
+                        buildMap {
                             if (array != null) for (i in 0 until array.length()) {
-                                array.optJSONObject(i)?.optString("t")?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                                val item = array.optJSONObject(i) ?: continue
+                                val title = item.optString("t").trim()
+                                if (title.isNotEmpty()) put(title, item.optString("l"))
                             }
                         }
                     }
-                }.getOrDefault(emptySet())
+                }.getOrDefault(emptyMap())
                 val cache = File.createTempFile("reader-", ".txt", context.cacheDir)
                 cacheFile = cache
                 val input = context.contentResolver.openInputStream(Uri.parse(asset.uri))?.buffered()
@@ -157,15 +159,16 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                 block.forEachIndexed { index, char ->
                                     if (char == '\n') {
                                         val heading = line.toString().trim()
-                                        if (heading.isNotEmpty() && heading in editorHeadings && heading.length <= 120) {
-                                            editorToc += ReaderTocEntry(lineStart, heading)
+                                        if (heading.isNotEmpty() && editorHeadings.containsKey(heading) && heading.length <= 120) {
+                                            // 小目录 (h2) is indented under 大目录 (h1) in the table of contents.
+                                            editorToc += ReaderTocEntry(lineStart, if (editorHeadings[heading] == "h2") "　　$heading" else heading)
                                         }
                                         if (lineStart >= 256_000 && laterHeadings.size < 500 && heading.length <= 80 && readerChapter.matches(heading)) {
                                             laterHeadings += ReaderTocEntry(lineStart, heading)
                                         }
                                         line.clear()
                                         lineStart = position + index + 1
-                                    } else if (line.length <= 80) {
+                                    } else if (line.length <= 160) {
                                         line.append(char)
                                     }
                                 }
@@ -180,8 +183,8 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                             // A heading on the very last line has no trailing newline; still pick it up.
                             run {
                                 val lastLine = line.toString().trim()
-                                if (lastLine.isNotEmpty() && lastLine in editorHeadings && lastLine.length <= 120) {
-                                    editorToc += ReaderTocEntry(lineStart, lastLine)
+                                if (lastLine.isNotEmpty() && editorHeadings.containsKey(lastLine) && lastLine.length <= 120) {
+                                    editorToc += ReaderTocEntry(lineStart, if (editorHeadings[lastLine] == "h2") "　　$lastLine" else lastLine)
                                 }
                             }
                             val contents = (editorToc + readContents(prefix.toString()) + laterHeadings).distinctBy { it.index }.sortedBy { it.index }

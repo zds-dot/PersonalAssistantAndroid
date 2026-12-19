@@ -103,7 +103,7 @@ internal fun TxtEditorScreen(
         // Tapping a native toolbar button takes focus away from the WebView, so restore the last
         // in-editor selection before running the command.
         view.evaluateJavascript(
-            "(function(){var e=document.getElementById('editor'); if(!e) return; e.focus(); var s=window.getSelection(); if(window.__savedRange&&s){try{s.removeAllRanges(); s.addRange(window.__savedRange);}catch(_){}} document.execCommand('$command', false, $argJs); var ns=window.getSelection(); if(ns&&ns.rangeCount>0&&e.contains(ns.anchorNode)){window.__savedRange=ns.getRangeAt(0).cloneRange();}})()",
+            "(function(){var e=document.getElementById('editor')||document.body; e.focus(); var s=window.getSelection(); if(window.__savedRange&&s){try{s.removeAllRanges(); s.addRange(window.__savedRange);}catch(_){}} document.execCommand('$command', false, $argJs); var ns=window.getSelection(); if(ns&&ns.rangeCount>0&&e.contains(ns.anchorNode)){window.__savedRange=ns.getRangeAt(0).cloneRange();}})()",
             null,
         )
         if (markDirty) dirty = true
@@ -134,7 +134,7 @@ internal fun TxtEditorScreen(
         }
         val view = webView ?: return
         view.evaluateJavascript(
-            "(function(){var e=document.getElementById('editor'); if(!e) return; e.focus(); var s=window.getSelection(); if(window.__savedRange&&s){try{s.removeAllRanges(); s.addRange(window.__savedRange);}catch(_){}} document.execCommand('insertText', false, ${JSONObject.quote(text)});})()",
+            "(function(){var e=document.getElementById('editor')||document.body; e.focus(); var s=window.getSelection(); if(window.__savedRange&&s){try{s.removeAllRanges(); s.addRange(window.__savedRange);}catch(_){}} document.execCommand('insertText', false, ${JSONObject.quote(text)});})()",
             null,
         )
         dirty = true
@@ -179,6 +179,20 @@ internal fun TxtEditorScreen(
         }
     }
 
+    /**
+     * Converts the paragraph(s) touched by the current selection into h1 (大目录), h2 (小目录) or div (正文).
+     * Done by editing the block elements directly instead of execCommand("formatBlock"), which on WebView can
+     * rewrite the editing host itself and lose the #editor node.
+     */
+    fun applyBlockFormat(tag: String) {
+        val view = webView ?: return
+        view.evaluateJavascript(
+            "(function(){var e=document.getElementById('editor')||document.body; var s=window.getSelection(); if(window.__savedRange&&s){try{s.removeAllRanges(); s.addRange(window.__savedRange);}catch(_){}} s=window.getSelection(); if(!s||s.rangeCount===0) return; var r=s.getRangeAt(0); var kids=Array.prototype.slice.call(e.childNodes); for(var i=0;i<kids.length;i++){var n=kids[i]; if(n.nodeType===3 && n.textContent.trim().length>0){var w=document.createElement('div'); e.replaceChild(w,n); w.appendChild(n);}} var blocks=[]; var ch=e.children; if(r.collapsed){ var blk=null; if(r.startContainer===e){ blk=ch[Math.min(r.startOffset,ch.length-1)]||null; } else { var cur=r.startContainer; while(cur&&cur.parentNode!==e){ cur=cur.parentNode; } blk=(cur&&cur.parentNode===e)?cur:null; } if(blk) blocks.push(blk); } else { for(var i=0;i<ch.length;i++){ if(r.intersectsNode(ch[i])) blocks.push(ch[i]); } if(blocks.length>1){ var sb=blocks[0], eb=blocks[blocks.length-1]; if(sb.contains(r.startContainer)&&r.startContainer.nodeType===3&&r.startOffset>=r.startContainer.textContent.length) blocks.shift(); if(blocks.length>1&&eb.contains(r.endContainer)&&r.endContainer.nodeType===3&&r.endOffset===0) blocks.pop(); } } if(blocks.length===0){ if(ch.length===0) return; blocks.push(ch[0]); } var first=null,last=null; blocks.forEach(function(b){ if(b.tagName.toLowerCase()===tag){ if(!first) first=b; last=b; return; } var t=document.createElement(tag); t.innerHTML=b.innerHTML||'<br>'; b.parentNode.replaceChild(t,b); if(!first) first=t; last=t; }); try{ var nr=document.createRange(); nr.setStartBefore(first); nr.setEndAfter(last); s.removeAllRanges(); s.addRange(nr); window.__savedRange=nr.cloneRange(); }catch(_){} })()",
+            null,
+        )
+        dirty = true
+    }
+
     fun save() {
         val view = webView ?: return
         if (saving) return
@@ -186,7 +200,7 @@ internal fun TxtEditorScreen(
         // Push the payload through a JS bridge instead of evaluateJavascript's return value:
         // novels are hundreds of KB and the callback would exceed the Binder transaction limit.
         view.evaluateJavascript(
-            "(function(){try{var e=document.getElementById('editor'); if(!e){AndroidEditor.onSaveError('编辑器尚未就绪'); return;} var hs=[]; e.querySelectorAll('h1,h2').forEach(function(n){var t=(n.innerText||'').trim(); if(t) hs.push({t:t,l:n.tagName.toLowerCase()});}); AndroidEditor.onSavePayload(JSON.stringify({text:e.innerText, html:e.innerHTML, headings:hs}));}catch(err){AndroidEditor.onSaveError(String(err));}})()",
+            "(function(){try{var e=document.getElementById('editor')||document.body; var hs=[]; e.querySelectorAll('h1,h2').forEach(function(n){var t=(n.innerText||'').trim(); if(t) hs.push({t:t,l:n.tagName.toLowerCase()});}); var text=e.innerText||e.textContent||''; AndroidEditor.onSavePayload(JSON.stringify({text:text, html:e.innerHTML, headings:hs}));}catch(err){AndroidEditor.onSaveError(String(err));}})()",
             null,
         )
     }
@@ -213,7 +227,7 @@ internal fun TxtEditorScreen(
             delay(1200)
             val view = webView ?: break
             view.evaluateJavascript(
-                "(function(){var e=document.getElementById('editor'); if(!e || !e.innerText) return ''; return (window.__edits||0)+':'+e.innerText.length;})()",
+                "(function(){var e=document.getElementById('editor')||document.body; var t=e.innerText||''; if(!t) return ''; return (window.__edits||0)+':'+t.length;})()",
             ) { raw ->
                 val value = decodeJsString(raw).orEmpty()
                 val parts = value.split(":")
@@ -286,8 +300,8 @@ internal fun TxtEditorScreen(
                                         override fun onPageFinished(view: WebView, url: String?) {
                                             view.requestFocus()
                                             view.evaluateJavascript(
-                                                "document.getElementById('editor').addEventListener('input', function(){ window.__edits=(window.__edits||0)+1; });" +
-                                                    "document.addEventListener('selectionchange', function(){ var e=document.getElementById('editor'); var s=window.getSelection(); if(e&&s&&s.rangeCount>0&&e.contains(s.anchorNode)){ window.__savedRange=s.getRangeAt(0).cloneRange(); } });",
+                                                "document.addEventListener('input', function(){ window.__edits=(window.__edits||0)+1; }, true);" +
+                                                    "document.addEventListener('selectionchange', function(){ var e=document.getElementById('editor')||document.body; var s=window.getSelection(); if(e&&s&&s.rangeCount>0&&e.contains(s.anchorNode)){ window.__savedRange=s.getRangeAt(0).cloneRange(); } });",
                                                 null,
                                             )
                                             loading = false
@@ -323,9 +337,9 @@ internal fun TxtEditorScreen(
                                 runEditorCommand("fontSize", level.toString())
                             }
                             EditorToolButton("清除格式") { runEditorCommand("removeFormat") }
-                            EditorToolButton("大目录") { runEditorCommand("formatBlock", "h1") }
-                            EditorToolButton("小目录") { runEditorCommand("formatBlock", "h2") }
-                            EditorToolButton("正文") { runEditorCommand("formatBlock", "div") }
+                            EditorToolButton("大目录") { applyBlockFormat("h1") }
+                            EditorToolButton("小目录") { applyBlockFormat("h2") }
+                            EditorToolButton("正文") { applyBlockFormat("div") }
                         }
                         Spacer(Modifier.height(6.dp))
                         Row(
@@ -492,8 +506,9 @@ private fun decodeTxtBytes(bytes: ByteArray): String {
     val charset: Charset = run {
         val sample = bytes.copyOf(sampleSize)
         val strict = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-        val ok = runCatching { strict.decode(ByteBuffer.wrap(sample), CharBuffer.allocate(sampleSize + 4), sampleSize < bytes.size) }.isSuccess
-        if (ok) Charsets.UTF_8 else Charset.forName("GB18030")
+        // decode(in, out, endOfInput) reports malformed input through CoderResult instead of throwing.
+        val result = runCatching { strict.decode(ByteBuffer.wrap(sample), CharBuffer.allocate(sampleSize + 4), sampleSize < bytes.size) }.getOrNull()
+        if (result != null && !result.isError) Charsets.UTF_8 else Charset.forName("GB18030")
     }
     return String(bytes, charset)
 }
@@ -510,8 +525,8 @@ private fun buildEditorHtml(text: String): String {
 html,body{margin:0;padding:0;background:#F3F0E5;-webkit-text-size-adjust:100%;}
 #editor{min-height:100vh;box-sizing:border-box;padding:16px 20px 48px;font-family:sans-serif;font-size:${EDITOR_BASE_FONT_PX}px;line-height:1.85;color:#302D27;outline:none;white-space:pre-wrap;word-break:break-word;}
 #editor div{margin:0;}
-#editor h1{font-size:1.55em;font-weight:700;line-height:1.45;margin:16px 0 8px;}
-#editor h2{font-size:1.28em;font-weight:700;line-height:1.5;margin:12px 0 6px;}
+#editor h1{font-size:1.7em;font-weight:700;line-height:1.45;margin:18px 0 10px;}
+#editor h2{font-size:1.35em;font-weight:700;line-height:1.5;margin:14px 0 8px;}
 #editor font[size="1"]{font-size:12px;}
 #editor font[size="2"]{font-size:15px;}
 #editor font[size="3"]{font-size:18px;}
