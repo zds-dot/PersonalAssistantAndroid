@@ -600,6 +600,13 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var imageOcrActive by remember { mutableStateOf(false) }
     var visionIndexActive by remember { mutableStateOf(false) }
     var audioIndexActive by remember { mutableStateOf(false) }
+    var batchIndexIds by remember { mutableStateOf<List<Long>>(emptyList()) }
+    var batchIndexTotal by remember { mutableIntStateOf(0) }
+    var batchIndexDone by remember { mutableIntStateOf(0) }
+    var batchIndexMessage by remember { mutableStateOf("") }
+    var batchIndexTextActive by remember { mutableStateOf(false) }
+    var batchIndexTracksVisual by remember { mutableStateOf(false) }
+    var batchIndexTracksAudio by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
     var query by remember { mutableStateOf("") }
     val selectedChatAttachments = remember { androidx.compose.runtime.mutableStateListOf<ChatAttachment>() }
@@ -760,6 +767,42 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             visionIndexActive = states.second.first
             audioIndexActive = states.second.second
             delay(1000)
+        }
+    }
+    LaunchedEffect(batchIndexIds, batchIndexTotal, batchIndexTracksVisual, batchIndexTracksAudio) {
+        if (batchIndexIds.isEmpty() || batchIndexTotal <= 0) return@LaunchedEffect
+        val manager = WorkManager.getInstance(context)
+        var idleRounds = 0
+        while (batchIndexDone < batchIndexTotal) {
+            delay(800)
+            val current = withContext(Dispatchers.IO) { repository.assetDao.getMany(batchIndexIds) }
+            val done = current.sumOf { asset ->
+                val indexed = { at: Long? -> at != null && at >= asset.modifiedAt }
+                when (asset.category) {
+                    AssetCategory.IMAGE.name -> (if (indexed(asset.lastIndexedAt)) 1 else 0) +
+                        (if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0)
+                    AssetCategory.VIDEO.name -> if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0
+                    AssetCategory.AUDIO.name -> if (batchIndexTracksAudio && indexed(asset.lastIndexedAt)) 1 else 0
+                    in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) ->
+                        if (indexed(asset.lastIndexedAt)) 1 else 0
+                    else -> 0
+                }
+            }.coerceAtMost(batchIndexTotal)
+            batchIndexDone = done
+            if (done >= batchIndexTotal) {
+                batchIndexMessage = "本批索引完成"
+                break
+            }
+            val active = withContext(Dispatchers.IO) {
+                listOf(ImageOcrWorker.UNIQUE_WORK, VisionImageIndexWorker.UNIQUE_WORK, AudioTranscriptionIndexWorker.UNIQUE_WORK)
+                    .any { name -> runCatching { manager.getWorkInfosForUniqueWork(name).get() }.getOrDefault(emptyList())
+                        .any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.BLOCKED } }
+            }
+            if (!active && !batchIndexTextActive) idleRounds++ else idleRounds = 0
+            if (idleRounds >= 4) {
+                batchIndexMessage = "本批已停止，仍有项目未完成；可重新选择后重试"
+                break
+            }
         }
     }
     var sort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(BrowseSort.RECENT) }
@@ -947,8 +990,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 val n = repository.scanAuthorizedMedia { progress ->
                     withContext(Dispatchers.Main) { scanProgress = progress }
                 }
+                val sharedScanned = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()
+                val sharedAdded = if (sharedScanned) repository.scanSharedDocuments { progress ->
+                    withContext(Dispatchers.Main) { scanProgress = progress }
+                } else 0
+                if (sharedScanned) {
+                    repository.indexPendingTextAssets()
+                    SemanticIndexWorker.enqueue(context)
+                }
                 ImageIndexScheduler.enqueue(context)
-                status = "扫描完成，已同步 $n 项"
+                status = if (sharedScanned) "全类型扫描完成：媒体 $n 项，共享文件新增 $sharedAdded 项；文本和 PDF 提取已开始"
+                    else "媒体扫描完成 $n 项；共享文档尚未扫描，请先开启共享存储访问"
             } catch (e: Exception) {
                 status = e.message ?: "媒体扫描失败"
             } finally {
@@ -966,10 +1018,12 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         if (scanning) return
         scope.launch {
             scanning = true
+            scanProgress = MediaScanProgress(0, 0, "正在准备共享存储扫描")
             val message = try {
-                val added = repository.scanSharedDocuments()
+                val added = repository.scanSharedDocuments { progress -> withContext(Dispatchers.Main) { scanProgress = progress } }
                 ImageIndexScheduler.enqueue(context)
                 repository.indexPendingTextAssets()
+                SemanticIndexWorker.enqueue(context)
                 "共享存储扫描完成，新增 $added 个文档或其他文件"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -977,6 +1031,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 "共享存储扫描未完成"
             } finally {
                 scanning = false
+                scanProgress = null
             }
             snackbarHostState.showSnackbar(message)
         }
@@ -1030,12 +1085,19 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 // Semantic (meaning-based) retrieval: catches matches that share no literal words
                 // with the query, e.g. asking about "出轨" finds a passage about "养了小三".
                 val semanticHits = if (useLocalResourceSearch && likelyResourceRequest(message) && embeddingInstalled) {
-                    runCatching { semanticSearch.search(message, 5) }.getOrDefault(emptyList())
+                    runCatching { semanticSearch.search(message, 10) }.getOrDefault(emptyList())
                 } else emptyList()
                 val semanticSnippets = semanticHits.associate { it.asset.id to it.chunkText }
+                val semanticScoreById = semanticHits.associate { it.asset.id to it.score }
+                val queryTerms = historySearchTerms(message).filterNot { it in setOf("帮我", "找一", "一下", "这个", "那个", "有没有", "记得", "之前", "内容", "资料") }
                 val found: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
+                    .sortedByDescending { asset ->
+                        val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
+                        val lexical = queryTerms.count { searchable.contains(it.lowercase()) }
+                        (semanticScoreById[asset.id] ?: 0f) * 2f + lexical.toFloat()
+                    }.take(10)
                 val semanticIds = semanticHits.map { it.asset.id }.toSet()
-                val evidence = found.take(8).mapIndexed { index, asset ->
+                val evidence = found.mapIndexed { index, asset ->
                     val snippet = semanticSnippets[asset.id]?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, message)
                     "${index + 1}. 文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；${if (asset.id in semanticIds) "语义匹配" else "关键词匹配"}；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
@@ -1049,7 +1111,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     ?: reasoningOptions.firstOrNull()
                 val reasoningEffort = selectedReasoningOption?.effort
                 val prompt = buildString {
-                    if (evidence.isNotBlank()) appendLine("本地资料候选（只包含少量本地匹配片段；若与问题不相关请忽略）：\n$evidence")
+                    if (evidence.isNotBlank()) appendLine("本地资料候选（按相关度排序，最多十条；不足十条不补凑。若与问题不相关请忽略）：\n$evidence")
                     append(message)
                 }
                 if (apiClient.activeChannel() == null) {
@@ -1130,6 +1192,16 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         val audioFiles = chosen.filter { it.category == AssetCategory.AUDIO.name }
         val textDocs = chosen.filter { it.category in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) }
         val unsupported = chosen.filter { it.category == AssetCategory.OTHER.name }
+        val imageChannelForBatch = apiClient.activeImageChannel()
+        val audioChannelForBatch = apiClient.activeAudioChannel()
+        batchIndexIds = chosen.map { it.id }
+        batchIndexTracksVisual = imageChannelForBatch != null
+        batchIndexTracksAudio = audioChannelForBatch != null
+        batchIndexTotal = images.size + (if (imageChannelForBatch != null) visualMedia.size else 0) +
+            (if (audioChannelForBatch != null) audioFiles.size else 0) + textDocs.size
+        batchIndexDone = 0
+        batchIndexTextActive = textDocs.isNotEmpty()
+        batchIndexMessage = if (batchIndexTotal > 0) "${selected?.label() ?: "当前分类"}批量索引进行中" else "所选文件没有当前可处理的索引类型"
         val notes = mutableListOf<String>()
         if (visualMedia.isNotEmpty()) {
             if (visualMedia.size > VisionImageIndexWorker.MAX_SELECTED_IMAGES) {
@@ -1137,7 +1209,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             } else {
                 val mediaIds = visualMedia.map { it.id }
                 val imageIds = images.map { it.id }
-                val imageChannel = apiClient.activeImageChannel()
+                val imageChannel = imageChannelForBatch
                 val canDescribe = imageChannel != null
                 scope.launch {
                     if (imageIds.isNotEmpty()) repository.assetDao.resetImageOcrIndexes(imageIds)
@@ -1153,15 +1225,23 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             }
         }
         if (audioFiles.isNotEmpty()) {
-            val audioChannel = apiClient.activeAudioChannel()
+            val audioChannel = audioChannelForBatch
             if (audioChannel == null) notes += "当前聊天模型未声明可用音频输入，${audioFiles.size} 个音频未加入索引"
-            else AudioTranscriptionIndexWorker.enqueue(context, audioFiles.map { it.id }, audioChannel.id)
+            else scope.launch {
+                repository.assetDao.resetAudioIndexes(audioFiles.map { it.id })
+                AudioTranscriptionIndexWorker.enqueue(context, audioFiles.map { it.id }, audioChannel.id)
+            }
         }
         if (textDocs.isNotEmpty()) {
             scope.launch {
-                val n = runCatching { repository.indexTextAssets(textDocs.map { it.id }) }.getOrDefault(0)
-                SemanticIndexWorker.enqueue(context)
-                snackbarHostState.showSnackbar("已处理 ${textDocs.size} 个文档，其中 $n 个提取到文本")
+                try {
+                    repository.assetDao.resetTextIndexes(textDocs.map { it.id })
+                    val n = runCatching { repository.indexTextAssets(textDocs.map { it.id }) }.getOrDefault(0)
+                    SemanticIndexWorker.enqueue(context)
+                    snackbarHostState.showSnackbar("已处理 ${textDocs.size} 个文档，其中 $n 个提取到文本")
+                } finally {
+                    batchIndexTextActive = false
+                }
             }
         }
         if (unsupported.isNotEmpty()) notes += "其他格式的内容提取尚未接入，${unsupported.size} 项未加入索引队列"
@@ -1410,7 +1490,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                             )
                                         }
                                         message.assets.forEach { asset ->
-                                            SearchResultRow(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
+                                            ChatResourceResultTile(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
                                         }
                                     }
                                 }
@@ -1585,7 +1665,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         Text("全部索引")
                     }
                     TextButton(onClick = { scan() }, enabled = !scanning) {
-                        Text(if (scanning) "正在扫描…" else "扫描媒体")
+                        Text(if (scanning) "正在扫描…" else "扫描全部文件")
                     }
                 }
                 if (scanning && scanProgress != null) {
@@ -1655,6 +1735,20 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
             } else {
+            if (page == "browse" && batchIndexTotal > 0) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(batchIndexMessage, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Text("$batchIndexDone / $batchIndexTotal")
+                        }
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { if (batchIndexTotal == 0) 0f else batchIndexDone.toFloat() / batchIndexTotal },
+                            modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
+                        )
+                    }
+                }
+            }
             if (page == "browse" && folders.isNotEmpty()) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (listView) 1 else 5 - densityLevel),
@@ -2358,6 +2452,28 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                 Text(asset.userLabel ?: asset.displayName, maxLines = if (compact) 1 else 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFF7F8F7)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE4E7E4)),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))
+            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                Text(asset.userLabel ?: asset.displayName, maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                Text("${categoryLabel(asset.category)} · ${asset.sourceFolder ?: "资源库"}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val preview = asset.visualDescription.ifBlank { asset.imageDescription.ifBlank { asset.searchableText } }
+                    .replace(Regex("\\s+"), " ").take(96)
+                if (preview.isNotBlank()) Text(preview, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

@@ -62,9 +62,9 @@ fun categoryFor(mime: String?, name: String): AssetCategory {
         m.startsWith("video/") -> AssetCategory.VIDEO
         m.startsWith("audio/") -> AssetCategory.AUDIO
         ext == "pdf" || m == "application/pdf" -> AssetCategory.PDF
-        ext == "docx" || m.contains("wordprocessingml") -> AssetCategory.WORD
-        ext == "xlsx" || m.contains("spreadsheetml") -> AssetCategory.EXCEL
-        ext == "pptx" || m.contains("presentationml") -> AssetCategory.PPT
+        ext in setOf("docx", "docm", "odt") || m.contains("wordprocessingml") || m.contains("opendocument.text") -> AssetCategory.WORD
+        ext in setOf("xlsx", "xlsm", "ods") || m.contains("spreadsheetml") || m.contains("opendocument.spreadsheet") -> AssetCategory.EXCEL
+        ext in setOf("pptx", "pptm", "odp") || m.contains("presentationml") || m.contains("opendocument.presentation") -> AssetCategory.PPT
         m.startsWith("text/") || ext in setOf(
             "txt", "md", "markdown", "rtf", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "epub",
             "log", "ini", "conf", "cfg", "yaml", "yml", "toml", "sql", "js", "jsx", "ts", "tsx", "css",

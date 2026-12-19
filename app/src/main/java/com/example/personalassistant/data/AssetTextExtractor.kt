@@ -18,7 +18,7 @@ internal object AssetTextExtractor {
             "css", "java", "kt", "kts", "py", "sh", "bash", "bat", "cmd", "ps1", "properties",
             "srt", "vtt", "ass", "sub", "tex", "org"
         )
-        if (extension !in plainTextExtensions && extension !in setOf("docx", "xlsx", "pptx", "epub")) return ""
+        if (extension !in plainTextExtensions && extension !in setOf("docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp", "epub")) return ""
         val bytes = resolver.openInputStream(uri)?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(16 * 1024)
@@ -33,7 +33,7 @@ internal object AssetTextExtractor {
             output.toByteArray()
         } ?: return ""
 
-        val text = if (extension in setOf("docx", "xlsx", "pptx", "epub")) {
+        val text = if (extension in setOf("docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp", "epub")) {
             unzipXml(bytes, extension)
         } else {
             bytes.toString(Charsets.UTF_8).let { raw ->
@@ -55,9 +55,10 @@ internal object AssetTextExtractor {
                 val entry = zip.nextEntry ?: break
                 val name = entry.name
                 val relevant = when (extension) {
-                    "docx" -> name == "word/document.xml" || name.startsWith("word/header") || name.startsWith("word/footer")
-                    "pptx" -> name.matches(Regex("ppt/slides/slide\\d+\\.xml"))
+                    "docx", "docm" -> name == "word/document.xml" || name.startsWith("word/header") || name.startsWith("word/footer")
+                    "pptx", "pptm" -> name.matches(Regex("ppt/slides/slide\\d+\\.xml"))
                     "epub" -> name.endsWith(".xhtml", true) || name.endsWith(".html", true) || name.endsWith(".htm", true)
+                    "odt", "ods", "odp" -> name == "content.xml"
                     else -> name == "xl/sharedStrings.xml" || name.matches(Regex("xl/worksheets/sheet\\d+\\.xml"))
                 }
                 if (relevant) {

@@ -166,7 +166,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (asset.searchableText.contains(cleaned, ignoreCase = true)) 8 else 0)
         }.filter { (_, score) -> score >= 4 }
             .sortedWith(compareByDescending<Pair<Asset, Int>> { it.second }.thenByDescending { it.first.modifiedAt })
-            .take(3).map { it.first }
+            .take(10).map { it.first }
     }
 
     suspend fun updateDetails(id: Long, name: String, note: String) {
@@ -213,21 +213,29 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         dao.updateSourceFolder(file.id, destination)
     }
 
-    suspend fun scanSharedDocuments(): Int = withContext(Dispatchers.IO) {
+    suspend fun scanSharedDocuments(onProgress: suspend (MediaScanProgress) -> Unit = {}): Int = withContext(Dispatchers.IO) {
         val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
-        var added = 0
-        for (file in root.walkTopDown().onEnter { directory ->
+        fun sharedFiles(): Sequence<java.io.File> = root.walkTopDown().onEnter { directory ->
             val relative = directory.relativeTo(root).invariantSeparatorsPath
             relative != "Android" && !directory.name.startsWith(".") && runCatching {
                 directory.canonicalFile == directory.absoluteFile
             }.getOrDefault(false)
-        }) {
+        }.filter { file ->
+            if (!file.isFile || file.name.startsWith(".") || file.canonicalFile != file.absoluteFile) return@filter false
+            val ext = file.extension.lowercase()
+            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            categoryFor(mime, file.name) !in listOf(AssetCategory.IMAGE, AssetCategory.VIDEO, AssetCategory.AUDIO)
+        }
+        onProgress(MediaScanProgress(0, 0, "正在盘点共享存储文件"))
+        val total = sharedFiles().count()
+        onProgress(MediaScanProgress(0, total, "正在扫描文本、PDF、Office 和其他文件"))
+        var added = 0
+        var scanned = 0
+        for (file in sharedFiles()) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (!file.isFile || file.name.startsWith(".") || file.canonicalFile != file.absoluteFile) continue
             val ext = file.extension.lowercase()
             val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
             val category = categoryFor(mime, file.name)
-            if (category in listOf(AssetCategory.IMAGE, AssetCategory.VIDEO, AssetCategory.AUDIO)) continue
             val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".sharedfiles", file).toString()
             val previous = dao.getByUri(uri)
             val asset = Asset(
@@ -240,7 +248,10 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             } else if (previous.sizeBytes != asset.sizeBytes || previous.modifiedAt != asset.modifiedAt) {
                 dao.upsert(previous.copy(sizeBytes = asset.sizeBytes, modifiedAt = asset.modifiedAt))
             }
+            scanned++
+            if (scanned % 50 == 0 || scanned == total) onProgress(MediaScanProgress(scanned, total, "正在扫描文本、PDF、Office 和其他文件"))
         }
+        if (total == 0) onProgress(MediaScanProgress(0, 0, "共享存储中没有可扫描的文档或其他文件"))
         added
     }
 
