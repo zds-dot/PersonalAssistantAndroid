@@ -52,11 +52,17 @@ class PackageCanvasActivity : ComponentActivity() {
         if (result.resultCode == RESULT_OK) {
             val page = result.data?.getIntExtra(PackageTextReaderActivity.EXTRA_PAGE, -1) ?: -1
             val item = result.data?.getIntExtra(PackageTextReaderActivity.EXTRA_ITEM, -1) ?: -1
-            val text = result.data?.getStringExtra(PackageTextReaderActivity.EXTRA_RESULT_TEXT)
-            if (text != null) cards.getOrNull(page)?.getOrNull(item)?.let { element ->
-                element.value = text
-                save()
-                render()
+            val path = result.data?.getStringExtra(PackageTextReaderActivity.EXTRA_RESULT_FILE)
+            val resultFile = path?.let(::File)?.let { runCatching { it.canonicalFile }.getOrNull() }
+            if (resultFile?.parentFile == cacheDir.canonicalFile) lifecycleScope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching { resultFile.readText(Charsets.UTF_8) }.getOrNull().also { resultFile.delete() }
+                }
+                if (text != null) cards.getOrNull(page)?.getOrNull(item)?.let { element ->
+                    element.value = text
+                    save()
+                    render()
+                }
             }
         }
     }
@@ -253,15 +259,29 @@ class PackageCanvasActivity : ComponentActivity() {
                     background = null
                     isLongClickable = false
                     inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    var fittingText = false
+                    val fitTextAfterPause = Runnable {
+                        if (isAttachedToWindow && !fittingText) {
+                            fittingText = true
+                            fitText(this)
+                            fittingText = false
+                        }
+                    }
                     addTextChangedListener(object : android.text.TextWatcher {
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                            element.value = s.toString()
-                            fitText(this@apply)
+                            // Don't copy the whole (possibly novel-sized) text on every keystroke.
+                            removeCallbacks(fitTextAfterPause)
+                            postDelayed(fitTextAfterPause, 140L)
                         }
                         override fun afterTextChanged(s: android.text.Editable?) = Unit
                     })
-                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitText(this) }
+                    addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                        if ((right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) && !fittingText) {
+                            removeCallbacks(fitTextAfterPause)
+                            post(fitTextAfterPause)
+                        }
+                    }
                     setOnFocusChangeListener { _, focus -> if (focus) select(element) }
                 }
                 "image" -> ImageView(this).apply {
@@ -721,6 +741,7 @@ class PackageCanvasActivity : ComponentActivity() {
         val next = cardIndex + direction
         if (next !in cards.indices) return
 
+        captureVisibleText()
         selected = null
         hideKeyboard()
         stopMusic()
@@ -732,6 +753,8 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun save() {
+        // Snapshot the visible text once when committing instead of allocating a new String on each keypress.
+        captureVisibleText()
         val data = JSONArray()
         cards.forEach { items ->
             val card = JSONArray()
@@ -742,6 +765,16 @@ class PackageCanvasActivity : ComponentActivity() {
             data.put(card)
         }
         preferences.edit().putString("cards", data.toString()).putInt("page", cardIndex).putBoolean("compact_music", true).apply()
+    }
+
+    private fun captureVisibleText() {
+        cards.getOrNull(cardIndex)?.forEachIndexed { index, element ->
+            if (element.kind == "text") {
+                val frame = canvas.getChildAt(index) as? FrameLayout
+                val editor = frame?.getChildAt(0) as? EditText
+                if (editor != null) element.value = editor.text.toString()
+            }
+        }
     }
 
     private fun restore() {

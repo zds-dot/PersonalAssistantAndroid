@@ -5,21 +5,18 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.example.personalassistant.data.Asset
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Hosts the ordinary TXT reader for a text element stored inside a package canvas. */
 class PackageTextReaderActivity : ComponentActivity() {
     private var sourceFile: File? = null
     private var finishingWithText = false
+    private var handedOffTextFile = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,19 +60,18 @@ class PackageTextReaderActivity : ComponentActivity() {
     private fun finishWithText() {
         if (finishingWithText) return
         finishingWithText = true
-        lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) { sourceFile?.takeIf { it.isFile }?.readText(Charsets.UTF_8) }
-            if (text != null) setResult(RESULT_OK, Intent().apply {
-                putExtra(EXTRA_RESULT_TEXT, text)
+        val file = sourceFile?.takeIf { it.isFile } ?: run { finish(); return }
+        handedOffTextFile = true
+        setResult(RESULT_OK, Intent().apply {
+                putExtra(EXTRA_RESULT_FILE, file.absolutePath)
                 putExtra(EXTRA_PAGE, intent.getIntExtra(EXTRA_PAGE, -1))
                 putExtra(EXTRA_ITEM, intent.getIntExtra(EXTRA_ITEM, -1))
             })
-            finish()
-        }
+        finish()
     }
 
     override fun onDestroy() {
-        sourceFile?.delete()
+        if (!handedOffTextFile) sourceFile?.delete()
         sourceFile = null
         super.onDestroy()
     }
@@ -86,6 +82,6 @@ class PackageTextReaderActivity : ComponentActivity() {
         const val EXTRA_ASSET_ID = "package_text_reader_asset_id"
         const val EXTRA_PAGE = "package_text_reader_page"
         const val EXTRA_ITEM = "package_text_reader_item"
-        const val EXTRA_RESULT_TEXT = "package_text_reader_result_text"
+        const val EXTRA_RESULT_FILE = "package_text_reader_result_file"
     }
 }
