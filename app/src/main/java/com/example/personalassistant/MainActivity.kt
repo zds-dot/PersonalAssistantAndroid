@@ -135,7 +135,13 @@ import org.json.JSONObject
 import kotlin.math.exp
 import kotlin.math.sqrt
 
-private data class ChatMessage(val text: String, val fromUser: Boolean, val assets: List<Asset> = emptyList())
+private data class ChatAttachment(val uri: String, val name: String, val mimeType: String)
+private data class ChatMessage(
+    val text: String,
+    val fromUser: Boolean,
+    val assets: List<Asset> = emptyList(),
+    val attachments: List<ChatAttachment> = emptyList(),
+)
 private class ImageZoomState {
     var scale by mutableFloatStateOf(1f)
     var offset by mutableStateOf(Offset.Zero)
@@ -149,6 +155,125 @@ private data class ChatSession(
     val updatedAt: Long,
     val messages: List<ChatMessage>,
 )
+
+private suspend fun prepareChatApiAttachments(
+    context: android.content.Context,
+    files: List<ChatAttachment>,
+    apiClient: com.example.personalassistant.inference.CompatibleApiClient,
+): List<com.example.personalassistant.inference.ApiAttachmentPart> = withContext(Dispatchers.IO) {
+    val channel = apiClient.activeChannel() ?: error("请先选择 API 渠道")
+    val output = mutableListOf<com.example.personalassistant.inference.ApiAttachmentPart>()
+    for (file in files) {
+        val uri = Uri.parse(file.uri)
+        when {
+            file.mimeType.startsWith("image/", ignoreCase = true) -> {
+                if (apiClient.supportsInputModality(channel, "image") == false) error("当前模型目录声明不支持图片输入，请切换到支持看图的模型")
+                val jpeg = readCompressedImage(context, uri, maxEdge = 1280)
+                output += com.example.personalassistant.inference.ApiAttachmentPart(
+                    name = file.name, mimeType = "image/jpeg",
+                    base64Data = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP),
+                    kind = "image", caption = "图片附件：${file.name}",
+                )
+            }
+            file.mimeType.startsWith("video/", ignoreCase = true) -> {
+                if (apiClient.supportsInputModality(channel, "image") == false) error("当前模型目录声明不支持图片输入，无法用关键帧读取视频")
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val durationMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(1L)
+                        ?: error("无法读取视频时长：${file.name}")
+                    // Chat APIs commonly accept images but not a raw video stream. Send five evenly
+                    // spaced, resized keyframes so the model can inspect the clip without huge uploads.
+                    val frameCount = 5
+                    var framesAdded = 0
+                    for (index in 0 until frameCount) {
+                        val atMs = if (frameCount == 1) 0L else durationMs * index / (frameCount - 1)
+                        val frame = retriever.getScaledFrameAtTime(
+                            atMs * 1_000L,
+                            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            1024,
+                            1024,
+                        ) ?: continue
+                        val jpeg = compressBitmap(frame, maxEdge = 1024)
+                        frame.recycle()
+                        output += com.example.personalassistant.inference.ApiAttachmentPart(
+                            name = file.name, mimeType = "image/jpeg",
+                            base64Data = android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP),
+                            kind = "image", caption = "视频附件：${file.name}，关键帧 ${index + 1}/$frameCount，约 ${atMs / 1000} 秒",
+                        )
+                        framesAdded++
+                    }
+                    if (framesAdded == 0) error("无法从视频提取可发送的画面：${file.name}")
+                } finally { runCatching { retriever.release() } }
+            }
+            file.mimeType.startsWith("audio/", ignoreCase = true) -> {
+                if (channel.protocol != com.example.personalassistant.inference.ApiProtocol.OPENAI) error("当前 API 协议不支持音频附件")
+                if (apiClient.supportsInputModality(channel, "audio") == false) error("当前模型目录声明不支持音频输入，请切换到支持听音频的模型")
+                val format = audioFormatFor(file.mimeType, file.name)
+                val size = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                require(size <= 20L * 1024 * 1024 || size < 0) { "音频附件过大（上限 20 MB）：${file.name}" }
+                val data = context.contentResolver.openInputStream(uri)?.use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= 20 * 1024 * 1024) { "音频附件过大（上限 20 MB）：${file.name}" }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                } ?: error("无法读取音频附件：${file.name}")
+                output += com.example.personalassistant.inference.ApiAttachmentPart(
+                    name = file.name, mimeType = file.mimeType,
+                    base64Data = android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP),
+                    kind = "audio", caption = "音频附件：${file.name}", audioFormat = format,
+                )
+            }
+            else -> error("聊天附件仅支持图片、视频和音频：${file.name}")
+        }
+    }
+    output
+}
+
+private fun audioFormatFor(mimeType: String, name: String): String {
+    val mime = mimeType.lowercase()
+    val extension = name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime in setOf("audio/mpeg", "audio/mp3") || extension in setOf("mp3", "mpga") -> "mp3"
+        mime in setOf("audio/wav", "audio/x-wav", "audio/wave") || extension == "wav" -> "wav"
+        mime in setOf("audio/mp4", "audio/x-m4a") || extension in setOf("m4a", "mp4") -> "m4a"
+        mime == "audio/aac" || extension == "aac" -> "aac"
+        mime in setOf("audio/ogg", "audio/opus") || extension in setOf("ogg", "opus") -> "ogg"
+        mime == "audio/webm" || extension == "webm" -> "webm"
+        else -> error("无法识别音频格式：${name.substringAfterLast('.', "未知")}。请选 MP3、WAV、M4A、AAC 或 OGG 音频。")
+    }
+}
+
+private fun readCompressedImage(context: android.content.Context, uri: Uri, maxEdge: Int): ByteArray {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "图片无法解码" }
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxEdge * 2) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+    val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: error("图片无法读取")
+    return compressBitmap(decoded, maxEdge).also { decoded.recycle() }
+}
+
+private fun compressBitmap(source: Bitmap, maxEdge: Int): ByteArray {
+    val largest = maxOf(source.width, source.height).coerceAtLeast(1)
+    val scale = minOf(1f, maxEdge.toFloat() / largest)
+    val scaled = if (scale < 1f) Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true) else source
+    val bytes = java.io.ByteArrayOutputStream().use { out ->
+        check(scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)) { "附件图片压缩失败" }
+        out.toByteArray()
+    }
+    if (scaled !== source) scaled.recycle()
+    return bytes
+}
 
 private fun decodeChatMessage(item: JSONObject): ChatMessage {
     val encodedAssets = item.optJSONArray("assets") ?: JSONArray()
@@ -184,7 +309,13 @@ private fun decodeChatMessage(item: JSONObject): ChatMessage {
             text.contains("目前未接入 DeepSeek API")
         )
     val normalizedText = if (staleSetupNotice) "" else text
-    return ChatMessage(normalizedText, isUser, assets)
+    val attachmentsJson = item.optJSONArray("attachments") ?: JSONArray()
+    val attachments = (0 until attachmentsJson.length()).mapNotNull { index ->
+        val value = attachmentsJson.optJSONObject(index) ?: return@mapNotNull null
+        val uri = value.optString("uri").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        ChatAttachment(uri, value.optString("name").ifBlank { "附件" }, value.optString("mimeType", "application/octet-stream"))
+    }
+    return ChatMessage(normalizedText, isUser, assets, attachments)
 }
 
 private fun restoreChat(context: android.content.Context): List<ChatMessage> = runCatching {
@@ -210,6 +341,10 @@ private fun encodeChat(messages: List<ChatMessage>): String = JSONArray().apply 
                     .put("imageDescription", asset.imageDescription)
                     .put("visualDescription", asset.visualDescription)
                     .put("visualIndexedAt", asset.visualIndexedAt))
+            }
+        }).put("attachments", JSONArray().apply {
+            message.attachments.forEach { file ->
+                put(JSONObject().put("uri", file.uri).put("name", file.name).put("mimeType", file.mimeType))
             }
         }))
     }
@@ -459,6 +594,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var scanning by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
     var query by remember { mutableStateOf("") }
+    val selectedChatAttachments = remember { androidx.compose.runtime.mutableStateListOf<ChatAttachment>() }
     var composerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var editAsset by remember { mutableStateOf<Asset?>(null) }
     var editName by remember { mutableStateOf("") }
@@ -635,6 +771,45 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         picker.launch(intent)
     }
+    val chatAttachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+            val uris = buildList {
+                data.clipData?.let { clip -> for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add) }
+                data.data?.let(::add)
+            }.distinct()
+            val remaining = (4 - selectedChatAttachments.size).coerceAtLeast(0)
+            uris.take(remaining).forEach { uri ->
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, data.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                val name = runCatching {
+                    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                }.getOrNull().orEmpty().ifBlank { uri.lastPathSegment ?: "附件" }
+                val mime = context.contentResolver.getType(uri)
+                    ?: when (name.substringAfterLast('.', "").lowercase()) {
+                        "jpg", "jpeg" -> "image/jpeg"; "png" -> "image/png"; "webp" -> "image/webp"; "gif" -> "image/gif"
+                        "mp4", "m4v", "mov", "webm" -> "video/mp4"
+                        "mp3", "mpga" -> "audio/mpeg"; "wav" -> "audio/wav"; "m4a" -> "audio/mp4"; "aac" -> "audio/aac"; "ogg", "opus" -> "audio/ogg"
+                        else -> "application/octet-stream"
+                    }
+                if (selectedChatAttachments.none { it.uri == uri.toString() }) {
+                    selectedChatAttachments += ChatAttachment(uri.toString(), name, mime)
+                }
+            }
+            status = when {
+                uris.isEmpty() -> "没有取得附件文件"
+                uris.size > remaining -> "最多同时添加 4 个附件，其余文件未加入"
+                else -> "已加入 ${selectedChatAttachments.size} 个待发送附件"
+            }
+        }
+    }
+    fun pickChatAttachments() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*", "audio/*"))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        chatAttachmentPicker.launch(intent)
+    }
     val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!spoken.isNullOrBlank()) voiceLauncherCallback?.invoke(spoken)
@@ -770,11 +945,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var searchHistoryInChat by remember { mutableStateOf(false) }
 
     fun sendMessage() {
-        val message = query.trim()
-        if (message.isBlank() || sending) return
+        val outgoingAttachments = selectedChatAttachments.toList()
+        val message = query.trim().ifBlank {
+            if (outgoingAttachments.isNotEmpty()) "请查看我附上的文件并总结主要内容。" else return
+        }
+        if (sending) return
         val previousConversation = chatMessages.toList()
 
-        chatMessages.add(ChatMessage(message, fromUser = true))
+        chatMessages.add(ChatMessage(message, fromUser = true, attachments = outgoingAttachments))
         query = ""
         sending = true
         activeSendJob = scope.launch {
@@ -816,6 +994,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     chatMessages.add(ChatMessage("还没有选择 API 渠道。点顶部的模型名称，进入管理渠道后添加 OpenAI 或 Anthropic 兼容接口后即可使用。", fromUser = false, assets = found))
                     return@launch
                 }
+                val preparedAttachments = if (outgoingAttachments.isEmpty()) emptyList() else
+                    prepareChatApiAttachments(context, outgoingAttachments, apiClient)
                 val replyIndex = chatMessages.size
                 chatMessages.add(ChatMessage("正在请求 ${apiClient.activeLabel()} API…", fromUser = false, assets = found))
                 val limit = responseBudget
@@ -824,7 +1004,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     history = history,
                     reasoningEffort = reasoningEffort,
                     webSearchEnabled = webSearchEnabled,
+                    attachments = preparedAttachments,
                 )
+                selectedChatAttachments.removeAll(outgoingAttachments.toSet())
                 val answer = if (limit > 0 && reply.codePointCount(0, reply.length) > limit)
                     reply.substring(0, reply.offsetByCodePoints(0, limit)) else reply
                 chatMessages[replyIndex] = ChatMessage(answer, fromUser = false, assets = found)
@@ -1109,6 +1291,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
+                                        message.attachments.forEach { file ->
+                                            Text("📎 ${file.name}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                         message.assets.forEach { asset ->
                                             SearchResultRow(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
                                         }
@@ -1119,6 +1304,19 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
             }
+            if (selectedChatAttachments.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    selectedChatAttachments.forEach { file ->
+                        AssistChip(
+                            onClick = { selectedChatAttachments.remove(file) },
+                            label = { Text("${file.name}  ×", maxLines = 1) },
+                        )
+                    }
+                }
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -1126,7 +1324,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 leadingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ChatIconHint("导入文件") {
-                            IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
+                            IconButton(onClick = { pickChatAttachments() }) { Icon(Icons.Default.AttachFile, "添加图片、视频或音频附件") }
                         }
                         ChatIconHint("语音输入") {
                             IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
@@ -1441,14 +1639,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             modifier = Modifier.fillMaxSize(),
                             leadingIcon = {
                                 Column {
-                                    IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
+                                    IconButton(onClick = { pickChatAttachments() }) { Icon(Icons.Default.AttachFile, "添加图片、视频或音频附件") }
                                     IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
                                 }
                             },
                             trailingIcon = {
-                                IconButton(enabled = sending || query.isNotBlank(), onClick = {
+                                IconButton(enabled = sending || query.isNotBlank() || selectedChatAttachments.isNotEmpty(), onClick = {
                                     if (sending) stopResponse()
-                                    else if (query.isNotBlank()) { composerExpanded = false; sendMessage() }
+                                    else if (query.isNotBlank() || selectedChatAttachments.isNotEmpty()) { composerExpanded = false; sendMessage() }
                                 }) {
                                     Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
                                 }
@@ -1459,7 +1657,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             minLines = 1,
                             maxLines = 40,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (sending) stopResponse() else if (query.isNotBlank()) { composerExpanded = false; sendMessage() } }),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (sending) stopResponse() else if (query.isNotBlank() || selectedChatAttachments.isNotEmpty()) { composerExpanded = false; sendMessage() } }),
                         )
                     }
                 }

@@ -142,6 +142,27 @@ class PackageCanvasActivity : ComponentActivity() {
         background = border(0xfafff9e6.toInt(), 0xffd4af5c.toInt(), 1)
     }
 
+    /** Read-only alternate presentation: never writes back to Element.value or the package JSON. */
+    private fun showNovelReader(element: Element) {
+        val content = TextView(this).apply {
+            text = element.value
+            textSize = 20f
+            setTextColor(0xff302617.toInt())
+            setLineSpacing(dp(5).toFloat(), 1f)
+            setPadding(dp(20), dp(18), dp(20), dp(24))
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply {
+            addView(content, FrameLayout.LayoutParams(-1, -2))
+            isFillViewport = true
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("小说阅读样式")
+            .setView(scroll)
+            .setPositiveButton("返回打包库", null)
+            .show()
+    }
+
     private fun showAdd(anchor: View, x: Float, y: Float) {
         PopupMenu(this, anchor).apply {
             listOf("文本框", "图片", "视频", "音乐").forEach(menu::add)
@@ -542,6 +563,7 @@ class PackageCanvasActivity : ComponentActivity() {
         private var lastX = 0f
         private var lastY = 0f
         private var multi = false
+        private var readerLongPress = false
         private var drag: FrameLayout? = null
         private var target: FrameLayout? = null
         private var original = RectF()
@@ -550,8 +572,18 @@ class PackageCanvasActivity : ComponentActivity() {
             if (frame != null) {
                 val element = frame.tag as Element
                 select(element)
-                original = RectF(element.area)
-                drag = frame
+                if (element.kind == "text") {
+                    readerLongPress = true
+                    PopupMenu(this@PackageCanvasActivity, frame).apply {
+                        menu.add("小说阅读样式").setOnMenuItemClickListener {
+                            showNovelReader(element)
+                            true
+                        }
+                    }.show()
+                } else {
+                    original = RectF(element.area)
+                    drag = frame
+                }
             }
         }
         private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -581,6 +613,7 @@ class PackageCanvasActivity : ComponentActivity() {
                     downX = event.x; downY = event.y
                     lastX = downX; lastY = downY
                     multi = false
+                    readerLongPress = false
                     drag = null
                     val x = (downX - panX) / zoom / canvasWidth
                     val y = (downY - panY) / zoom / canvasHeight
@@ -607,7 +640,7 @@ class PackageCanvasActivity : ComponentActivity() {
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (multi || drag != null) return true
+                    if (multi || drag != null || readerLongPress) return true
                     val dx = abs(event.x - downX)
                     val dy = abs(event.y - downY)
                     if (dx > slop || dy > slop) {
@@ -618,7 +651,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 MotionEvent.ACTION_POINTER_DOWN -> return true
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(longPress)
-                    if (drag != null || multi) return true
+                    if (drag != null || multi || readerLongPress) return true
                 }
             }
             return false

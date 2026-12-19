@@ -48,6 +48,15 @@ data class ApiModelInfo(
     val inputModalities: Set<String> = emptySet(),
     val reasoningEfforts: List<String> = emptyList(),
 )
+data class ApiAttachmentPart(
+    val name: String,
+    val mimeType: String,
+    val base64Data: String,
+    /** image parts can also represent timestamped video keyframes. */
+    val kind: String,
+    val caption: String = "",
+    val audioFormat: String = "",
+)
 
 /** One chat client with native request/response adapters for supported providers. */
 class CompatibleApiClient(context: Context) {
@@ -182,6 +191,20 @@ class CompatibleApiClient(context: Context) {
     fun supportsDeepSeekWebTools(channel: ApiChannel?): Boolean {
         if (channel == null || channel.protocol != ApiProtocol.OPENAI || channel.model.lowercase() != "deepseek-flash") return false
         return runCatching { URL(channel.baseUrl).host.equals("api.deepseek.com", ignoreCase = true) }.getOrDefault(false)
+    }
+
+    /** Null means the model directory did not declare modalities, so a request can still be tried. */
+    fun supportsInputModality(channel: ApiChannel?, modality: String): Boolean? {
+        if (channel == null) return false
+        val modalities = cachedModelInfo(channel, channel.model)?.inputModalities?.map { it.lowercase() }?.toSet()
+            ?: return null
+        if (modalities.isEmpty()) return null
+        val aliases = when (modality.lowercase()) {
+            "image" -> setOf("image", "images", "vision", "image_input", "image-in")
+            "audio" -> setOf("audio", "audio_input", "audio-in", "input_audio")
+            else -> setOf(modality.lowercase())
+        }
+        return modalities.any { it in aliases }
     }
 
     private fun catalogKey(channel: ApiChannel) = "model_catalog_${channel.protocol.name}_${channel.baseUrl.trimEnd('/')}"
@@ -362,12 +385,13 @@ class CompatibleApiClient(context: Context) {
         history: List<Pair<String, String>> = emptyList(),
         reasoningEffort: String? = null,
         webSearchEnabled: Boolean = false,
+        attachments: List<ApiAttachmentPart> = emptyList(),
 
     ): String = withContext(Dispatchers.IO) {
         val channel = activeChannel() ?: error("请先添加并选择一个 API 渠道")
         val previous = status.value
         try {
-            completeChannel(channel, prompt, maxTokens, history, reasoningEffort, webSearchEnabled).also {
+            completeChannel(channel, prompt, maxTokens, history, reasoningEffort, webSearchEnabled, attachments).also {
                 status.compareAndSet(previous, previous.first to "调用成功")
             }
         } catch (e: java.util.concurrent.CancellationException) {
@@ -378,7 +402,7 @@ class CompatibleApiClient(context: Context) {
         }
     }
 
-    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?, webSearchEnabled: Boolean): String = withContext(Dispatchers.IO) {
+    private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?, webSearchEnabled: Boolean, attachments: List<ApiAttachmentPart>): String = withContext(Dispatchers.IO) {
         val encryptedKey = prefs.getString("channel_secret_${channel.id}", null)
             ?: error("渠道“${channel.name}”还没有 API Key")
         val secret = decrypt(Base64.decode(encryptedKey, Base64.NO_WRAP))
@@ -388,7 +412,26 @@ class CompatibleApiClient(context: Context) {
         }
         val messages = org.json.JSONArray()
         history.forEach { (role, text) -> messages.put(JSONObject().put("role", role).put("content", text)) }
-        messages.put(JSONObject().put("role", "user").put("content", prompt))
+        val userContent: Any = if (attachments.isEmpty()) prompt else org.json.JSONArray().apply {
+            put(JSONObject().put("type", "text").put("text", prompt))
+            attachments.forEach { file ->
+                if (file.caption.isNotBlank()) put(JSONObject().put("type", "text").put("text", file.caption))
+                when {
+                    file.kind == "image" && channel.protocol == ApiProtocol.OPENAI ->
+                        put(JSONObject().put("type", "image_url").put("image_url", JSONObject()
+                            .put("url", "data:${file.mimeType};base64,${file.base64Data}")
+                            .put("detail", "high")))
+                    file.kind == "image" && channel.protocol == ApiProtocol.ANTHROPIC ->
+                        put(JSONObject().put("type", "image").put("source", JSONObject()
+                            .put("type", "base64").put("media_type", file.mimeType).put("data", file.base64Data)))
+                    file.kind == "audio" && channel.protocol == ApiProtocol.OPENAI ->
+                        put(JSONObject().put("type", "input_audio").put("input_audio", JSONObject()
+                            .put("data", file.base64Data).put("format", file.audioFormat)))
+                    else -> error("当前 API 协议不支持这种附件：${file.mimeType}")
+                }
+            }
+        }
+        messages.put(JSONObject().put("role", "user").put("content", userContent))
         val body = when (channel.protocol) {
             ApiProtocol.OPENAI -> JSONObject().put("model", channel.model).put("max_tokens", maxTokens)
                 .apply { if (maxTokens == 0) remove("max_tokens") }

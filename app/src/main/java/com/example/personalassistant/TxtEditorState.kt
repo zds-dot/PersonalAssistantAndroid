@@ -76,7 +76,9 @@ internal class TxtEditorState(initial: List<TxtBlock>, val originalText: String)
     private fun recount() {
         var n = 0
         for (i in blocks.indices) {
-            n += blocks[i].plain.length
+            // Avoid materializing each paragraph's concatenated `plain` string just to count it.
+            // This runs after edits too, where rebuilding strings for the whole novel can stall IME input.
+            n += blocks[i].textLength()
             if (i > 0) n += 1
         }
         charCount = n
@@ -118,9 +120,21 @@ internal class TxtEditorState(initial: List<TxtBlock>, val originalText: String)
     /** Applies a non-structural change (same paragraph count): only touched paragraphs get a new version. */
     private fun commitSameShape(newBlocks: List<TxtBlock>, recordUndo: Boolean = true) {
         if (recordUndo) pushUndo()
+        val sameSize = newBlocks.size == blocks.size
+        if (sameSize) {
+            // Update the cached count from changed paragraphs only. The list copy remains O(paragraphs),
+            // but this avoids scanning and concatenating all text on every keystroke or format change.
+            var delta = 0
+            for (i in blocks.indices) {
+                val before = blocks[i]
+                val after = newBlocks[i]
+                if (before !== after) delta += after.textLength() - before.textLength()
+            }
+            charCount += delta
+        }
         blocks = newBlocks
         dirty = true
-        recount()
+        if (!sameSize) recount()
     }
 
     private fun commitStructural(newBlocks: List<TxtBlock>, recordUndo: Boolean = true) {

@@ -206,25 +206,6 @@ internal fun TxtEditorScreen(
         editFocusTick++
     }
 
-    // Once the IME has finished resizing the list, make sure the paragraph being edited is still visible.
-    // (Keyed on the edit tick only: reading the IME inset in composition would recompose the whole
-    // screen on every animation frame while the keyboard slides in.)
-    LaunchedEffect(editFocusTick) {
-        val s = editor ?: return@LaunchedEffect
-        if (s.mode != EditorMode.EDIT) return@LaunchedEffect
-        delay(320)
-        val target = s.head.block
-        val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target } ?: return@LaunchedEffect
-        val vpTop = listState.layoutInfo.viewportStartOffset
-        val vpBottom = listState.layoutInfo.viewportEndOffset
-        val delta = when {
-            info.offset < vpTop -> info.offset - vpTop
-            info.offset + info.size > vpBottom -> info.offset + info.size - vpBottom
-            else -> 0
-        }
-        if (delta != 0) listState.scrollBy(delta.toFloat())
-    }
-
     fun leaveEdit() {
         val s = editor ?: return
         focusManager.clearFocus()
@@ -588,7 +569,6 @@ private fun TxtBlockRow(
                 .bringIntoViewRequester(bringRequester)
                 .padding(horizontal = BLOCK_TEXT_INSET_DP.dp, vertical = BLOCK_VERTICAL_INSET_DP.dp),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Default),
-            onTextLayout = { r -> layoutResult = r },
         )
     } else {
         Box(
