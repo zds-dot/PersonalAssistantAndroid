@@ -964,6 +964,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         val previousConversation = chatMessages.toList()
 
         chatMessages.add(ChatMessage(message, fromUser = true, attachments = outgoingAttachments))
+        // Once submitted, clear the composer tray immediately; the attachment stays on the sent bubble.
+        selectedChatAttachments.removeAll(outgoingAttachments.toSet())
         query = ""
         sending = true
         activeSendJob = scope.launch {
@@ -1017,7 +1019,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     webSearchEnabled = webSearchEnabled,
                     attachments = preparedAttachments,
                 )
-                selectedChatAttachments.removeAll(outgoingAttachments.toSet())
                 val answer = if (limit > 0 && reply.codePointCount(0, reply.length) > limit)
                     reply.substring(0, reply.offsetByCodePoints(0, limit)) else reply
                 chatMessages[replyIndex] = ChatMessage(answer, fromUser = false, assets = found)
@@ -2304,9 +2305,9 @@ private fun ChatAttachmentTile(
             modifiedAt = 0L,
         )
     }
-    Column(modifier.width(122.dp)) {
+    Column(modifier.width(148.dp)) {
         Box(
-            Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(10.dp))
+            Modifier.fillMaxWidth().height(100.dp).clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
