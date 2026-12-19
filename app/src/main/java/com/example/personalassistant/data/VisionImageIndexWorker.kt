@@ -16,7 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
-/** Creates searchable, local visual captions through the configured InferWay Qwen 35B channel. */
+/** Creates searchable visual captions through the API channel active in the chat screen. */
 class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val database = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
@@ -24,12 +24,16 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             .build()
         try {
             val api = CompatibleApiClient(applicationContext)
-            check(api.hasInferWayQwen35BChannel()) { "尚未配置 InferWay 的 Qwen 35B 渠道和 API Key；图片画面识别不会改用其他模型。" }
+            val channelId = inputData.getString(KEY_CHANNEL_ID).orEmpty()
+            check(channelId.isNotBlank()) { "没有记录当前聊天 API 渠道，请重新启动图片索引。" }
+            val channel = api.channels().firstOrNull { it.id == channelId }
+                ?: error("图片索引使用的聊天 API 渠道已不存在。")
             val dao = database.assetDao()
             val ids = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
-            check(ids.isNotEmpty()) { "请先选择要用于试验的图片。不会自动扫描整个图库。" }
-            check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 张试验图片。" }
-            val batch = dao.getPendingVisualIndexesForIds(ids, BATCH_SIZE)
+            val allPending = inputData.getBoolean(KEY_ALL_PENDING, false)
+            check(ids.isNotEmpty() || allPending) { "请先选择要索引的图片。" }
+            if (!allPending) check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 张试验图片。" }
+            val batch = if (allPending) dao.getPendingVisualIndexes(BATCH_SIZE) else dao.getPendingVisualIndexesForIds(ids, BATCH_SIZE)
             if (batch.isEmpty()) return@withContext Result.success(workDataOf(KEY_REMAINING to 0, KEY_DONE to ids.size))
             var completed = 0
             for (asset in batch) {
@@ -38,13 +42,13 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 val jpeg = try { loadJpeg(Uri.parse(asset.uri)) } catch (e: Exception) {
                     throw IllegalStateException("读取图片“${asset.displayName}”失败：原图可能已移动，或系统读取授权已失效。请重新扫描媒体库后重试。", e)
                 }
-                val description = api.describeImageWithInferWayQwen35B(jpeg)
+                val description = api.describeImageWithChannel(jpeg, channelId)
                 dao.updateVisualIndex(asset.id, description.take(MAX_DESCRIPTION_CHARS), System.currentTimeMillis())
                 completed++
             }
             SemanticIndexWorker.enqueue(applicationContext)
-            val remaining = dao.countPendingVisualIndexesForIds(ids)
-            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, ids)
+            val remaining = if (allPending) dao.countPendingVisualIndexes() else dao.countPendingVisualIndexesForIds(ids)
+            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, ids, allPending, channelId)
             Result.success(workDataOf(KEY_DONE to (ids.size - remaining).coerceAtLeast(0), KEY_REMAINING to remaining, KEY_BATCH_DONE to completed))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -88,23 +92,34 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         const val KEY_REMAINING = "remaining"
         const val KEY_BATCH_DONE = "batchDone"
         const val KEY_ERROR = "error"
+        const val KEY_ALL_PENDING = "allPending"
+        const val KEY_CHANNEL_ID = "channelId"
         private const val BATCH_SIZE = 8
         const val MAX_SELECTED_IMAGES = 100
         private const val MAX_EDGE = 1152
         private const val JPEG_QUALITY = 78
         private const val MAX_DESCRIPTION_CHARS = 1200
 
-        fun enqueue(context: Context, assetIds: List<Long>) {
+        fun enqueue(context: Context, assetIds: List<Long>, channelId: String) {
             require(assetIds.isNotEmpty()) { "请先选择至少一张图片" }
             val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
-                .setInputData(workDataOf(KEY_ASSET_IDS to assetIds.distinct().toLongArray()))
+                .setInputData(workDataOf(KEY_ASSET_IDS to assetIds.distinct().toLongArray(), KEY_CHANNEL_ID to channelId))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
 
-        private fun enqueueContinue(context: Context, assetIds: List<Long>) {
+        fun enqueueAllPending(context: Context, channelId: String) {
             val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
-                .setInputData(workDataOf(KEY_ASSET_IDS to assetIds.toLongArray()))
+                .setInputData(workDataOf(KEY_ALL_PENDING to true, KEY_CHANNEL_ID to channelId))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+
+        private fun enqueueContinue(context: Context, assetIds: List<Long>, allPending: Boolean, channelId: String) {
+            val data = if (allPending) workDataOf(KEY_ALL_PENDING to true, KEY_CHANNEL_ID to channelId)
+                else workDataOf(KEY_ASSET_IDS to assetIds.toLongArray(), KEY_CHANNEL_ID to channelId)
+            val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
+                .setInputData(data)
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }

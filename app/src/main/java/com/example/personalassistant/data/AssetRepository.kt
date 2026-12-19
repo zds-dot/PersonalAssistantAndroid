@@ -20,6 +20,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
+data class MediaScanProgress(val scanned: Int = 0, val total: Int = 0, val stage: String = "准备扫描") {
+    val percent: Float get() = if (total <= 0) 0f else (scanned * 1000 / total).coerceIn(0, 1000) / 10f
+}
+
 class AssetRepository(private val context: Context, private val dao: AssetDao, val semanticDao: SemanticDao) {
     val assetDao: AssetDao get() = dao
     /** Indexes only pending text files, in small batches; unchanged files are never read again. */
@@ -236,7 +240,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         added
     }
 
-    suspend fun scanAuthorizedMedia(): Int = withContext(Dispatchers.IO) {
+    suspend fun scanAuthorizedMedia(onProgress: suspend (MediaScanProgress) -> Unit = {}): Int = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val has = { permission: String -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED }
         val partialVisual = Build.VERSION.SDK_INT >= 34 && has("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
@@ -248,9 +252,17 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             if (canReadAll || has(Manifest.permission.READ_MEDIA_VIDEO) || partialVisual) add(Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "video/*", AssetCategory.VIDEO.name to (canReadAll || has(Manifest.permission.READ_MEDIA_VIDEO))))
             if (canReadAll || (Build.VERSION.SDK_INT >= 33 && has(Manifest.permission.READ_MEDIA_AUDIO))) add(Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio/*", AssetCategory.AUDIO.name to (canReadAll || has(Manifest.permission.READ_MEDIA_AUDIO))))
         }
+        val collectionNames = mapOf(AssetCategory.IMAGE.name to "图片", AssetCategory.VIDEO.name to "视频", AssetCategory.AUDIO.name to "音频")
+        val total = collections.sumOf { (collection, _, _) ->
+            runCatching {
+                resolver.query(collection, arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.count } ?: 0
+            }.getOrDefault(0)
+        }
+        onProgress(MediaScanProgress(0, total, "开始读取媒体列表"))
         var scanned = 0
         collections.forEach { (collection, mime, scanInfo) ->
             val (category, fullAccess) = scanInfo
+            onProgress(MediaScanProgress(scanned, total, "正在扫描${collectionNames[category] ?: "媒体"}"))
             val folderColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "_data"
             val projection = arrayOf(folderColumn, MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
             try {
@@ -289,6 +301,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
                         ))
                     }
                     scanned++
+                    if (scanned % 25 == 0 || scanned == total) {
+                        onProgress(MediaScanProgress(scanned, total, "正在扫描${collectionNames[category] ?: "媒体"}"))
+                    }
                 }
                 }
                 if (fullAccess) fullyScanned += category
@@ -298,6 +313,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         // Reconcile only fully readable MediaStore categories. This removes stale app-library rows,
         // never the underlying photos/videos/audio, and leaves SAF-imported or partially visible media alone.
         if (fullyScanned.isNotEmpty()) {
+            onProgress(MediaScanProgress(scanned, total, "正在核对已移走或删除的记录"))
             val stale = dao.getDeviceMediaAssets().filter { it.category in fullyScanned && it.uri !in seenUris }
             stale.forEach { semanticDao.deleteChunksFor(it.id) }
             stale.map { it.id }.chunked(500).forEach { dao.deleteAssets(it) }

@@ -6,6 +6,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 enum class AssetCategory { IMAGE, VIDEO, AUDIO, TEXT, WORD, EXCEL, PPT, PDF, OTHER }
+enum class ContentIndexStatus { FULL, PARTIAL, NONE }
 
 @Entity(tableName = "assets", indices = [Index(value = ["uri"], unique = true), Index("category"), Index("modifiedAt")])
 data class Asset(
@@ -30,15 +31,24 @@ data class Asset(
     val visualIndexedAt: Long? = null
 )
 
-/** Shared content-index status for the library UI: OCR/visual description for images, extracted text for documents. */
-fun Asset.isContentIndexed(): Boolean = when (category) {
-    AssetCategory.IMAGE.name ->
-        (visualDescription.isNotBlank() && visualIndexedAt != null && visualIndexedAt >= modifiedAt) ||
-            (imageDescription.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt)
+/** Images are complete only after both OCR and AI visual description have finished. */
+fun Asset.contentIndexStatus(): ContentIndexStatus = when (category) {
+    AssetCategory.IMAGE.name -> {
+        val ocrDone = lastIndexedAt != null && lastIndexedAt >= modifiedAt
+        val visualDone = visualIndexedAt != null && visualIndexedAt >= modifiedAt
+        when {
+            ocrDone && visualDone -> ContentIndexStatus.FULL
+            ocrDone || visualDone -> ContentIndexStatus.PARTIAL
+            else -> ContentIndexStatus.NONE
+        }
+    }
     AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name ->
-        searchableText.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt
-    else -> false
+        if (lastIndexedAt != null && lastIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
+    else -> ContentIndexStatus.NONE
 }
+
+fun Asset.isContentIndexed(): Boolean = contentIndexStatus() == ContentIndexStatus.FULL
+fun Asset.isPartiallyIndexed(): Boolean = contentIndexStatus() == ContentIndexStatus.PARTIAL
 
 fun categoryFor(mime: String?, name: String): AssetCategory {
     val m = mime.orEmpty().lowercase()

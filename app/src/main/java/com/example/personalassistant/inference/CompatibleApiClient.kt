@@ -108,37 +108,50 @@ class CompatibleApiClient(context: Context) {
         }
     }
 
-    /** The photo captioner must use the explicitly configured InferWay Qwen 35B uncensored channel. */
-    fun hasInferWayQwen35BChannel(): Boolean = inferWayQwen35BChannel() != null
-
-    private fun inferWayQwen35BChannel(): ApiChannel? = channels().firstOrNull { channel ->
-        channel.protocol == ApiProtocol.OPENAI &&
-            runCatching { URL(channel.baseUrl).host.equals("api.inferway.ai", ignoreCase = true) }.getOrDefault(false) &&
-            channel.model.equals(INFERWAY_QWEN35B_MODEL, ignoreCase = true) &&
-            prefs.contains("channel_secret_${channel.id}")
+    /** Use the chat screen's active API/model for captions; never silently switch providers. */
+    fun activeImageChannel(): ApiChannel? = activeChannel()?.takeIf { channel ->
+        prefs.contains("channel_secret_${channel.id}") && supportsInputModality(channel, "image") != false
     }
 
-    /** Send one resized JPEG to the configured 35B vision model; credentials never leave this class. */
-    suspend fun describeImageWithInferWayQwen35B(jpeg: ByteArray): String = withContext(Dispatchers.IO) {
-        val channel = inferWayQwen35BChannel()
-            ?: error("请先在 API 渠道中配置 InferWay 的 Qwen 35B 模型及密钥")
+    suspend fun describeImageWithChannel(jpeg: ByteArray, channelId: String): String = withContext(Dispatchers.IO) {
+        val channel = channels().firstOrNull { it.id == channelId }
+            ?: error("图片索引使用的 API 渠道已不存在，请重新选择模型后继续")
+        require(prefs.contains("channel_secret_${channel.id}")) { "当前聊天 API 渠道没有可用密钥" }
+        require(supportsInputModality(channel, "image") != false) { "当前聊天模型已声明不支持图片输入；请切换到支持图片的模型后重试。" }
         require(jpeg.isNotEmpty()) { "图片内容为空" }
-        val stored = prefs.getString("channel_secret_${channel.id}", null) ?: error("InferWay 渠道未配置 API Key")
+        val stored = prefs.getString("channel_secret_${channel.id}", null) ?: error("当前聊天 API 渠道没有可用密钥")
         val secret = decrypt(Base64.decode(stored, Base64.NO_WRAP))
         val base = channel.baseUrl.trimEnd('/')
-        val endpoint = if (base.endsWith("/v1", ignoreCase = true)) "$base/chat/completions" else "$base/v1/chat/completions"
+        val endpoint = when (channel.protocol) {
+            ApiProtocol.OPENAI -> if (base.endsWith("/v1", ignoreCase = true)) "$base/chat/completions" else "$base/v1/chat/completions"
+            ApiProtocol.ANTHROPIC -> if (base.endsWith("/v1", ignoreCase = true)) "$base/messages" else "$base/v1/messages"
+        }
         val imageData = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-        val content = org.json.JSONArray()
-            .put(JSONObject().put("type", "text").put("text", "请用简体中文描述这张图片中可见的场景、人物数量、服饰、物体、动作、颜色、环境和整体氛围，供个人图库检索。只描述画面证据，不猜身份、关系或无法确认的细节；用简洁的关键词和一两句话回答。"))
-            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageData")))
-        val body = JSONObject().put("model", channel.model).put("max_tokens", 220).put("temperature", 0.2)
-            .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        val prompt = "请用简体中文描述这张图片中可见的场景、人物数量、服饰、物体、动作、颜色、环境和整体氛围，供个人图库检索。只描述画面证据，不猜身份、关系或无法确认的细节；用简洁的关键词和一两句话回答。"
+        val content = org.json.JSONArray().apply {
+            if (channel.protocol == ApiProtocol.ANTHROPIC) {
+                put(JSONObject().put("type", "text").put("text", prompt))
+                put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", imageData)))
+            } else {
+                put(JSONObject().put("type", "text").put("text", prompt))
+                put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageData")))
+            }
+        }
+        val body = when (channel.protocol) {
+            ApiProtocol.OPENAI -> JSONObject().put("model", channel.model).put("max_tokens", 220).put("temperature", 0.2)
+                .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            ApiProtocol.ANTHROPIC -> JSONObject().put("model", channel.model).put("max_tokens", 220)
+                .put("messages", org.json.JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        }
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 90_000
             doOutput = true
-            setRequestProperty("Authorization", "Bearer $secret")
+            if (channel.protocol == ApiProtocol.ANTHROPIC) {
+                setRequestProperty("x-api-key", secret)
+                setRequestProperty("anthropic-version", "2023-06-01")
+            } else setRequestProperty("Authorization", "Bearer $secret")
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
         }
@@ -149,20 +162,25 @@ class CompatibleApiClient(context: Context) {
                 ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             check(code in 200..299) {
                 val message = runCatching { JSONObject(response).optJSONObject("error")?.optString("message") }.getOrNull()
-                "InferWay 35B 图片识别失败（HTTP $code）${message?.takeIf { it.isNotBlank() }?.let { "：${it.take(180)}" }.orEmpty()}"
+                "${channel.name} 图片识别失败（HTTP $code）${message?.takeIf { it.isNotBlank() }?.let { "：${it.take(180)}" }.orEmpty()}"
             }
             val root = JSONObject(response)
-            root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { error("InferWay 返回错误：${it.take(180)}") }
-            val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                ?: error("InferWay 35B 没有返回图片描述")
-            val text = when (val value = message.opt("content")) {
-                is String -> value
-                is org.json.JSONArray -> buildString {
-                    for (i in 0 until value.length()) value.optJSONObject(i)?.optString("text")?.let(::append)
+            root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let { error("${channel.name} 返回错误：${it.take(180)}") }
+            val text = if (channel.protocol == ApiProtocol.ANTHROPIC) {
+                val blocks = root.optJSONArray("content") ?: org.json.JSONArray()
+                (0 until blocks.length()).mapNotNull { blocks.optJSONObject(it)?.takeIf { block -> block.optString("type") == "text" }?.optString("text") }.joinToString("\n")
+            } else {
+                val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    ?: error("${channel.name} 没有返回图片描述")
+                when (val value = message.opt("content")) {
+                    is String -> value
+                    is org.json.JSONArray -> buildString {
+                        for (i in 0 until value.length()) value.optJSONObject(i)?.optString("text")?.let(::append)
+                    }
+                    else -> ""
                 }
-                else -> ""
             }.trim()
-            text.ifBlank { error("InferWay 35B 返回了空图片描述") }
+            text.ifBlank { error("${channel.name} 返回了空图片描述") }
         } finally { connection.disconnect() }
     }
 
@@ -547,7 +565,6 @@ class CompatibleApiClient(context: Context) {
     }
     private fun secretPreference(provider: ApiProvider) = "secret_${provider.id}"
     companion object {
-        const val INFERWAY_QWEN35B_MODEL = "qwen/qwen4-35b-a3b-uncensored"
         const val DEFAULT_BASE_URL = "https://api.deepseek.com"
         const val DEFAULT_MODEL = "deepseek-flash"
         private const val LEGACY_BASE_URL = "https://openrouter.ai/api/v1"

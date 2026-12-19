@@ -27,12 +27,17 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
         try {
             val dao = database.assetDao()
             val selectedIds = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
+            val allPending = inputData.getBoolean(KEY_ALL_PENDING, false)
             val deadline = System.currentTimeMillis() + TIME_BUDGET_MS
             var recognized = 0
             var withText = 0
             // Keep pulling batches within this run; don't rely on WorkManager re-enqueue chaining.
             while (!isStopped && System.currentTimeMillis() < deadline) {
-                val pending = if (selectedIds.isEmpty()) dao.imagesNeedingOcr(DEFAULT_BATCH) else dao.imagesNeedingOcrByIds(selectedIds, DEFAULT_BATCH)
+                val pending = when {
+                    allPending -> dao.getPendingImageIndexes(DEFAULT_BATCH)
+                    selectedIds.isEmpty() -> dao.imagesNeedingOcr(DEFAULT_BATCH)
+                    else -> dao.imagesNeedingOcrByIds(selectedIds, DEFAULT_BATCH)
+                }
                 if (pending.isEmpty()) break
                 for (asset in pending) {
                     if (isStopped || System.currentTimeMillis() >= deadline) break
@@ -49,11 +54,17 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
             Log.i(TAG, "OCR run done: $recognized images ($withText had text)")
             // Feed freshly-read descriptions into the semantic vector index.
             SemanticIndexWorker.enqueue(applicationContext)
-            val remaining = if (selectedIds.isEmpty()) dao.countImagesNeedingOcr() else dao.countImagesNeedingOcrByIds(selectedIds)
+            val remaining = when {
+                allPending -> dao.countPendingImageIndexes()
+                selectedIds.isEmpty() -> dao.countImagesNeedingOcr()
+                else -> dao.countImagesNeedingOcrByIds(selectedIds)
+            }
             // Re-enqueue ourselves only if there is more work. APPEND avoids KEEP dropping it
             // while this run is still marked active.
-            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, selectedIds)
+            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, selectedIds, allPending)
             Result.success(workDataOf(KEY_RECOGNIZED to recognized, KEY_REMAINING to remaining))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Log.e(TAG, "OCR worker failed: ${t.message}", t)
             Result.retry()
@@ -80,6 +91,7 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
         const val UNIQUE_WORK = "image-ocr-index"
         const val KEY_LIMIT = "limit"
         const val KEY_ASSET_IDS = "assetIds"
+        const val KEY_ALL_PENDING = "allPending"
         const val KEY_RECOGNIZED = "recognized"
         const val KEY_REMAINING = "remaining"
         const val DEFAULT_BATCH = 40
@@ -94,8 +106,19 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, policy, request)
         }
 
-        internal fun enqueueContinue(context: Context, assetIds: List<Long> = emptyList()) {
-            val data = if (assetIds.isEmpty()) workDataOf() else workDataOf(KEY_ASSET_IDS to assetIds.toLongArray())
+        fun enqueueAllPending(context: Context) {
+            val request = OneTimeWorkRequestBuilder<ImageOcrWorker>()
+                .setInputData(workDataOf(KEY_ALL_PENDING to true))
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+
+        internal fun enqueueContinue(context: Context, assetIds: List<Long> = emptyList(), allPending: Boolean = false) {
+            val data = when {
+                allPending -> workDataOf(KEY_ALL_PENDING to true)
+                assetIds.isNotEmpty() -> workDataOf(KEY_ASSET_IDS to assetIds.toLongArray())
+                else -> workDataOf()
+            }
             val request = OneTimeWorkRequestBuilder<ImageOcrWorker>().setInputData(data).build()
             WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND, request)
         }
