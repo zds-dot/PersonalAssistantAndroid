@@ -45,7 +45,8 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
         Context.MODE_PRIVATE,
     )
 
-internal data class PackageProject(val id: String, val name: String)
+internal data class PackageProject(val id: String, val name: String, val folderId: String? = null)
+internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
 internal class PackageDirectory(private val context: Context) {
     private val preferences = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
@@ -57,10 +58,18 @@ internal class PackageDirectory(private val context: Context) {
             val array = JSONArray(stored)
             return List(array.length()) { index ->
                 val item = array.getJSONObject(index)
-                PackageProject(item.getString("id"), item.getString("name"))
+                PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() })
             }
         }
         return if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
+    }
+
+    fun readFolders(): List<PackageFolder> {
+        val array = JSONArray(preferences.getString("folders", "[]"))
+        return List(array.length()) { index ->
+            val item = array.getJSONObject(index)
+            PackageFolder(item.getString("id"), item.getString("name"), item.optString("parentId").takeIf { it.isNotBlank() })
+        }
     }
 
     fun removeContents(projects: List<PackageProject>) {
@@ -73,9 +82,17 @@ internal class PackageDirectory(private val context: Context) {
     fun save(projects: List<PackageProject>) {
         val array = JSONArray()
         projects.forEach { project ->
-            array.put(JSONObject().put("id", project.id).put("name", project.name))
+            array.put(JSONObject().put("id", project.id).put("name", project.name).put("folderId", project.folderId.orEmpty()))
         }
         preferences.edit().putString("projects", array.toString()).apply()
+    }
+
+    fun saveFolders(folders: List<PackageFolder>) {
+        val array = JSONArray()
+        folders.forEach { folder ->
+            array.put(JSONObject().put("id", folder.id).put("name", folder.name).put("parentId", folder.parentId.orEmpty()))
+        }
+        preferences.edit().putString("folders", array.toString()).apply()
     }
 }
 
@@ -92,10 +109,15 @@ class PackageDirectoryActivity : ComponentActivity() {
 private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     val context = LocalContext.current
     var projects by remember { mutableStateOf(directory.read()) }
+    var folders by remember { mutableStateOf(directory.readFolders()) }
+    var currentFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     androidx.compose.runtime.DisposableEffect(context, directory) {
         val owner = context as ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) projects = directory.read()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                projects = directory.read()
+                folders = directory.readFolders()
+            }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -104,8 +126,14 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var selecting by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFolderDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    var moving by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
+    val visibleFolders = folders.filter { it.parentId == currentFolderId }
+    val visibleProjects = projects.filter { it.folderId == currentFolderId }
+    val currentFolder = folders.firstOrNull { it.id == currentFolderId }
 
     fun open(project: PackageProject) {
         context.startActivity(Intent(context, PackageCanvasActivity::class.java)
@@ -121,30 +149,39 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
-    BackHandler(selecting) { clearSelection() }
+    BackHandler(selecting || currentFolderId != null) {
+        if (selecting) clearSelection() else currentFolderId = currentFolder?.parentId
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { if (selecting) clearSelection() else back() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, if (selecting) "退出多选" else "返回资源库")
+                IconButton(onClick = {
+                    if (selecting) clearSelection()
+                    else if (currentFolderId != null) currentFolderId = currentFolder?.parentId
+                    else back()
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, if (selecting) "退出多选" else if (currentFolderId != null) "返回上级文件夹" else "返回资源库")
                 }
-                Text(if (selecting) "已选 ${selectedIds.size} 项" else "打包库",
+                Text(if (selecting) "已选 ${selectedIds.size} 项" else currentFolder?.name ?: "打包库",
                     Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 if (selecting) {
                     TextButton(onClick = {
-                        selectedIds = if (selectedIds.size == projects.size) emptyList() else projects.map { it.id }
-                    }) { Text(if (selectedIds.size == projects.size) "取消全选" else "全选") }
+                        selectedIds = if (selectedIds.size == visibleProjects.size) emptyList() else visibleProjects.map { it.id }
+                    }) { Text(if (selectedIds.size == visibleProjects.size) "取消全选" else "全选") }
+                    TextButton(enabled = selectedIds.isNotEmpty(), onClick = { moving = true }) { Text("移动") }
                     TextButton(enabled = selectedIds.isNotEmpty(), onClick = { pendingDelete = selectedIds }) {
                         Text("删除")
                     }
                 } else {
-                    TextButton(enabled = projects.isNotEmpty(), onClick = { selecting = true }) { Text("多选") }
+                    TextButton(enabled = visibleProjects.isNotEmpty(), onClick = { selecting = true }) { Text("多选") }
+                    TextButton(onClick = { name = ""; editingFolder = "" }) { Text("新建文件夹") }
                     TextButton(onClick = { name = ""; editing = "" }) { Text("新建项目") }
                 }
             }
-            if (projects.isEmpty()) {
+            if (visibleProjects.isEmpty() && visibleFolders.isEmpty()) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("还没有打包项目", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (currentFolderId == null) "还没有内容，可新建文件夹或打包项目" else "这个文件夹还是空的",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else if (thumbnailView) {
                 LazyVerticalGrid(
@@ -154,7 +191,13 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    gridItems(projects, key = { it.id }) { project ->
+                    gridItems(visibleFolders, key = { "folder-${it.id}" }) { folder ->
+                        PackageFolderTile(folder, folders.count { it.parentId == folder.id } + projects.count { it.folderId == folder.id },
+                            onOpen = { currentFolderId = folder.id },
+                            onRename = { name = folder.name; editingFolder = folder.id },
+                            onDelete = { pendingFolderDelete = folder.id })
+                    }
+                    gridItems(visibleProjects, key = { "project-${it.id}" }) { project ->
                         ProjectTile(project, directory, selecting, project.id in selectedIds,
                             onOpen = { if (selecting) toggle(project.id) else open(project) },
                             onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
@@ -169,7 +212,13 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(projects, key = { it.id }) { project ->
+                    items(visibleFolders, key = { "folder-${it.id}" }) { folder ->
+                        PackageFolderRow(folder, folders.count { it.parentId == folder.id } + projects.count { it.folderId == folder.id },
+                            onOpen = { currentFolderId = folder.id },
+                            onRename = { name = folder.name; editingFolder = folder.id },
+                            onDelete = { pendingFolderDelete = folder.id })
+                    }
+                    items(visibleProjects, key = { "project-${it.id}" }) { project ->
                         ProjectRow(project, selecting, project.id in selectedIds,
                             onOpen = { if (selecting) toggle(project.id) else open(project) },
                             onLongClick = { selecting = true; if (project.id !in selectedIds) toggle(project.id) },
@@ -195,7 +244,8 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             text = { OutlinedTextField(name, { name = it.take(64) }, singleLine = true, label = { Text("项目名称") }) },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {
-                    val project = PackageProject(if (creating) UUID.randomUUID().toString() else id, name.trim())
+                    val project = PackageProject(if (creating) UUID.randomUUID().toString() else id, name.trim(),
+                        if (creating) currentFolderId else projects.firstOrNull { it.id == id }?.folderId)
                     projects = if (creating) projects + project else projects.map { if (it.id == id) project else it }
                     directory.save(projects)
                     editing = null
@@ -203,6 +253,66 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 }) { Text(if (creating) "创建" else "保存") }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } },
+        )
+    }
+
+    editingFolder?.let { id ->
+        val creating = id.isEmpty()
+        AlertDialog(
+            onDismissRequest = { editingFolder = null },
+            title = { Text(if (creating) "新建分类文件夹" else "重命名文件夹") },
+            text = { OutlinedTextField(name, { name = it.take(64) }, singleLine = true, label = { Text("文件夹名称") }) },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    val folder = PackageFolder(if (creating) UUID.randomUUID().toString() else id,
+                        name.trim(), if (creating) currentFolderId else folders.firstOrNull { it.id == id }?.parentId)
+                    folders = if (creating) folders + folder else folders.map { if (it.id == id) folder else it }
+                    directory.saveFolders(folders)
+                    editingFolder = null
+                }) { Text(if (creating) "创建" else "保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingFolder = null }) { Text("取消") } },
+        )
+    }
+
+    if (moving) {
+        AlertDialog(
+            onDismissRequest = { moving = false },
+            title = { Text("移动到文件夹") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        projects = projects.map { if (it.id in selectedIds) it.copy(folderId = null) else it }
+                        directory.save(projects); clearSelection(); moving = false
+                    }) { Text("打包库根目录") }
+                    folders.forEach { folder ->
+                        TextButton(onClick = {
+                            projects = projects.map { if (it.id in selectedIds) it.copy(folderId = folder.id) else it }
+                            directory.save(projects); clearSelection(); moving = false
+                        }) { Text("📁 ${folder.name}") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { moving = false }) { Text("取消") } },
+        )
+    }
+
+    pendingFolderDelete?.let { id ->
+        val folder = folders.firstOrNull { it.id == id }
+        if (folder != null) AlertDialog(
+            onDismissRequest = { pendingFolderDelete = null },
+            title = { Text("删除文件夹「${folder.name}」？") },
+            text = { Text("里面的项目和子文件夹会移到上一级，内容不会删除。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    projects = projects.map { if (it.folderId == id) it.copy(folderId = folder.parentId) else it }
+                    folders = folders.filterNot { it.id == id }.map { if (it.parentId == id) it.copy(parentId = folder.parentId) else it }
+                    directory.save(projects); directory.saveFolders(folders)
+                    if (currentFolderId == id) currentFolderId = folder.parentId
+                    pendingFolderDelete = null
+                }) { Text("删除文件夹") }
+            },
+            dismissButton = { TextButton(onClick = { pendingFolderDelete = null }) { Text("取消") } },
         )
     }
 
@@ -223,6 +333,55 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { pendingDelete = emptyList() }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 64.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(folder.name, style = MaterialTheme.typography.titleSmall)
+                Text("$itemCount 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onOpen) { Text("打开") }
+            FolderMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
+        }
+    }
+}
+
+@Composable
+private fun PackageFolderTile(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(folder.name, Modifier.weight(1f).padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                FolderMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
+            }
+            Spacer(Modifier.height(8.dp))
+            Surface(Modifier.fillMaxWidth().height(76.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.small) {
+                Box(contentAlignment = Alignment.Center) { Text("$itemCount 项", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.End)) { Text("打开") }
+        }
+    }
+}
+
+@Composable
+private fun FolderMenu(expanded: Boolean, onExpanded: (Boolean) -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
+    Box {
+        TextButton(onClick = { onExpanded(true) }) { Text("更多") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpanded(false) }) {
+            DropdownMenuItem(text = { Text("重命名") }, onClick = { onExpanded(false); onRename() })
+            DropdownMenuItem(text = { Text("删除文件夹") }, onClick = { onExpanded(false); onDelete() })
+        }
     }
 }
 
