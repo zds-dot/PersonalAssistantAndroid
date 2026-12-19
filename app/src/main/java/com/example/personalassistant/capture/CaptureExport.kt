@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import com.example.personalassistant.PackageDirectory
 import com.example.personalassistant.PackageProject
 import com.example.personalassistant.packageCanvasPreferences
@@ -24,7 +25,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CaptureMedia(val url: String, val category: String, val name: String)
+internal data class CaptureMedia(val url: String, val category: String, val name: String, val referer: String? = null)
 
 internal suspend fun saveCapturedText(context: Context, text: String) = withContext(Dispatchers.IO) {
     val name = "正文-${System.currentTimeMillis()}.txt"
@@ -75,9 +76,14 @@ internal suspend fun saveCapturePackage(
                 }
                 val file = File(folder, "${index + 1}-${item.name}")
                 val source = Uri.parse(item.url)
-                if (source.scheme == "file") {
-                    File(checkNotNull(source.path)).copyTo(file)
-                } else downloadCapture(item.url, file)
+                try {
+                    if (source.scheme == "file") {
+                        File(checkNotNull(source.path)).copyTo(file)
+                    } else downloadCapture(item.url, file, item.referer)
+                    check(file.isFile && file.length() > 0L) { "下载结果为空" }
+                } catch (failure: Exception) {
+                    throw IllegalStateException("${item.category}「${item.name}」保存失败：${failure.message ?: "读取媒体失败"}", failure)
+                }
                 elements.add(kind to Uri.fromFile(file).toString())
             }
         }
@@ -134,21 +140,28 @@ internal suspend fun saveCapturePackage(
     }
 }
 
-private suspend fun downloadCapture(url: String, file: File) {
+private suspend fun downloadCapture(url: String, file: File, referer: String? = null) {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 10000
     connection.readTimeout = 20000
     connection.instanceFollowRedirects = true
     connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
     connection.setRequestProperty("Accept", "*/*")
+    referer?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        ?.let { connection.setRequestProperty("Referer", it) }
+    // WebView may have authenticated the page even when the direct URL is not public.
+    // Reuse only that host's existing cookies for the media request; never log or persist them.
+    runCatching { CookieManager.getInstance().getCookie(url) }
+        .getOrNull()?.takeIf(String::isNotBlank)?.let { connection.setRequestProperty("Cookie", it) }
     if (connection.url.host.endsWith("twimg.com")) connection.setRequestProperty("Referer", "https://twitter.com/")
     if (connection.url.host.endsWith("douyinvod.com") || connection.url.host.endsWith("365yg.com")) {
         connection.setRequestProperty("Referer", "https://www.douyin.com/")
     }
     try {
-        check(connection.responseCode in 200..299)
+        val responseCode = connection.responseCode
+        check(responseCode in 200..299) { "服务器返回 HTTP $responseCode" }
         val type = connection.contentType.orEmpty().substringBefore(';')
-        check(!type.startsWith("text/") && type != "application/json")
+        check(!type.startsWith("text/") && type != "application/json") { "链接返回的是网页或 JSON，不是媒体文件" }
         connection.inputStream.use { input ->
             file.outputStream().use { output ->
                 val buffer = ByteArray(32768)

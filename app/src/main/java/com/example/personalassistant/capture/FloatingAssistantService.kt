@@ -398,7 +398,7 @@ class FloatingAssistantService : Service() {
             val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
             val media = selected.filterValues { it.isChecked }.keys.map { url ->
                 val category = if (url == sourceInputLink) "链接" else publicPage?.media?.get(url) ?: mediaCategory(url)
-                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)))
+                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink)
             }
             if (body.isBlank() && media.isEmpty()) {
                 showFeedback("请勾选要保存的内容")
@@ -414,8 +414,9 @@ class FloatingAssistantService : Service() {
                     showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]} · 链接 ${counts["link"]}")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
-                    showFeedback("打包失败，未创建不完整的项目")
+                } catch (failure: Exception) {
+                    val detail = failure.message.orEmpty().take(160)
+                    showFeedback(if (detail.isBlank()) "打包失败，未创建不完整的项目" else "打包失败，未创建不完整的项目：$detail")
                 } finally {
                     exporting = false
                 }
