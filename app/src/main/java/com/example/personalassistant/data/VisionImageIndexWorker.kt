@@ -28,7 +28,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             val dao = database.assetDao()
             val ids = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
             check(ids.isNotEmpty()) { "请先选择要用于试验的图片。不会自动扫描整个图库。" }
-            check(ids.size <= 30) { "试验田每批最多选择 30 张图片。" }
+            check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 张试验图片。" }
             val batch = dao.getPendingVisualIndexesForIds(ids, BATCH_SIZE)
             if (batch.isEmpty()) return@withContext Result.success(workDataOf(KEY_REMAINING to 0, KEY_DONE to ids.size))
             var completed = 0
@@ -89,6 +89,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         const val KEY_BATCH_DONE = "batchDone"
         const val KEY_ERROR = "error"
         private const val BATCH_SIZE = 8
+        const val MAX_SELECTED_IMAGES = 100
         private const val MAX_EDGE = 1152
         private const val JPEG_QUALITY = 78
         private const val MAX_DESCRIPTION_CHARS = 1200
