@@ -10,6 +10,7 @@ import com.example.personalassistant.data.imageLabelsMigration
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -137,6 +138,9 @@ private data class ChatMessage(val text: String, val fromUser: Boolean, val asse
 private class ImageZoomState {
     var scale by mutableFloatStateOf(1f)
     var offset by mutableStateOf(Offset.Zero)
+}
+private enum class PlaybackMode(val label: String) {
+    SINGLE_REPEAT("单曲循环"), SEQUENTIAL("顺序播放"), SHUFFLE("随机播放"),
 }
 private data class ChatSession(
     val id: String,
@@ -2193,6 +2197,20 @@ private fun AssetCollectionViewer(
     val pager = rememberPagerState(initialPage = assets.indexOfFirst { it.id == initial.id }.coerceAtLeast(0)) { assets.size }
     // The full-screen "view" page keeps an independent zoom for each image.
     val imageZoomStates = remember(assets.map { it.uri }) { mutableStateMapOf<String, ImageZoomState>() }
+    val videoZoomStates = remember(assets.map { it.uri }) { mutableStateMapOf<String, ImageZoomState>() }
+    var playbackMode by remember(assets.map { it.uri }) { mutableStateOf(PlaybackMode.SEQUENTIAL) }
+    var autoPlayAudioUri by remember(assets.map { it.uri }) { mutableStateOf<String?>(null) }
+    var clearVideoScreen by remember(assets.map { it.uri }) { mutableStateOf(false) }
+    val playbackScope = rememberCoroutineScope()
+    LaunchedEffect(pager.currentPage) { clearVideoScreen = false }
+    val advancePlayback: (String, String) -> Unit = { category, currentUri ->
+        val next = nextPlayableAsset(assets, category, currentUri, playbackMode)
+        if (next != null) {
+            if (category == AssetCategory.AUDIO.name) autoPlayAudioUri = next.uri
+            val nextPage = assets.indexOfFirst { it.uri == next.uri }
+            if (nextPage >= 0) playbackScope.launch { pager.animateScrollToPage(nextPage) }
+        }
+    }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VerticalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { assets[it].id }) { index ->
@@ -2208,12 +2226,23 @@ private fun AssetCollectionViewer(
                             modifier = Modifier.fillMaxSize(),
                             shouldPlay = pager.currentPage == index,
                             title = asset.userLabel ?: asset.displayName,
+                            zoomState = videoZoomStates.getOrPut(asset.uri) { ImageZoomState() },
+                            playbackMode = playbackMode,
+                            onPlaybackModeChange = { playbackMode = it },
+                            onPlaybackComplete = { advancePlayback(AssetCategory.VIDEO.name, asset.uri) },
+                            clearScreen = clearVideoScreen,
+                            onScreenTap = { clearVideoScreen = !clearVideoScreen },
                         )
                         AssetCategory.AUDIO.name -> AudioPreview(
                             asset.uri,
                             modifier = Modifier.fillMaxSize(),
                             fullScreen = true,
                             title = asset.userLabel ?: asset.displayName,
+                            playbackMode = playbackMode,
+                            onPlaybackModeChange = { playbackMode = it },
+                            onPlaybackComplete = { advancePlayback(AssetCategory.AUDIO.name, asset.uri) },
+                            autoPlay = autoPlayAudioUri == asset.uri,
+                            onAutoPlayConsumed = { if (autoPlayAudioUri == asset.uri) autoPlayAudioUri = null },
                         )
                         else -> Column(
                             Modifier.fillMaxWidth().padding(32.dp),
@@ -2228,15 +2257,17 @@ private fun AssetCollectionViewer(
                     }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()
-                    .background(Color.Black.copy(alpha = .68f)).padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onClose) { Text("返回", color = Color.White) }
-                Text("$scopeLabel · ${pager.currentPage + 1} / ${assets.size}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
-            }
             val current = assets.getOrNull(pager.currentPage)
+            if (current?.category != AssetCategory.VIDEO.name || !clearVideoScreen) {
+                Row(
+                    Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()
+                        .background(Color.Black.copy(alpha = .68f)).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onClose) { Text("返回", color = Color.White) }
+                    Text("$scopeLabel · ${pager.currentPage + 1} / ${assets.size}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                }
+            }
             if (current != null && current.category != AssetCategory.VIDEO.name && current.category != AssetCategory.AUDIO.name) {
                 Column(
                     Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding()
@@ -2484,6 +2515,12 @@ private fun FullScreenVideoPreview(
     modifier: Modifier = Modifier.fillMaxSize(),
     shouldPlay: Boolean,
     title: String,
+    zoomState: ImageZoomState,
+    playbackMode: PlaybackMode,
+    onPlaybackModeChange: (PlaybackMode) -> Unit,
+    onPlaybackComplete: () -> Unit,
+    clearScreen: Boolean,
+    onScreenTap: () -> Unit,
 ) {
     val context = LocalContext.current
     var texture by remember(uri) { mutableStateOf<SurfaceTexture?>(null) }
@@ -2496,8 +2533,13 @@ private fun FullScreenVideoPreview(
     var scrubbing by remember(uri) { mutableStateOf(false) }
     var seekPosition by remember(uri) { mutableFloatStateOf(0f) }
     var speed by remember(uri) { mutableFloatStateOf(1f) }
-    var looping by remember(uri) { mutableStateOf(false) }
     var showSpeedMenu by remember(uri) { mutableStateOf(false) }
+    var showModeMenu by remember(uri) { mutableStateOf(false) }
+    var frameWidthPercent by remember(uri) { mutableFloatStateOf(100f) }
+    var frameHeightPercent by remember(uri) { mutableFloatStateOf(100f) }
+    var viewportSize by remember(uri) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val latestPlaybackMode by rememberUpdatedState(playbackMode)
+    val latestOnPlaybackComplete by rememberUpdatedState(onPlaybackComplete)
     val outputSurface = remember(texture) { texture?.let(::Surface) }
 
     DisposableEffect(outputSurface) { onDispose { outputSurface?.release() } }
@@ -2509,7 +2551,10 @@ private fun FullScreenVideoPreview(
             prepared = true
         }
         mediaPlayer.setOnCompletionListener {
-            if (!looping) { playing = false; positionMs = durationMs; runCatching { mediaPlayer.seekTo(0) } }
+            playing = false
+            positionMs = durationMs
+            runCatching { mediaPlayer.seekTo(0) }
+            if (latestPlaybackMode != PlaybackMode.SINGLE_REPEAT) latestOnPlaybackComplete()
         }
         mediaPlayer.setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
         try {
@@ -2528,9 +2573,9 @@ private fun FullScreenVideoPreview(
             else { runCatching { mediaPlayer.pause() }; playing = false }
         }
     }
-    LaunchedEffect(speed, looping, prepared) {
+    LaunchedEffect(speed, playbackMode, prepared) {
         player?.let { mediaPlayer ->
-            mediaPlayer.isLooping = looping
+            mediaPlayer.isLooping = playbackMode == PlaybackMode.SINGLE_REPEAT
             runCatching { mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed) }
         }
     }
@@ -2558,51 +2603,165 @@ private fun FullScreenVideoPreview(
                 }
             },
             update = { view -> if (view.isAvailable && texture !== view.surfaceTexture) texture = view.surfaceTexture },
-            modifier = Modifier.fillMaxSize(),
-        )
-        Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp)
-                .background(Color.Black.copy(alpha = .86f)).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
-            if (failed) Text("视频无法读取或解码", color = Color.White, style = MaterialTheme.typography.bodySmall)
-            Slider(
-                value = if (scrubbing) seekPosition else positionMs.toFloat(),
-                onValueChange = { seekPosition = it; scrubbing = true },
-                onValueChangeFinished = {
-                    runCatching { player?.seekTo(seekPosition.toInt()) }
-                    positionMs = seekPosition.toInt()
-                    scrubbing = false
+            modifier = Modifier.align(Alignment.Center)
+                .fillMaxWidth(frameWidthPercent / 100f)
+                .fillMaxHeight(frameHeightPercent / 100f)
+                .onSizeChanged { viewportSize = it }
+                .graphicsLayer {
+                    scaleX = zoomState.scale
+                    scaleY = zoomState.scale
+                    translationX = zoomState.offset.x
+                    translationY = zoomState.offset.y
+                    transformOrigin = TransformOrigin.Center
+                }
+                .pointerInput(uri, zoomState, viewportSize, onScreenTap) {
+                    val flingScope = CoroutineScope(currentCoroutineContext())
+                    var flingJob: Job? = null
+                    awaitEachGesture {
+                        flingJob?.cancel()
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var moved = false
+                        var pinchInProgress = false
+                        var velocityTracker: VelocityTracker? = null
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                pinchInProgress = true
+                                moved = true
+                                val first = pressed[0]
+                                val second = pressed[1]
+                                val centroid = Offset((first.position.x + second.position.x) / 2f, (first.position.y + second.position.y) / 2f)
+                                val oldDistance = (first.previousPosition - second.previousPosition).getDistance()
+                                val distance = (first.position - second.position).getDistance()
+                                if (oldDistance > 0f && distance > 0f) {
+                                    val oldScale = zoomState.scale
+                                    val newScale = (oldScale * distance / oldDistance).coerceIn(1f, 6f)
+                                    val ratio = newScale / oldScale
+                                    val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                    val focal = centroid - center
+                                    val offset = if (newScale <= 1f) Offset.Zero else clampVideoOffset(
+                                        viewportSize,
+                                        newScale,
+                                        Offset(ratio * zoomState.offset.x + (1f - ratio) * focal.x, ratio * zoomState.offset.y + (1f - ratio) * focal.y),
+                                    )
+                                    zoomState.scale = newScale
+                                    zoomState.offset = offset
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
+                                val change = pressed.first()
+                                val tracker = velocityTracker ?: VelocityTracker().also { velocityTracker = it }
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                val pan = (change.position - change.previousPosition) * 3.5f
+                                if (pan.getDistance() > 0f) moved = true
+                                zoomState.offset = clampVideoOffset(viewportSize, zoomState.scale, zoomState.offset + pan)
+                                change.consume()
+                            } else if (pinchInProgress) {
+                                event.changes.forEach { it.consume() }
+                            } else if (pressed.size == 1 && (pressed.first().position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                moved = true
+                            }
+                            if (pressed.isEmpty() && !pinchInProgress && !moved) {
+                                val up = event.changes.firstOrNull()?.position ?: down.position
+                                if ((up - down.position).getDistance() <= viewConfiguration.touchSlop) onScreenTap()
+                            }
+                        } while (pressed.isNotEmpty())
+                        val velocity = velocityTracker?.calculateVelocity()
+                        if (velocity != null && zoomState.scale > 1f) {
+                            flingJob = flingScope.launch {
+                                var vx = velocity.x * 3.5f
+                                var vy = velocity.y * 3.5f
+                                var lastFrame = 0L
+                                while (vx * vx + vy * vy > 2_500f) {
+                                    withFrameNanos { frame ->
+                                        if (lastFrame != 0L) {
+                                            val dt = ((frame - lastFrame) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                                            val attempted = zoomState.offset + Offset(vx * dt, vy * dt)
+                                            val clamped = clampVideoOffset(viewportSize, zoomState.scale, attempted)
+                                            zoomState.offset = clamped
+                                            val decay = exp(-5.5f * dt)
+                                            vx = if (kotlin.math.abs(clamped.x - attempted.x) > 0.5f) 0f else vx * decay
+                                            vy = if (kotlin.math.abs(clamped.y - attempted.y) > 0.5f) 0f else vy * decay
+                                        }
+                                        lastFrame = frame
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
-                valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
-                enabled = prepared && !failed,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
-                Text("/ ${formatMediaTime(durationMs)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                Spacer(Modifier.weight(1f))
-                Button(onClick = {
-                    val mediaPlayer = player ?: return@Button
-                    if (playing) runCatching { mediaPlayer.pause() } else runCatching { mediaPlayer.start() }
-                    playing = !playing
-                }, enabled = prepared && !failed && outputSurface != null) { Text(if (playing) "暂停" else "播放") }
-                Box {
-                    TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = Color.White) }
-                    DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
-                        listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
-                            DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
+        )
+        if (!clearScreen) {
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 72.dp)
+                    .background(Color.Black.copy(alpha = .88f)).padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(title, color = Color.White, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                if (failed) Text("视频无法读取或解码", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("横 ${frameWidthPercent.toInt()}%", color = Color.White, modifier = Modifier.width(58.dp), style = MaterialTheme.typography.labelSmall)
+                    Slider(value = frameWidthPercent, onValueChange = { frameWidthPercent = it }, valueRange = 0f..100f, modifier = Modifier.weight(1f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("纵 ${frameHeightPercent.toInt()}%", color = Color.White, modifier = Modifier.width(58.dp), style = MaterialTheme.typography.labelSmall)
+                    Slider(value = frameHeightPercent, onValueChange = { frameHeightPercent = it }, valueRange = 0f..100f, modifier = Modifier.weight(1f))
+                }
+                Slider(
+                    value = if (scrubbing) seekPosition else positionMs.toFloat(),
+                    onValueChange = { seekPosition = it; scrubbing = true },
+                    onValueChangeFinished = {
+                        runCatching { player?.seekTo(seekPosition.toInt()) }
+                        positionMs = seekPosition.toInt()
+                        scrubbing = false
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1).toFloat(),
+                    enabled = prepared && !failed,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(formatMediaTime(if (scrubbing) seekPosition.toInt() else positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    Text("/ ${formatMediaTime(durationMs)}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.weight(1f))
+                    Button(onClick = {
+                        val mediaPlayer = player ?: return@Button
+                        if (playing) runCatching { mediaPlayer.pause() } else runCatching { mediaPlayer.start() }
+                        playing = !playing
+                    }, enabled = prepared && !failed && outputSurface != null) { Text(if (playing) "暂停" else "播放") }
+                    Box {
+                        TextButton(onClick = { showSpeedMenu = true }) { Text("${speed}×", color = Color.White) }
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f).forEach { option ->
+                                DropdownMenuItem(text = { Text("${option}×") }, onClick = { speed = option; showSpeedMenu = false })
+                            }
+                        }
+                    }
+                    Box {
+                        TextButton(onClick = { showModeMenu = true }) { Text(playbackMode.label, color = Color.White) }
+                        DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                            PlaybackMode.entries.forEach { mode ->
+                                DropdownMenuItem(text = { Text(mode.label) }, onClick = { onPlaybackModeChange(mode); showModeMenu = false })
+                            }
                         }
                     }
                 }
-                TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = Color.White) }
             }
         }
     }
 }
 
 @Composable
-private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen: Boolean = false, title: String = "") {
+private fun AudioPreview(
+    uri: String,
+    modifier: Modifier = Modifier,
+    fullScreen: Boolean = false,
+    title: String = "",
+    playbackMode: PlaybackMode = PlaybackMode.SEQUENTIAL,
+    onPlaybackModeChange: (PlaybackMode) -> Unit = {},
+    onPlaybackComplete: () -> Unit = {},
+    autoPlay: Boolean = false,
+    onAutoPlayConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember(uri) { mutableStateOf(false) }
@@ -2613,13 +2772,19 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
     var scrubbing by remember(uri) { mutableStateOf(false) }
     var seekPosition by remember(uri) { mutableFloatStateOf(0f) }
     var speed by remember(uri) { mutableFloatStateOf(1f) }
-    var looping by remember(uri) { mutableStateOf(false) }
     var showSpeedMenu by remember(uri) { mutableStateOf(false) }
+    var showModeMenu by remember(uri) { mutableStateOf(false) }
+    val latestPlaybackMode by rememberUpdatedState(playbackMode)
+    val latestOnPlaybackComplete by rememberUpdatedState(onPlaybackComplete)
     DisposableEffect(uri) {
         val mediaPlayer = MediaPlayer()
         player = mediaPlayer
         mediaPlayer.setOnPreparedListener { prepared = true; durationMs = mediaPlayer.duration.coerceAtLeast(0) }
-        mediaPlayer.setOnCompletionListener { playing = false; runCatching { mediaPlayer.seekTo(0) } }
+        mediaPlayer.setOnCompletionListener {
+            playing = false
+            runCatching { mediaPlayer.seekTo(0) }
+            if (latestPlaybackMode != PlaybackMode.SINGLE_REPEAT) latestOnPlaybackComplete()
+        }
         mediaPlayer.setOnErrorListener { _, _, _ -> failed = true; playing = false; true }
         try { mediaPlayer.setDataSource(context, Uri.parse(uri)); mediaPlayer.prepareAsync() } catch (_: Exception) { failed = true }
         onDispose { runCatching { mediaPlayer.release() }; player = null }
@@ -2630,10 +2795,17 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
             delay(200)
         }
     }
-    LaunchedEffect(speed, looping, prepared) {
+    LaunchedEffect(speed, playbackMode, prepared) {
         player?.let { mediaPlayer ->
-            mediaPlayer.isLooping = looping
+            mediaPlayer.isLooping = playbackMode == PlaybackMode.SINGLE_REPEAT
             runCatching { mediaPlayer.playbackParams = mediaPlayer.playbackParams.setSpeed(speed) }
+        }
+    }
+    LaunchedEffect(prepared, autoPlay) {
+        if (prepared && autoPlay) {
+            runCatching { player?.start() }
+            playing = true
+            onAutoPlayConsumed()
         }
     }
     @Composable
@@ -2668,7 +2840,14 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
                         }
                     }
                 }
-                TextButton(onClick = { looping = !looping }) { Text(if (looping) "循环开" else "循环关", color = contentColor) }
+                Box {
+                    TextButton(onClick = { showModeMenu = true }) { Text(playbackMode.label, color = contentColor) }
+                    DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
+                        PlaybackMode.entries.forEach { mode ->
+                            DropdownMenuItem(text = { Text(mode.label) }, onClick = { onPlaybackModeChange(mode); showModeMenu = false })
+                        }
+                    }
+                }
             }
         }
     }
@@ -2681,7 +2860,7 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
             }
             controls(
                 Color.White,
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 36.dp)
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 72.dp)
                     .background(Color.Black.copy(alpha = .82f)).padding(horizontal = 16.dp, vertical = 10.dp),
             )
         }
@@ -2699,6 +2878,27 @@ private fun AudioPreview(uri: String, modifier: Modifier = Modifier, fullScreen:
 private fun formatMediaTime(milliseconds: Int): String {
     val seconds = (milliseconds.coerceAtLeast(0) / 1000)
     return "%d:%02d".format(seconds / 60, seconds % 60)
+}
+
+private fun clampVideoOffset(size: androidx.compose.ui.unit.IntSize, scale: Float, offset: Offset): Offset {
+    val maxX = size.width.coerceAtLeast(0) * (scale - 1f).coerceAtLeast(0f) / 2f
+    val maxY = size.height.coerceAtLeast(0) * (scale - 1f).coerceAtLeast(0f) / 2f
+    return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+}
+
+private fun nextPlayableAsset(assets: List<Asset>, category: String, currentUri: String, mode: PlaybackMode): Asset? {
+    if (mode == PlaybackMode.SINGLE_REPEAT) return null
+    val queue = assets.filter { it.category == category }
+    val currentIndex = queue.indexOfFirst { it.uri == currentUri }
+    if (queue.isEmpty() || currentIndex < 0) return null
+    return when (mode) {
+        PlaybackMode.SINGLE_REPEAT -> null
+        PlaybackMode.SEQUENTIAL -> queue.getOrNull(currentIndex + 1)
+        PlaybackMode.SHUFFLE -> {
+            if (queue.size == 1) queue.first()
+            else queue.filterIndexed { index, _ -> index != currentIndex }.random()
+        }
+    }
 }
 
 private fun AssetCategory.label() = when (this) { AssetCategory.IMAGE -> "图片"; AssetCategory.VIDEO -> "视频"; AssetCategory.AUDIO -> "音频"; AssetCategory.TEXT -> "文本 / TXT"; AssetCategory.WORD -> "Word · DOC / DOCX"; AssetCategory.EXCEL -> "Excel"; AssetCategory.PPT -> "PPT"; AssetCategory.PDF -> "PDF"; AssetCategory.OTHER -> "其他" }
