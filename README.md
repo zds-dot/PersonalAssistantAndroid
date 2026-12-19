@@ -26,3 +26,11 @@
 - 第三方应用需要先由用户授予无障碍权限。只图标化、加密、登录后可见或反爬的内容，来源应用或网页不公开时无法保证提取。
 - 视频及音频是否能下载取决于可访问的媒体地址与来源平台限制；公开网页解析不会绕过登录、加密或平台访问限制。
 - 设备上的数据库、原始媒体、API 密钥、截图和日志不包含在此代码仓库内。
+
+## 交接文档（给接手的开发者 / AI）
+
+- `HANDOFF_TXT_EDITOR.md`：TXT 编辑器重写交接表——代码地图、模型不变量、踩过的坑、验证方法与已知限制。
+- `TXT_EDITOR_REWRITE_REPORT.md`：TXT 编辑器重写说明报告（现象、根因、改动、验证）。
+- `HANDOFF_TO_CODEX.md`、`HANDOFF_INDEXING.md`：更早的语义搜索 / 资源库索引交接记录。
+
+每次推送到 `main` 后，GitHub Actions（`.github/workflows/build-apk.yml`）会自动构建 Debug APK 并发布到 Releases（标签 `apk-build-<运行编号>`，资产 `app-debug.apk`）。
