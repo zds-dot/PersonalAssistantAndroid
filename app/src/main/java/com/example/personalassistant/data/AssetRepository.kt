@@ -57,7 +57,12 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val uri = Uri.parse(asset.uri)
         val original = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
         val (charset, bom) = textWriteEncoding(original)
-        val body = text.toByteArray(charset)
+        // Keep the file's original line-ending style (CRLF for Windows-style novels, LF otherwise).
+        val usesCrlf = original != null && runCatching {
+            String(original, bom.size, original.size - bom.size, charset).contains("\r\n")
+        }.getOrDefault(false)
+        val normalizedText = if (usesCrlf) text.replace("\r\n", "\n").replace("\n", "\r\n") else text
+        val body = normalizedText.toByteArray(charset)
         val bytes = if (bom.isEmpty()) body else bom + body
         val written = runCatching {
             context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } != null
@@ -68,9 +73,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             if (uri.authority == context.packageName + ".sharedfiles" && file != null) file.writeBytes(bytes)
             else throw IOException("无法写入该 TXT 文件，请检查存储权限")
         }
-        val updated = asset.copy(sizeBytes = bytes.size.toLong(), modifiedAt = System.currentTimeMillis())
-        dao.upsert(updated)
-        updated
+        val now = System.currentTimeMillis()
+        dao.updateFileMetadata(asset.id, bytes.size.toLong(), now)
+        asset.copy(sizeBytes = bytes.size.toLong(), modifiedAt = now)
     }
     private fun textWriteEncoding(original: ByteArray?): Pair<java.nio.charset.Charset, ByteArray> {
         val b = original ?: return Charsets.UTF_8 to ByteArray(0)

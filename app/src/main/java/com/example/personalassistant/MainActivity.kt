@@ -576,7 +576,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         pendingDeleteSession = null
     }
     val activeAssets by repository.observe(selected).collectAsState(initial = emptyList())
-    val indexAssets by remember(repository) { repository.observe(null) }.collectAsState(initial = emptyList())
     val trashAssets by repository.observeTrash().collectAsState(initial = emptyList())
     val trashCount by repository.observeTrashCount().collectAsState(initial = 0)
     var sort by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(BrowseSort.RECENT) }

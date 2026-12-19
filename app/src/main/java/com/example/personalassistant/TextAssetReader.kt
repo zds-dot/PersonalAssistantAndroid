@@ -177,6 +177,13 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                     previewPublished = true
                                 }
                             }
+                            // A heading on the very last line has no trailing newline; still pick it up.
+                            run {
+                                val lastLine = line.toString().trim()
+                                if (lastLine.isNotEmpty() && lastLine in editorHeadings && lastLine.length <= 120) {
+                                    editorToc += ReaderTocEntry(lineStart, lastLine)
+                                }
+                            }
                             val contents = (editorToc + readContents(prefix.toString()) + laterHeadings).distinctBy { it.index }.sortedBy { it.index }
                             writer.flush()
                             val loaded = ReaderDocument(cache, position, starts.toIntArray(), contents.distinctBy { it.index }, complete = true)

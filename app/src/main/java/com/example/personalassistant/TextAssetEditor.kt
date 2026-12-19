@@ -144,44 +144,51 @@ internal fun TxtEditorScreen(
         if (dirty && !saving) confirmDiscard = true else onClose()
     }
 
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    fun handleSavePayload(payloadJson: String?) {
+        if (!saving) return
+        val payload = runCatching { if (payloadJson.isNullOrBlank()) null else JSONObject(payloadJson) }.getOrNull()
+        if (payload == null) {
+            saving = false
+            toast("读取编辑内容失败，请重试")
+            return
+        }
+        val newText = normalizeEditedText(payload.optString("text"), originalText)
+        val newHtml = payload.optString("html")
+        val headings = payload.optJSONArray("headings")
+        val textChanged = newText != originalText
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    // Formatting-only edits keep the TXT untouched; only the local sidecar changes.
+                    val saved = if (textChanged) repository.saveTextAsset(asset, newText) else asset
+                    saveEditorSidecar(context, asset.id, newText, newHtml, headings)
+                    if (textChanged) runCatching { repository.indexTextAssets(listOf(asset.id)) }
+                    saved
+                }
+                if (textChanged) SemanticIndexWorker.enqueue(context)
+                saving = false
+                dirty = false
+                onSaved(updated)
+                onClose()
+            } catch (e: Exception) {
+                saving = false
+                toast(e.message ?: "保存失败")
+            }
+        }
+    }
+
     fun save() {
         val view = webView ?: return
         if (saving) return
         saving = true
+        // Push the payload through a JS bridge instead of evaluateJavascript's return value:
+        // novels are hundreds of KB and the callback would exceed the Binder transaction limit.
         view.evaluateJavascript(
-            "(function(){var e=document.getElementById('editor'); if(!e) return ''; var hs=[]; e.querySelectorAll('h1,h2').forEach(function(n){var t=(n.innerText||'').trim(); if(t) hs.push({t:t,l:n.tagName.toLowerCase()});}); return JSON.stringify({text:e.innerText, html:e.innerHTML, headings:hs});})()",
-        ) { raw ->
-            val payload = runCatching {
-                val inner = JSONTokener(raw).nextValue() as String
-                JSONObject(inner)
-            }.getOrNull()
-            if (payload == null) {
-                saving = false
-                toast("读取编辑内容失败，请重试")
-                return@evaluateJavascript
-            }
-            val newText = normalizeEditedText(payload.optString("text"), originalText)
-            val newHtml = payload.optString("html")
-            val headings = payload.optJSONArray("headings")
-            scope.launch {
-                try {
-                    val updated = withContext(Dispatchers.IO) {
-                        val saved = repository.saveTextAsset(asset, newText)
-                        saveEditorSidecar(context, asset.id, newText, newHtml, headings)
-                        runCatching { repository.indexTextAssets(listOf(asset.id)) }
-                        saved
-                    }
-                    SemanticIndexWorker.enqueue(context)
-                    saving = false
-                    dirty = false
-                    onSaved(updated)
-                    onClose()
-                } catch (e: Exception) {
-                    saving = false
-                    toast(e.message ?: "保存失败")
-                }
-            }
-        }
+            "(function(){try{var e=document.getElementById('editor'); if(!e){AndroidEditor.onSaveError('编辑器尚未就绪'); return;} var hs=[]; e.querySelectorAll('h1,h2').forEach(function(n){var t=(n.innerText||'').trim(); if(t) hs.push({t:t,l:n.tagName.toLowerCase()});}); AndroidEditor.onSavePayload(JSON.stringify({text:e.innerText, html:e.innerHTML, headings:hs}));}catch(err){AndroidEditor.onSaveError(String(err));}})()",
+            null,
+        )
     }
 
     LaunchedEffect(asset.id) {
@@ -248,6 +255,15 @@ internal fun TxtEditorScreen(
                                 WebView(ctx).apply {
                                     isFocusable = true
                                     isFocusableInTouchMode = true
+                                    addJavascriptInterface(
+                                        EditorJsBridge(
+                                            onPayload = { payload -> mainHandler.post { handleSavePayload(payload) } },
+                                            onError = { message -> mainHandler.post {
+                                                if (saving) { saving = false; toast(message.ifBlank { "读取编辑内容失败，请重试" }) }
+                                            } },
+                                        ),
+                                        "AndroidEditor",
+                                    )
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = false
                                     settings.allowFileAccess = false
@@ -406,6 +422,18 @@ private fun EditorToolButton(
     }
 }
 
+/** Receives large save payloads from the editor page in-process (no Binder size limit). */
+private class EditorJsBridge(
+    private val onPayload: (String) -> Unit,
+    private val onError: (String) -> Unit,
+) {
+    @android.webkit.JavascriptInterface
+    fun onSavePayload(payload: String) = onPayload(payload)
+
+    @android.webkit.JavascriptInterface
+    fun onSaveError(message: String) = onError(message)
+}
+
 private fun decodeJsString(raw: String?): String? = runCatching {
     if (raw.isNullOrBlank() || raw == "null") null else JSONTokener(raw).nextValue() as? String
 }.getOrNull()
@@ -413,7 +441,8 @@ private fun decodeJsString(raw: String?): String? = runCatching {
 private fun normalizeEditedText(raw: String, original: String): String {
     var text = raw.replace("\r\n", "\n").replace('\r', '\n').replace('\u00A0', ' ')
     text = text.trimEnd('\n')
-    if (original.endsWith("\n") && text.isNotEmpty()) text += "\n"
+    val trailingNewlines = original.length - original.trimEnd('\n').length
+    if (trailingNewlines > 0 && text.isNotEmpty()) text += "\n".repeat(trailingNewlines)
     return text
 }
 
@@ -483,6 +512,13 @@ html,body{margin:0;padding:0;background:#F3F0E5;-webkit-text-size-adjust:100%;}
 #editor div{margin:0;}
 #editor h1{font-size:1.55em;font-weight:700;line-height:1.45;margin:16px 0 8px;}
 #editor h2{font-size:1.28em;font-weight:700;line-height:1.5;margin:12px 0 6px;}
+#editor font[size="1"]{font-size:12px;}
+#editor font[size="2"]{font-size:15px;}
+#editor font[size="3"]{font-size:18px;}
+#editor font[size="4"]{font-size:21px;}
+#editor font[size="5"]{font-size:25px;}
+#editor font[size="6"]{font-size:30px;}
+#editor font[size="7"]{font-size:36px;}
 </style></head><body><div id="editor" contenteditable="true" spellcheck="false">$body</div></body></html>"""
 }
 
@@ -493,19 +529,22 @@ private fun escapeEditorHtml(text: String): String = text
 
 /** Full-screen host for the TXT editor; declared with adjustResize so the toolbar stays above the IME. */
 class TxtEditorActivity : ComponentActivity() {
+    private var database: AssistantDatabase? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val assetId = intent.getLongExtra(EXTRA_ASSET_ID, -1L)
-        val database = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
+        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
             .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
             .build()
-        val repository = AssetRepository(applicationContext, database.assetDao(), database.semanticDao())
+        database = db
+        val repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF535FD2), background = Color(0xFFF7F7FB))) {
                 var asset by remember { mutableStateOf<Asset?>(null) }
                 var missing by remember { mutableStateOf(false) }
                 LaunchedEffect(assetId) {
-                    val loaded = withContext(Dispatchers.IO) { runCatching { database.assetDao().get(assetId) }.getOrNull() }
+                    val loaded = withContext(Dispatchers.IO) { runCatching { db.assetDao().get(assetId) }.getOrNull() }
                     if (loaded == null) missing = true else asset = loaded
                 }
                 val current = asset
@@ -524,6 +563,11 @@ class TxtEditorActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        runCatching { database?.close() }
     }
 
     companion object {

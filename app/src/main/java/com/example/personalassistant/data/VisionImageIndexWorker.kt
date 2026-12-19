@@ -43,9 +43,9 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 completed++
             }
             SemanticIndexWorker.enqueue(applicationContext)
-            val remaining = ids.size - completed
+            val remaining = dao.countPendingVisualIndexesForIds(ids)
             if (!isStopped && remaining > 0) enqueueContinue(applicationContext, ids)
-            Result.success(workDataOf(KEY_DONE to (ids.size - remaining), KEY_REMAINING to remaining, KEY_BATCH_DONE to completed))
+            Result.success(workDataOf(KEY_DONE to (ids.size - remaining).coerceAtLeast(0), KEY_REMAINING to remaining, KEY_BATCH_DONE to completed))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
