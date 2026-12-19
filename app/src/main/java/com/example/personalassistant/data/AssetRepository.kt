@@ -109,6 +109,10 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             sizeBytes = 0L, modifiedAt = System.currentTimeMillis(), source = "capture-link", note = "悬浮窗收藏 · ${uri.host}")) != -1L
     }
     fun observe(category: AssetCategory?): Flow<List<Asset>> = if (category == null) dao.observeAll() else dao.observeCategory(category.name)
+    suspend fun searchByName(query: String, category: AssetCategory?): List<Asset> = withContext(Dispatchers.IO) {
+        val term = query.trim().take(120)
+        if (term.isBlank()) emptyList() else dao.searchByNameTerm(term, category?.name)
+    }
     fun observeTrash(): Flow<List<Asset>> = dao.observeTrash()
     fun observeTrashCount(): Flow<Int> = dao.observeTrashCount()
     suspend fun mediaTrashIntentSender(ids: List<Long>, trash: Boolean): IntentSender? = withContext(Dispatchers.IO) {

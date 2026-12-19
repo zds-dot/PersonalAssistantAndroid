@@ -583,6 +583,16 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
     var searchHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var searchResults by remember { mutableStateOf<List<Asset>>(emptyList()) }
+    LaunchedEffect(page, fileQuery, searchCategory, searchHistory) {
+        if (page != "search" || searchHistory || fileQuery.isBlank()) {
+            searchResults = emptyList()
+        } else {
+            searchResults = emptyList()
+            delay(160)
+            searchResults = repository.searchByName(fileQuery, searchCategory)
+        }
+    }
     val showTrash = page == "trash"
     var densityLevel by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(2) }
     val compact = densityLevel <= 2
@@ -1635,13 +1645,6 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
             if (page == "search") {
-                val searchAssets by remember(searchCategory) { repository.observe(searchCategory) }.collectAsState(initial = emptyList())
-                val results = remember(searchAssets, fileQuery) {
-                    val term = fileQuery.trim()
-                    if (term.isEmpty()) emptyList() else searchAssets.filter {
-                        it.displayName.contains(term, ignoreCase = true) || it.userLabel?.contains(term, ignoreCase = true) == true
-                    }
-                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
@@ -1670,7 +1673,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }
                 if (fileQuery.isBlank()) {
                     Text(if (searchHistory) "输入关键词搜索本机保存的聊天记录" else "输入完整或部分文件名", modifier = Modifier.padding(vertical = 12.dp))
-                } else if (if (searchHistory) historyHits.isEmpty() else results.isEmpty()) {
+                } else if (if (searchHistory) historyHits.isEmpty() else searchResults.isEmpty()) {
                     Text("没有找到匹配内容", modifier = Modifier.padding(vertical = 12.dp))
                 } else if (searchHistory) {
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -1689,8 +1692,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(results, key = { it.id }) { file ->
-                            SearchResultRow(file) { showAssetPreview(file, results, "搜索结果") }
+                        items(searchResults, key = { it.id }) { file ->
+                            SearchResultRow(file) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
                     }
                 }
