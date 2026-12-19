@@ -67,6 +67,9 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             }
         }
         val descriptions = linkedSetOf<String>()
+        var zhihuBody = ""
+        val zhihuUrl = connection.url
+        val zhihuHost = zhihuUrl.host.lowercase()
         val attributes = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
         Regex("""<(meta|img|audio|video|source|track|link)\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { tag ->
             val values = attributes.findAll(tag.value).associate {
@@ -113,6 +116,10 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
                 it.groupValues[1].lowercase() to it.groupValues.drop(2).firstOrNull(String::isNotEmpty).orEmpty()
             }
             val raw = script.groupValues[2].trim()
+            if ((zhihuHost == "zhihu.com" || zhihuHost.endsWith(".zhihu.com")) &&
+                settings["id"] == "js-initialData") {
+                zhihuBody = readZhihuBody(zhihuUrl.path, raw)
+            }
             val isStructured = settings["type"]?.lowercase() in setOf("application/ld+json", "application/json") ||
                 settings["id"] in setOf("__NEXT_DATA__", "RENDER_DATA", "SIGI_STATE", "__UNIVERSAL_DATA_FOR_REHYDRATION__")
             if (isStructured || raw.startsWith("{") || raw.startsWith("[")) {
@@ -132,7 +139,8 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             Regex("请尝试在抖音.{0,8}内观看").containsMatchIn(body)
         val paragraphs = if (appOnly) descriptions.filterNot {
             "记录美好生活" in it || "请尝试" in it || "抱歉出错" in it
-        } else descriptions + body
+        } else if (zhihuBody.isNotBlank()) listOf(zhihuBody) + descriptions
+        else descriptions + body
         val links = Regex("""<a\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).mapNotNull { tag ->
             val href = attributes.findAll(tag.value).firstOrNull { it.groupValues[1].equals("href", true) }
                 ?.groupValues?.drop(2)?.firstOrNull(String::isNotBlank)?.trim() ?: return@mapNotNull null
@@ -140,10 +148,24 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             runCatching { URL(connection.url, Html.fromHtml(href, 0).toString()) }.getOrNull()
                 ?.takeIf { it.protocol in setOf("http", "https") && it.host.isNotBlank() }?.toString()
         }.distinct().take(100).toList()
-        PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(60000), media, appOnly, links)
+        PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(60000), media, appOnly, links,
+            source = "zhihu-body".takeIf { zhihuBody.isNotBlank() })
     } finally {
         connection.disconnect()
     }
+}
+
+private fun readZhihuBody(path: String, raw: String): String {
+    val segments = path.trim('/').split('/')
+    val (collection, id) = when {
+        segments.size == 4 && segments[0] == "question" && segments[2] == "answer" -> "answers" to segments[3]
+        segments.size == 2 && segments[0] == "p" -> "articles" to segments[1]
+        else -> return ""
+    }
+    val content = runCatching { JSONObject(raw) }.getOrNull()
+        ?.optJSONObject("initialState")?.optJSONObject("entities")
+        ?.optJSONObject(collection)?.optJSONObject(id)?.optString("content").orEmpty()
+    return Html.fromHtml(content, Html.FROM_HTML_MODE_COMPACT).toString().trim()
 }
 
 private fun xPostId(rawUrl: String): String? {

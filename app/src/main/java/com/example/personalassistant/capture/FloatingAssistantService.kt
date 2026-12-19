@@ -6,6 +6,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import android.content.Intent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -237,7 +240,8 @@ class FloatingAssistantService : Service() {
                         }
                         if (rendered != null) {
                             publicPage = PublicPage(
-                                mergePageText(rendered.text, initial?.text.orEmpty()),
+                                if (initial?.source == "zhihu-body") initial.text
+                                else mergePageText(rendered.text, initial?.text.orEmpty()),
                                 initial?.media.orEmpty() + rendered.media,
                                 rendered.appOnly || initial?.appOnly == true,
                                 (initial?.links.orEmpty() + rendered.links).distinct(),
@@ -249,21 +253,30 @@ class FloatingAssistantService : Service() {
                     }
                     val page = publicPage
                     readingBody = false
+                    refreshResults?.invoke()
                     val videos = page?.media.orEmpty().filterValues { it == "视频" }.keys
                     if (page != null && videos.isNotEmpty()) {
                         val found = page.media.toMutableMap()
-                        for ((index, url) in videos.withIndex()) {
-                            showFeedback("正在分离视频音轨（${index + 1}/${videos.size}）…")
-                            try {
-                                val file = deriveCapturedAudio(applicationContext, url)
-                                derivedFiles.add(file)
-                                found[Uri.fromFile(file).toString()] = "音频"
-                                publicPage = page.copy(media = found.toMap())
-                                refreshResults?.invoke()
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                derivedAudioFailed++
+                        val slots = Semaphore(2)
+                        var completed = 0
+                        showFeedback("正在分离视频音轨（0/${videos.size}）…")
+                        coroutineScope {
+                            for (url in videos) launch {
+                                slots.withPermit {
+                                    try {
+                                        val file = deriveCapturedAudio(applicationContext, url)
+                                        derivedFiles.add(file)
+                                        found[Uri.fromFile(file).toString()] = "音频"
+                                        publicPage = page.copy(media = found.toMap())
+                                        refreshResults?.invoke()
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        derivedAudioFailed++
+                                    }
+                                    completed++
+                                    showFeedback("正在分离视频音轨（$completed/${videos.size}）…")
+                                }
                             }
                         }
                     }
