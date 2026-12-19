@@ -67,9 +67,14 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             }
         }
         val descriptions = linkedSetOf<String>()
+        // Zhihu often server-renders the answer/article even when js-initialData has no
+        // entities (for example, /en/answer/{id}). Prefer the actual rich-text node.
         var zhihuBody = ""
         val zhihuUrl = connection.url
         val zhihuHost = zhihuUrl.host.lowercase()
+        if (zhihuHost == "zhihu.com" || zhihuHost.endsWith(".zhihu.com")) {
+            zhihuBody = extractZhihuRenderedBody(html)
+        }
         val attributes = Regex("""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
         Regex("""<(meta|img|audio|video|source|track|link)\b[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).forEach { tag ->
             val values = attributes.findAll(tag.value).associate {
@@ -117,7 +122,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             }
             val raw = script.groupValues[2].trim()
             if ((zhihuHost == "zhihu.com" || zhihuHost.endsWith(".zhihu.com")) &&
-                settings["id"] == "js-initialData") {
+                settings["id"] == "js-initialData" && zhihuBody.isBlank()) {
                 zhihuBody = readZhihuBody(zhihuUrl.path, raw)
             }
             val isStructured = settings["type"]?.lowercase() in setOf("application/ld+json", "application/json") ||
@@ -153,6 +158,46 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
     } finally {
         connection.disconnect()
     }
+}
+
+/** Extracts Zhihu's server-rendered rich text without depending on its changing React state shape. */
+private fun extractZhihuRenderedBody(html: String): String {
+    val tags = Regex("""(?is)<([a-z][a-z0-9:-]*)\b[^>]*>""")
+    val classAttribute = Regex("""(?is)\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    val candidates = mutableListOf<String>()
+    for (opening in tags.findAll(html)) {
+        val tagName = opening.groupValues[1].lowercase()
+        if (tagName !in setOf("div", "article", "section")) continue
+        val className = classAttribute.find(opening.value)?.let {
+            it.groupValues[1].ifBlank { it.groupValues[2] }
+        }.orEmpty()
+        val normalized = className.lowercase()
+        val isRichText = "post-richtext" in normalized ||
+            ("richtext" in normalized && "ztext" in normalized)
+        if (!isRichText) continue
+
+        val token = Regex("""(?is)</?${Regex.escape(tagName)}\b[^>]*>""")
+        var depth = 0
+        var end = -1
+        for (match in token.findAll(html, opening.range.first)) {
+            val isClose = match.value.startsWith("</")
+            val isVoid = match.value.endsWith("/>")
+            if (isClose) {
+                depth--
+                if (depth == 0) { end = match.range.last + 1; break }
+            } else if (!isVoid) {
+                depth++
+            }
+        }
+        if (end <= opening.range.first) continue
+        val fragment = html.substring(opening.range.first, end)
+            .replace(Regex("""(?is)<(script|style|noscript)\b[^>]*>.*?</\1\s*>"""), " ")
+        val text = Html.fromHtml(fragment, Html.FROM_HTML_MODE_COMPACT).toString()
+            .replace('\u00a0', ' ').lineSequence().map(String::trim)
+            .filter(String::isNotEmpty).joinToString("\n").trim()
+        if (text.isNotBlank()) candidates.add(text)
+    }
+    return candidates.maxByOrNull(String::length).orEmpty()
 }
 
 private fun readZhihuBody(path: String, raw: String): String {
