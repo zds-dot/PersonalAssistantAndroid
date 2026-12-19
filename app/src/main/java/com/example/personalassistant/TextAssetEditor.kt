@@ -3,22 +3,37 @@ package com.example.personalassistant
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -26,17 +41,34 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.room.Room
 import com.example.personalassistant.data.Asset
 import com.example.personalassistant.data.AssetRepository
@@ -52,9 +84,9 @@ import com.example.personalassistant.data.visualDescriptionMigration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -63,19 +95,36 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 
-private const val EDITOR_BASE_FONT_PX = 18
 private val editorPaper = Color(0xFFF3F0E5)
 private val editorInk = Color(0xFF302D27)
 private val editorMuted = Color(0xFF716A5C)
 private val editorToolbar = Color(0xFFEDE8D8)
+private val editorLine = Color(0xFFD9D3C2)
+private val editorSelection = Color(0x334E63E6)
 
-// Font size levels 1..7 mapped to pixels (level 3 = body text).
-private val editorFontSizes = intArrayOf(12, 15, 18, 21, 25, 30, 36)
+private val editorColors = listOf(
+    "默认" to 0xFF302D27.toInt(),
+    "红" to 0xFFC62828.toInt(),
+    "橙" to 0xFFE65100.toInt(),
+    "黄" to 0xFFB58900.toInt(),
+    "绿" to 0xFF2E7D32.toInt(),
+    "青" to 0xFF00796B.toInt(),
+    "蓝" to 0xFF1565C0.toInt(),
+    "紫" to 0xFF6A1B9A.toInt(),
+    "粉" to 0xFFC2185B.toInt(),
+    "棕" to 0xFF6D4C41.toInt(),
+    "灰" to 0xFF616161.toInt(),
+)
 
 /**
  * TXT editor opened by long-pressing the reading page.
  * Plain text is written back to the original .txt file on 确认; rich formatting
  * (bold / italic / underline / color / font size / alignment / 大目录 / 小目录) lives in a local sidecar.
+ *
+ * The document is rendered as a Compose [LazyColumn] of paragraphs, so only visible paragraphs are
+ * laid out and drawn. (The previous WebView `contenteditable` layout made long novels lag badly while
+ * scrolling.) Tapping a paragraph edits that single paragraph in a text field; long-pressing and
+ * dragging selects a range across paragraphs for toolbar formatting.
  */
 @Composable
 internal fun TxtEditorScreen(
@@ -87,75 +136,35 @@ internal fun TxtEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val title = asset.userLabel ?: asset.displayName
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var html by remember(asset.id) { mutableStateOf<String?>(null) }
-    var originalText by remember(asset.id) { mutableStateOf("") }
+    var editor by remember(asset.id) { mutableStateOf<TxtEditorState?>(null) }
     var error by remember(asset.id) { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var dirty by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var charCount by remember { mutableIntStateOf(0) }
-    var fontSizeLevel by remember { mutableIntStateOf(3) }
     var confirmDiscard by remember { mutableStateOf(false) }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    var editFocusTick by remember { mutableIntStateOf(0) }
+    var editTarget by remember { mutableIntStateOf(-1) }
+
+    val state = editor
+    val density = LocalDensity.current
+    val listState = rememberLazyListState()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
-    fun runJs(script: String, onResult: ((String?) -> Unit)? = null) {
-        val view = webView ?: return
-        view.evaluateJavascript(script, if (onResult == null) null else { raw -> onResult(decodeJsString(raw)) })
-    }
-
-    /** Runs a formatting command from the page script; shows a hint when nothing is selected. */
-    fun runFormat(script: String) {
-        runJs(script) { result ->
-            when (result) {
-                "no-selection" -> toast("请先长按选中要设置的文字")
-                "ok" -> dirty = true
-            }
-        }
-    }
-
-    fun copySelection() {
-        runJs("Ed.copyText()") { text ->
-            if (text.isNullOrEmpty()) {
-                toast("请先长按选中要复制的文字")
-            } else {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("文本", text))
-                toast("已复制")
-            }
-        }
-    }
-
-    fun pasteClipboard() {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = clipboard.primaryClip?.let { clip ->
-            if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString() else null
-        }.orEmpty()
-        if (text.isEmpty()) {
-            toast("剪贴板里没有可粘贴的文字")
-            return
-        }
-        runFormat("Ed.pasteText(" + JSONObject.quote(text) + ")")
-    }
-
-    fun requestClose() {
-        if (dirty && !saving) confirmDiscard = true else onClose()
-    }
-
-    fun handleSavePayload(payloadJson: String?) {
+    fun handleSavePayload(payloadJson: String) {
         if (!saving) return
-        val payload = runCatching { if (payloadJson.isNullOrBlank()) null else JSONObject(payloadJson) }.getOrNull()
-        if (payload == null) {
+        val s = editor
+        val payload = runCatching { JSONObject(payloadJson) }.getOrNull()
+        if (s == null || payload == null) {
             saving = false
             toast("读取编辑内容失败，请重试")
             return
         }
-        val newText = normalizeEditedText(payload.optString("text"), originalText)
+        val newText = normalizeEditedText(payload.optString("text"), s.originalText)
         val newHtml = payload.optString("html")
         val headings = payload.optJSONArray("headings")
-        val textChanged = newText != originalText
+        val textChanged = newText != s.originalText
         scope.launch {
             try {
                 val updated = withContext(Dispatchers.IO) {
@@ -167,9 +176,7 @@ internal fun TxtEditorScreen(
                 }
                 if (textChanged) SemanticIndexWorker.enqueue(context)
                 saving = false
-                dirty = false
                 onSaved(updated)
-                onClose()
             } catch (e: Exception) {
                 saving = false
                 toast(e.message ?: "保存失败")
@@ -178,57 +185,106 @@ internal fun TxtEditorScreen(
     }
 
     fun save() {
-        val view = webView ?: return
+        val s = editor ?: return
         if (saving) return
         saving = true
-        // Payload goes through the JS bridge (in-process), so large novels are not limited by Binder.
-        runJs("Ed.savePayload()") { result ->
-            if (result == "no-editor") {
-                saving = false
-                toast("读取编辑内容失败，请重试")
-            }
+        handleSavePayload(s.payload())
+    }
+
+    fun requestClose() {
+        if ((editor?.dirty == true) && !saving) confirmDiscard = true else onClose()
+    }
+
+    fun enterEdit(blockIndex: Int, offset: Int) {
+        val s = editor ?: return
+        if (blockIndex !in s.blocks.indices) return
+        // Tapping another paragraph while one is being edited: drop the old field's focus first.
+        focusManager.clearFocus()
+        s.setCaret(DocPos(blockIndex, offset.coerceAtLeast(0)))
+        s.syncPendingFromSelection()
+        editTarget = blockIndex
+        editFocusTick++
+    }
+
+    // Once the IME has finished resizing the list, make sure the paragraph being edited is still visible.
+    // (Keyed on the edit tick only: reading the IME inset in composition would recompose the whole
+    // screen on every animation frame while the keyboard slides in.)
+    LaunchedEffect(editFocusTick) {
+        val s = editor ?: return@LaunchedEffect
+        if (s.mode != EditorMode.EDIT) return@LaunchedEffect
+        delay(320)
+        val target = s.head.block
+        val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target } ?: return@LaunchedEffect
+        val vpTop = listState.layoutInfo.viewportStartOffset
+        val vpBottom = listState.layoutInfo.viewportEndOffset
+        val delta = when {
+            info.offset < vpTop -> info.offset - vpTop
+            info.offset + info.size > vpBottom -> info.offset + info.size - vpBottom
+            else -> 0
+        }
+        if (delta != 0) listState.scrollBy(delta.toFloat())
+    }
+
+    fun leaveEdit() {
+        val s = editor ?: return
+        focusManager.clearFocus()
+        keyboard?.hide()
+        if (s.hasSelection()) s.mode = EditorMode.SELECT else s.clearSelection()
+    }
+
+    fun runFormat(action: (TxtEditorState) -> Unit) {
+        val s = editor ?: return
+        if (!s.hasSelection() && s.mode != EditorMode.EDIT) {
+            toast("请先长按选中要调整的文字")
+            return
+        }
+        action(s)
+        s.syncPendingFromSelection()
+    }
+
+    fun copySelection() {
+        val s = editor ?: return
+        val text = s.selectedText()
+        if (text.isEmpty()) { toast("请先长按选中要复制的文字"); return }
+        clipboard.setPrimaryClip(ClipData.newPlainText("文本", text))
+        toast("已复制")
+    }
+
+    fun pasteClipboard() {
+        val s = editor ?: return
+        if (s.mode == EditorMode.BROWSE) { toast("请先点一下要粘贴的位置"); return }
+        val text = clipboard.primaryClip?.let { clip ->
+            if (clip.itemCount > 0) clip.getItemAt(0).coerceToText(context)?.toString() else null
+        }.orEmpty()
+        if (text.isEmpty()) { toast("剪贴板里没有可粘贴的文字"); return }
+        s.replaceSelection(text)
+        if (s.mode == EditorMode.EDIT) {
+            editTarget = s.head.block
+            editFocusTick++
         }
     }
 
     LaunchedEffect(asset.id) {
         try {
             val loaded = withContext(Dispatchers.IO) { loadTxtEditorContent(context, asset) }
-            originalText = loaded.first
-            charCount = loaded.first.count { !it.isWhitespace() }
-            html = loaded.second
+            editor = TxtEditorState(loaded.blocks, loaded.originalText)
         } catch (e: Exception) {
             error = e.message ?: "无法读取这个 TXT 文件"
         }
     }
 
-    LaunchedEffect(html, webView) {
-        val view = webView ?: return@LaunchedEffect
-        val content = html ?: return@LaunchedEffect
-        view.loadDataWithBaseURL(null, content, "text/html", "utf-8", null)
-    }
-
-    // Polling only reads a cheap counter; the heavy innerText length is fetched after real edits.
-    LaunchedEffect(webView) {
-        var lastEdits = -1
-        while (true) {
-            delay(1000)
-            val view = webView ?: break
-            view.evaluateJavascript("String(window.__edits||0)") { raw ->
-                val edits = decodeJsString(raw)?.toIntOrNull() ?: 0
-                if (edits != lastEdits) {
-                    lastEdits = edits
-                    if (edits > 0) dirty = true
-                    view.evaluateJavascript("String((document.getElementById('editor')||document.body).innerText.length)") { lengthRaw ->
-                        decodeJsString(lengthRaw)?.toIntOrNull()?.let { if (it > 0 || charCount == 0) charCount = it }
-                    }
-                }
-            }
+    BackHandler {
+        val s = editor
+        when {
+            confirmDiscard -> confirmDiscard = false
+            saving -> Unit
+            s != null && s.mode == EditorMode.EDIT -> leaveEdit()
+            s != null && s.mode == EditorMode.SELECT -> s.clearSelection()
+            else -> requestClose()
         }
     }
 
-    BackHandler { requestClose() }
     Surface(Modifier.fillMaxSize(), color = editorPaper) {
-        // Full-screen Activity + adjustResize: imePadding keeps the toolbar sitting right above the keyboard.
         Column(Modifier.fillMaxSize().imePadding().statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
@@ -237,129 +293,58 @@ internal fun TxtEditorScreen(
                 IconButton(onClick = { requestClose() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "取消编辑") }
                 Column(Modifier.weight(1f)) {
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = editorInk)
-                    Text("长按进入的 TXT 编辑页 · $charCount 字", style = MaterialTheme.typography.labelSmall, color = editorMuted)
+                    Text("TXT 编辑 · ${state?.charCount ?: 0} 字", style = MaterialTheme.typography.labelSmall, color = editorMuted)
                 }
-                TextButton(onClick = { save() }, enabled = !loading && error == null && !saving) {
+                TextButton(onClick = { save() }, enabled = state != null && error == null && !saving) {
                     Text(if (saving) "保存中…" else "确认", fontWeight = FontWeight.SemiBold)
                 }
             }
-            HorizontalDivider(color = Color(0xFFD9D3C2))
+            HorizontalDivider(color = editorLine)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     error != null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(24.dp), color = Color(0xFF7B392F))
-                    html == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = editorMuted)
-                    else -> AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                isFocusable = true
-                                isFocusableInTouchMode = true
-                                addJavascriptInterface(
-                                    EditorJsBridge(
-                                        onPayload = { payload -> mainHandler.post { handleSavePayload(payload) } },
-                                        onError = { message -> mainHandler.post {
-                                            if (saving) { saving = false; toast(message.ifBlank { "读取编辑内容失败，请重试" }) }
-                                        } },
-                                    ),
-                                    "AndroidEditor",
-                                )
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                setBackgroundColor(AndroidColor.parseColor("#F3F0E5"))
-                                // Tapping the content gives the WebView focus and raises the soft keyboard.
-                                setOnTouchListener { v, event ->
-                                    if (event.action == android.view.MotionEvent.ACTION_DOWN) {
-                                        v.requestFocus()
-                                        v.requestFocusFromTouch()
-                                    } else if (event.action == android.view.MotionEvent.ACTION_UP) {
-                                        v.postDelayed({
-                                            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-                                            imm.showSoftInput(v, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-                                        }, 120)
-                                    }
-                                    false
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageFinished(view: WebView, url: String?) {
-                                        view.requestFocus()
-                                        loading = false
-                                        dirty = false
-                                    }
-                                }
-                                webView = this
-                            }
-                        },
+                    state == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = editorMuted)
+                    else -> TxtEditorDocument(
+                        state = state,
+                        listState = listState,
+                        editFocusTick = editFocusTick,
+                        editTarget = editTarget,
+                        onTapParagraph = { block, offset -> enterEdit(block, offset) },
+                        onSelectionStarted = { focusManager.clearFocus() },
+                        onBlockTapDuringEdit = { focusManager.clearFocus() },
                     )
                 }
             }
-            HorizontalDivider(color = Color(0xFFD9D3C2))
-            Surface(color = editorToolbar) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        EditorToolButton("B", bold = true) { runFormat("Ed.bold()") }
-                        EditorToolButton("I", italic = true) { runFormat("Ed.italic()") }
-                        EditorToolButton("U", underline = true) { runFormat("Ed.underline()") }
-                        EditorToolButton("A−") {
-                            val level = (fontSizeLevel - 1).coerceAtLeast(1)
-                            fontSizeLevel = level
-                            runFormat("Ed.size(${editorFontSizes[level - 1]})")
+            if (state != null && error == null) {
+                HorizontalDivider(color = editorLine)
+                TxtEditorToolbar(
+                    state = state,
+                    onUndo = { state.undo(); state.syncPendingFromSelection() },
+                    onRedo = { state.redo(); state.syncPendingFromSelection() },
+                    onCopy = { copySelection() },
+                    onPaste = { pasteClipboard() },
+                    onSelectAll = { state.setSelection(DocPos(0, 0), DocPos(state.blocks.lastIndex, state.blocks.lastOrNull()?.plain?.length ?: 0)); state.syncPendingFromSelection(); focusManager.clearFocus() },
+                    onCursor = {
+                        // "光标"：enter edit mode at the current caret / selection start.
+                        val pos = state.selectionStart()
+                        enterEdit(pos.block.coerceIn(0, state.blocks.lastIndex), pos.offset)
+                    },
+                    onDelete = {
+                        when {
+                            state.hasSelection() -> { state.replaceSelection(""); state.clearSelection() }
+                            state.mode == EditorMode.EDIT -> {
+                                if (state.deleteBackward() != null) {
+                                    editTarget = state.head.block
+                                    editFocusTick++
+                                }
+                            }
+                            else -> toast("请先长按选中要删除的文字")
                         }
-                        Text("字号 $fontSizeLevel", style = MaterialTheme.typography.labelSmall, color = editorMuted)
-                        EditorToolButton("A+") {
-                            val level = (fontSizeLevel + 1).coerceAtMost(7)
-                            fontSizeLevel = level
-                            runFormat("Ed.size(${editorFontSizes[level - 1]})")
-                        }
-                        EditorToolButton("清除格式") { runFormat("Ed.clearFormat()") }
-                        EditorToolButton("大目录") { runFormat("Ed.block('h1')") }
-                        EditorToolButton("小目录") { runFormat("Ed.block('h2')") }
-                        EditorToolButton("正文") { runFormat("Ed.block('div')") }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        EditorToolButton("左对齐") { runFormat("Ed.align('left')") }
-                        EditorToolButton("居中") { runFormat("Ed.align('center')") }
-                        EditorToolButton("右对齐") { runFormat("Ed.align('right')") }
-                        EditorToolButton("撤销") { runFormat("Ed.undo()") }
-                        EditorToolButton("重做") { runFormat("Ed.redo()") }
-                        EditorToolButton("复制") { copySelection() }
-                        EditorToolButton("粘贴") { pasteClipboard() }
-                        EditorToolButton("全选") { runJs("Ed.selectAll()"); dirty = true }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("文字颜色", style = MaterialTheme.typography.labelSmall, color = editorMuted)
-                        listOf(
-                            "默认" to "#302D27",
-                            "红" to "#C62828",
-                            "橙" to "#E65100",
-                            "黄" to "#B58900",
-                            "绿" to "#2E7D32",
-                            "青" to "#00796B",
-                            "蓝" to "#1565C0",
-                            "紫" to "#6A1B9A",
-                            "粉" to "#C2185B",
-                            "棕" to "#6D4C41",
-                            "灰" to "#616161",
-                        ).forEach { (name, hex) ->
-                            EditorColorDot(name, hex) { runFormat("Ed.color('$hex')") }
-                        }
-                    }
-                }
+                    },
+                    onFormat = { action -> runFormat(action) },
+                    onBlockKind = { kind -> runFormat { it.setBlockKind(kind) } },
+                    onAlign = { side -> runFormat { it.setAlign(side) } },
+                )
             }
         }
     }
@@ -370,7 +355,7 @@ internal fun TxtEditorScreen(
             title = { Text("放弃修改？") },
             text = { Text("当前修改还没有保存，返回后会丢失。") },
             confirmButton = {
-                TextButton(onClick = { confirmDiscard = false; dirty = false; onClose() }) {
+                TextButton(onClick = { confirmDiscard = false; onClose() }) {
                     Text("放弃修改", color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -379,11 +364,459 @@ internal fun TxtEditorScreen(
     }
 }
 
+// ==================================================================== document list
+
+private const val BLOCK_TEXT_INSET_DP = 20
+private const val BLOCK_VERTICAL_INSET_DP = 2
+
 @Composable
-private fun EditorColorDot(name: String, hex: String, onClick: () -> Unit) {
-    val color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(editorInk)
+private fun TxtEditorDocument(
+    state: TxtEditorState,
+    listState: LazyListState,
+    editFocusTick: Int,
+    editTarget: Int,
+    onTapParagraph: (block: Int, offset: Int) -> Unit,
+    onSelectionStarted: () -> Unit,
+    onBlockTapDuringEdit: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val blocks = state.blocks
+    // Read directly so the layout reflects undo / structural edits immediately; this only re-runs the
+    // whole list lambda when paragraphs are inserted or removed, not when typing or formatting.
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp),
+        ) {
+            items(count = blocks.size, key = { it }, contentType = { "txt-block" }) { index ->
+                val block = blocks.getOrNull(index) ?: return@items
+                val isEditing = state.mode == EditorMode.EDIT && state.head.block == index
+                val selRange: IntRange? = if (state.mode == EditorMode.SELECT && state.hasSelection()) {
+                    val s = state.selectionStart(); val e = state.selectionEnd()
+                    val from = if (index < s.block) -1 else if (index == s.block) s.offset else 0
+                    val to = if (index > e.block) -1 else if (index == e.block) e.offset else block.plain.length
+                    if (from < 0 || to < 0) null else from..to
+                } else null
+                TxtBlockRow(
+                    state = state,
+                    index = index,
+                    block = block,
+                    isEditing = isEditing,
+                    selRange = selRange,
+                    editFocusTick = if (editTarget == index) editFocusTick else 0,
+                    onTap = { offset ->
+                        // A tap while another paragraph is being edited sets the caret here after committing focus.
+                        onTapParagraph(index, offset)
+                    },
+                    onLongPress = { offset ->
+                        onSelectionStarted()
+                        state.startSelection(DocPos(index, offset))
+                    },
+                    onDrag = { pos, off ->
+                        val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+                        if (info == null) {
+                            state.dragSelectionTo(DocPos(index, off))
+                        } else {
+                            val viewportY = info.offset + pos.y
+                            val target = listState.layoutInfo.visibleItemsInfo.firstOrNull { viewportY >= it.offset && viewportY < it.offset + it.size }
+                            if (target == null || target.index == index) {
+                                state.dragSelectionTo(DocPos(index, off))
+                            } else {
+                                // Dragging past the edge of the starting paragraph selects whole paragraphs in between.
+                                val atEnd = viewportY >= info.offset + info.size
+                                val len = state.blocks.getOrNull(target.index)?.plain?.length ?: 0
+                                state.dragSelectionTo(DocPos(target.index, if (atEnd) len else 0))
+                            }
+                        }
+                    },
+                    onEditCaret = { offset ->
+                        if (state.mode == EditorMode.EDIT && state.head.block == index) {
+                            state.setCaret(DocPos(index, offset))
+                            state.syncPendingFromSelection()
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun TxtBlockRow(
+    state: TxtEditorState,
+    index: Int,
+    block: TxtBlock,
+    isEditing: Boolean,
+    selRange: IntRange?,
+    editFocusTick: Int,
+    onTap: (offset: Int) -> Unit,
+    onLongPress: (offset: Int) -> Unit,
+    onDrag: (position: Offset, offset: Int) -> Unit,
+    onEditCaret: (offset: Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val naturalPx = TxtEditorModel.naturalSize(block.kind)
+    val lineHeightSp = (naturalPx * 1.85f).sp
+    val baseStyle = TextStyle(
+        color = editorInk,
+        fontSize = naturalPx.sp,
+        lineHeight = lineHeightSp,
+        fontWeight = if (block.isHeading) FontWeight.Bold else FontWeight.Normal,
+    )
+    val align = when (block.align) {
+        "center" -> TextAlign.Center
+        "right" -> TextAlign.End
+        else -> TextAlign.Start
+    }
+    val plain = block.plain
+    val annotated = remember(block.version, block.kind, block.spans, selRange, isEditing) {
+        paragraphAnnotated(block, selRange, isEditing)
+    }
+    var layoutResult by remember(index) { mutableStateOf<TextLayoutResult?>(null) }
+    val insetPx = with(density) { BLOCK_TEXT_INSET_DP.dp.toPx() }
+    val vInsetPx = with(density) { BLOCK_VERTICAL_INSET_DP.dp.toPx() }
+
+    fun offsetAt(position: Offset): Int {
+        val layout = layoutResult ?: return 0
+        if (plain.isEmpty()) return 0
+        val x = position.x - insetPx
+        val y = position.y - vInsetPx
+        val clamped = Offset(x.coerceIn(0f, layout.size.width.toFloat().coerceAtLeast(1f)), y.coerceIn(0f, layout.size.height.toFloat()))
+        return layout.getOffsetForPosition(clamped).coerceIn(0, plain.length)
+    }
+
+    if (isEditing) {
+        val focusRequester = remember(index) { FocusRequester() }
+        val bringRequester = remember(index) { BringIntoViewRequester() }
+        val initialCaret = state.head.offset.coerceIn(0, plain.length)
+        // Keyed by paragraph index only: the field keeps its own value (including IME composition) while typing,
+        // and external edits (undo/redo, toolbar) resync it through [block.version].
+        var value by remember(index) {
+            mutableStateOf(TextFieldValue(plain, androidx.compose.ui.text.TextRange(initialCaret, initialCaret)))
+        }
+        // External change to this paragraph (undo/redo, delete, paste ...): resync the field text.
+        LaunchedEffect(block.version) {
+            val expected = state.blocks.getOrNull(index)?.plain ?: ""
+            if (value.text != expected) {
+                val c = state.head.offset.coerceIn(0, expected.length)
+                value = TextFieldValue(expected, androidx.compose.ui.text.TextRange(c, c))
+            }
+        }
+        LaunchedEffect(editFocusTick) {
+            if (editFocusTick > 0) {
+                runCatching { focusRequester.requestFocus() }
+                // Keep the paragraph on screen after the IME shrinks the list (one-shot, no per-frame scrolling).
+                delay(60)
+                runCatching { bringRequester.bringIntoView() }
+            }
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = { newValue ->
+                val old = value
+                val oldText = old.text
+                val newText = newValue.text
+                val newCaret = newValue.selection.start
+                if (newText != oldText) {
+                    val oldS = minOf(old.selection.start, old.selection.end)
+                    val oldE = maxOf(old.selection.start, old.selection.end)
+                    val newLen = newText.length
+                    val oldLen = oldText.length
+                    if (oldS != oldE) {
+                        // The field replaced the selected text with whatever was typed.
+                        val prefix = oldText.substring(0, oldS)
+                        val suffix = oldText.substring(oldE)
+                        val typed = newText.removePrefix(prefix).removeSuffix(suffix)
+                        // Route through the model so styling and multi-line paste are handled consistently.
+                        state.setSelection(DocPos(index, oldS), DocPos(index, oldE))
+                        state.replaceSelection(typed)
+                        value = newValue
+                        return@BasicTextField
+                    }
+                    if (newLen == oldLen - 1) {
+                        val p = commonPrefix(oldText, newText)
+                        if (p == 0 && newCaret == 0) {
+                            // Backspace at the very start of the paragraph: merge into the previous one.
+                            if (state.deleteBackward() != null) {
+                                value = TextFieldValue(newText, androidx.compose.ui.text.TextRange(0, 0))
+                            } else value = newValue
+                            return@BasicTextField
+                        }
+                        if (newCaret == oldS && p == oldS - 1) {
+                            // Backspace: delete the character before the caret.
+                            state.setCaret(DocPos(index, oldS - 1))
+                            state.setSelection(DocPos(index, oldS - 1), DocPos(index, oldS))
+                            state.replaceSelection("")
+                        } else {
+                            // Forward delete (or unknown): delete the character at the new caret.
+                            state.setSelection(DocPos(index, p), DocPos(index, p + 1))
+                            state.replaceSelection("")
+                        }
+                        value = newValue
+                        return@BasicTextField
+                    }
+                    if (newLen == oldLen + 1) {
+                        val p = commonPrefix(oldText, newText)
+                        val inserted = newText.substring(p, p + 1)
+                        // A newline from a hardware keyboard / Enter: split the paragraph like the old editor did.
+                        state.setCaret(DocPos(index, p))
+                        state.replaceSelection(inserted)
+                        value = newValue
+                        return@BasicTextField
+                    }
+                    // Multi-character change (IME commit, paste, autocorrect): replace the differing span.
+                    val p = commonPrefix(oldText, newText)
+                    val suffix = commonSuffix(oldText, newText, p)
+                    val removedEnd = oldLen - suffix
+                    val inserted = newText.substring(p, newLen - suffix)
+                    state.setSelection(DocPos(index, p), DocPos(index, removedEnd))
+                    state.replaceSelection(inserted)
+                    value = newValue
+                    return@BasicTextField
+                }
+                value = newValue
+                if (newValue.selection.collapsed) onEditCaret(newCaret)
+            },
+            textStyle = baseStyle.copy(textAlign = align, color = editorInk),
+            cursorBrush = SolidColor(editorInk),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .bringIntoViewRequester(bringRequester)
+                .padding(horizontal = BLOCK_TEXT_INSET_DP.dp, vertical = BLOCK_VERTICAL_INSET_DP.dp),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Default),
+            onTextLayout = { r -> layoutResult = r },
+        )
+    } else {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .blockGestures(
+                    onTap = { pos -> onTap(offsetAt(pos)) },
+                    onLongPress = { pos ->
+                        val off = offsetAt(pos)
+                        // A short haptic tick tells the user the selection started.
+                        runCatching { (context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)?.vibrate(android.os.VibrationEffect.createOneShot(12, 60)) }
+                        onLongPress(off)
+                    },
+                    onDrag = { pos -> onDrag(pos, offsetAt(pos)) },
+                )
+                .padding(horizontal = BLOCK_TEXT_INSET_DP.dp, vertical = BLOCK_VERTICAL_INSET_DP.dp)
+        ) {
+            if (plain.isEmpty()) {
+                // Empty paragraph keeps the line height and stays tappable.
+                Text(
+                    text = "\u200B",
+                    style = baseStyle.copy(textAlign = align),
+                    onTextLayout = { r -> layoutResult = r },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    text = annotated,
+                    style = baseStyle.copy(textAlign = align),
+                    onTextLayout = { r -> layoutResult = r },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Tap = short press without movement; long press = hold without movement; drag after the long press
+ * reports positions so the selection can be extended. While a finger moves before the long-press
+ * timeout, the gesture is left to the parent list so scrolling stays native.
+ */
+private fun Modifier.blockGestures(
+    onTap: (Offset) -> Unit,
+    onLongPress: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+): Modifier = this.then(
+    Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val downPos = down.position
+            val slop = viewConfiguration.touchSlop
+            var tapPos: Offset? = null
+            var moved = false
+            // Watch the pointer until it lifts, moves past touch slop (a scroll for the parent list),
+            // or the long-press timeout elapses. Unlike awaitLongPressOrCancellation this also reports
+            // the lift position, so a quick tap still reaches onTap.
+            withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if ((change.position - downPos).getDistance() <= slop) tapPos = change.position
+                        break
+                    }
+                    if ((change.position - downPos).getDistance() > slop || change.isConsumed) {
+                        moved = true
+                        break
+                    }
+                }
+            }
+            val tap = tapPos
+            if (tap != null) {
+                onTap(tap)
+            } else if (!moved) {
+                // Held still for the long-press timeout: start a selection and follow the drag.
+                onLongPress(downPos)
+                drag(down.id) { change ->
+                    onDrag(change.position)
+                    change.consume()
+                }
+            }
+        }
+    }
+)
+
+/** Builds the annotated string for a paragraph: inline styles plus the selection highlight. */
+private fun paragraphAnnotated(block: TxtBlock, selRange: IntRange?, isEditing: Boolean): AnnotatedString {
+    val plain = block.plain
+    val glyphs = TxtEditorModel.glyphs(block)
+    return buildAnnotatedString {
+        append(plain)
+        var i = 0
+        val n = glyphs.size
+        while (i < n) {
+            var j = i + 1
+            while (j < n && sameGlyph(glyphs[i], glyphs[j])) j++
+            val g = glyphs[i]
+            addStyle(
+                SpanStyle(
+                    color = if (g.colorArgb != null) Color(g.colorArgb) else editorInk,
+                    fontSize = g.sizePx.sp,
+                    fontWeight = if (g.bold) FontWeight.Bold else FontWeight.Normal,
+                    fontStyle = if (g.italic) FontStyle.Italic else FontStyle.Normal,
+                    textDecoration = if (g.underline) TextDecoration.Underline else null,
+                ),
+                i, j,
+            )
+            i = j
+        }
+        if (!isEditing && selRange != null && !selRange.isEmpty()) {
+            addStyle(SpanStyle(background = editorSelection), selRange.first.coerceIn(0, plain.length), (selRange.last + 1).coerceIn(0, plain.length))
+        }
+    }
+}
+
+private fun commonPrefix(a: String, b: String): Int {
+    val n = minOf(a.length, b.length); var i = 0
+    while (i < n && a[i] == b[i]) i++
+    return i
+}
+
+private fun commonSuffix(a: String, b: String, prefix: Int): Int {
+    val max = minOf(a.length, b.length) - prefix; var i = 0
+    while (i < max && a[a.length - 1 - i] == b[b.length - 1 - i]) i++
+    return i
+}
+
+private fun sameGlyph(a: TxtGlyph, b: TxtGlyph): Boolean =
+    a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.colorArgb == b.colorArgb && a.sizePx == b.sizePx
+
+// ==================================================================== toolbar
+
+@Composable
+private fun TxtEditorToolbar(
+    state: TxtEditorState,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onCopy: () -> Unit,
+    onPaste: () -> Unit,
+    onSelectAll: () -> Unit,
+    onCursor: () -> Unit,
+    onDelete: () -> Unit,
+    onFormat: ((TxtEditorState) -> Unit) -> Unit,
+    onBlockKind: (String) -> Unit,
+    onAlign: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(editorToolbar).padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EditorToolButton("B", bold = true, active = state.pendingBold) { onFormat { it.toggleBold() } }
+            EditorToolButton("I", italic = true, active = state.pendingItalic) { onFormat { it.toggleItalic() } }
+            EditorToolButton("U", underline = true, active = state.pendingUnderline) { onFormat { it.toggleUnderline() } }
+            EditorToolButton("A−") {
+                val cur = state.pendingSizePx ?: TxtEditorModel.naturalSize(state.blocks.getOrNull(state.head.block)?.kind ?: TxtEditorModel.KIND_BODY)
+                val idx = TxtEditorModel.FONT_SIZES.indexOfFirst { it >= cur }.let { if (it < 0) TxtEditorModel.FONT_SIZES.lastIndex else it }
+                val next = TxtEditorModel.FONT_SIZES[(idx - 1).coerceAtLeast(0)]
+                onFormat { it.setSize(next) }
+            }
+            Text(sizeLabel(state.pendingSizePx ?: TxtEditorModel.naturalSize(state.blocks.getOrNull(state.head.block)?.kind ?: TxtEditorModel.KIND_BODY)), style = MaterialTheme.typography.labelSmall, color = editorMuted)
+            EditorToolButton("A+") {
+                val cur = state.pendingSizePx ?: TxtEditorModel.naturalSize(state.blocks.getOrNull(state.head.block)?.kind ?: TxtEditorModel.KIND_BODY)
+                val idx = TxtEditorModel.FONT_SIZES.indexOfLast { it <= cur }.let { if (it < 0) 0 else it }
+                val next = TxtEditorModel.FONT_SIZES[(idx + 1).coerceAtMost(TxtEditorModel.FONT_SIZES.lastIndex)]
+                onFormat { it.setSize(next) }
+            }
+            EditorToolButton("清除格式") { onFormat { it.clearFormat() } }
+            EditorToolButton("正文") { onBlockKind(TxtEditorModel.KIND_BODY) }
+            EditorToolButton("大目录") { onBlockKind(TxtEditorModel.KIND_H1) }
+            EditorToolButton("小目录") { onBlockKind(TxtEditorModel.KIND_H2) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EditorToolButton("左对齐") { onAlign("left") }
+            EditorToolButton("居中") { onAlign("center") }
+            EditorToolButton("右对齐") { onAlign("right") }
+            EditorToolButton("撤销", enabled = state.canUndo, onClick = onUndo)
+            EditorToolButton("重做", enabled = state.canRedo, onClick = onRedo)
+            EditorToolButton("复制", onClick = onCopy)
+            EditorToolButton("粘贴", onClick = onPaste)
+            EditorToolButton("全选", onClick = onSelectAll)
+            EditorToolButton("光标", onClick = onCursor)
+            EditorToolButton("删除", onClick = onDelete)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("文字颜色", style = MaterialTheme.typography.labelSmall, color = editorMuted)
+            editorColors.forEach { (name, argb) ->
+                val active = if (name == "默认") state.pendingColor == null || state.pendingColor == argb else state.pendingColor == argb
+                EditorColorDot(name, argb, active) {
+                    onFormat { it.setColor(if (name == "默认") null else argb) }
+                }
+            }
+        }
+    }
+}
+
+private fun sizeLabel(px: Int?): String {
+    val p = px ?: TxtEditorModel.SIZE_BODY_PX
+    return when {
+        p < TxtEditorModel.SIZE_BODY_PX -> "小"
+        p == TxtEditorModel.SIZE_BODY_PX -> "中"
+        p == TxtEditorModel.SIZE_H2_PX -> "大"
+        p == TxtEditorModel.SIZE_H1_PX -> "特大"
+        else -> "${p}px"
+    }
+}
+
+@Composable
+private fun EditorColorDot(name: String, argb: Int, active: Boolean, onClick: () -> Unit) {
+    val color = Color(argb)
     Box(
-        Modifier.size(30.dp).clip(CircleShape).background(color)
+        Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(color)
+            .then(if (active) Modifier.border(2.dp, editorInk, CircleShape) else Modifier)
             .clickable(onClick = onClick)
             .semantics { contentDescription = "文字颜色 $name" },
         contentAlignment = Alignment.Center,
@@ -398,39 +831,29 @@ private fun EditorToolButton(
     bold: Boolean = false,
     italic: Boolean = false,
     underline: Boolean = false,
+    active: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
         modifier = Modifier.heightIn(min = 34.dp),
         shape = RoundedCornerShape(8.dp),
+        colors = if (active) ButtonDefaults.outlinedButtonColors(containerColor = Color(0x22535FD2)) else ButtonDefaults.outlinedButtonColors(),
     ) {
         Text(
             label,
             fontSize = 13.sp,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (bold || active) FontWeight.Bold else FontWeight.Medium,
             fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
             textDecoration = if (underline) TextDecoration.Underline else null,
         )
     }
 }
 
-/** Receives large save payloads from the editor page in-process (no Binder size limit). */
-private class EditorJsBridge(
-    private val onPayload: (String) -> Unit,
-    private val onError: (String) -> Unit,
-) {
-    @android.webkit.JavascriptInterface
-    fun onSavePayload(payload: String) = onPayload(payload)
-
-    @android.webkit.JavascriptInterface
-    fun onSaveError(message: String) = onError(message)
-}
-
-private fun decodeJsString(raw: String?): String? = runCatching {
-    if (raw.isNullOrBlank() || raw == "null") null else JSONTokener(raw).nextValue() as? String
-}.getOrNull()
+// ==================================================================== file helpers
 
 private fun normalizeEditedText(raw: String, original: String): String {
     var text = raw.replace("\r\n", "\n").replace('\r', '\n').replace('\u00A0', ' ')
@@ -455,7 +878,9 @@ private fun saveEditorSidecar(context: Context, assetId: Long, text: String, htm
     sidecarFile(context, assetId).writeText(payload.toString(), Charsets.UTF_8)
 }
 
-private fun loadTxtEditorContent(context: Context, asset: Asset): Pair<String, String> {
+private class LoadedEditor(val originalText: String, val blocks: List<TxtBlock>)
+
+private fun loadTxtEditorContent(context: Context, asset: Asset): LoadedEditor {
     val uri = Uri.parse(asset.uri)
     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         ?: throw IOException("无法读取这个 TXT 文件，请检查文件权限")
@@ -464,12 +889,12 @@ private fun loadTxtEditorContent(context: Context, asset: Asset): Pair<String, S
         val file = sidecarFile(context, asset.id)
         if (file.exists()) JSONObject(file.readText(Charsets.UTF_8)) else null
     }.getOrNull()
-    val innerHtml = if (saved != null && saved.optString("hash") == textHash(text) && saved.optString("html").isNotBlank()) {
-        saved.getString("html")
+    val blocks = if (saved != null && saved.optString("hash") == textHash(text) && saved.optString("html").isNotBlank()) {
+        TxtEditorModel.blocksFromSidecar(saved.getString("html"), text)
     } else {
-        buildEditorInnerHtml(text)
+        TxtEditorModel.blocksFromText(text)
     }
-    return text to buildEditorDocument(innerHtml)
+    return LoadedEditor(text, blocks)
 }
 
 private fun decodeTxtBytes(bytes: ByteArray): String {
@@ -488,260 +913,11 @@ private fun decodeTxtBytes(bytes: ByteArray): String {
     val charset: Charset = run {
         val sample = bytes.copyOf(sampleSize)
         val strict = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-        // decode(in, out, endOfInput) reports malformed input through CoderResult instead of throwing.
         val result = runCatching { strict.decode(ByteBuffer.wrap(sample), CharBuffer.allocate(sampleSize + 4), sampleSize < bytes.size) }.getOrNull()
         if (result != null && !result.isError) Charsets.UTF_8 else Charset.forName("GB18030")
     }
     return String(bytes, charset)
 }
-
-private fun buildEditorInnerHtml(text: String): String = buildString {
-    for (line in text.split("\n")) {
-        append("<div>")
-        if (line.isEmpty()) append("<br>") else append(escapeEditorHtml(line))
-        append("</div>")
-    }
-}
-
-private fun buildEditorDocument(innerHtml: String): String = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>
-html,body{margin:0;padding:0;background:#F3F0E5;-webkit-text-size-adjust:100%;}
-#editor{min-height:100vh;box-sizing:border-box;padding:16px 20px 48px;font-family:sans-serif;font-size:${EDITOR_BASE_FONT_PX}px;line-height:1.85;color:#302D27;outline:none;white-space:pre-wrap;word-break:break-word;}
-#editor div{margin:0;}
-#editor h1{font-size:1.7em;font-weight:700;line-height:1.45;margin:18px 0 10px;}
-#editor h2{font-size:1.35em;font-weight:700;line-height:1.5;margin:14px 0 8px;}
-</style></head><body><div id="editor" contenteditable="true" spellcheck="false">$innerHtml</div><script>$EDITOR_SCRIPT</script></body></html>"""
-
-/**
- * Self-contained editor engine. Formatting is done by editing the DOM directly on the last known
- * in-editor selection (instead of execCommand), because Android WebView drops/collapses the
- * selection as soon as a native toolbar button takes focus.
- */
-private const val EDITOR_SCRIPT = """
-(function(){
-  function root(){ return document.getElementById('editor') || document.body; }
-  function sel(){ return window.getSelection(); }
-  window.__edits = window.__edits || 0;
-  window.__history = [root().innerHTML];
-  window.__index = 0;
-
-  function saveSelection(){
-    try {
-      var s = sel(); var e = root();
-      if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {
-        var nr = s.getRangeAt(0);
-        if (!nr.collapsed) { window.__savedRange = nr.cloneRange(); window.__hasSel = true; }
-        else if (!window.__hasSel) { window.__savedRange = nr.cloneRange(); }
-      }
-    } catch (err) {}
-  }
-  document.addEventListener('selectionchange', saveSelection);
-  // A real touch inside the editor resets the selection state; native toolbar taps don't reach this listener,
-  // so a text selection survives losing WebView focus when a toolbar button is pressed.
-  document.addEventListener('touchstart', function(){ window.__hasSel = false; }, true);
-  document.addEventListener('input', function(){ window.__edits = (window.__edits || 0) + 1; }, true);
-
-  function pushHistory(){
-    var e = root();
-    window.__history = window.__history.slice(0, window.__index + 1);
-    window.__history.push(e.innerHTML);
-    if (window.__history.length > 60) window.__history.shift();
-    window.__index = window.__history.length - 1;
-  }
-  function afterChange(){
-    pushHistory();
-    window.__edits = (window.__edits || 0) + 1;
-  }
-  function restore(){
-    var r = window.__savedRange; var s = sel();
-    if (r && s) { try { s.removeAllRanges(); s.addRange(r); } catch (err) {} }
-    return r;
-  }
-  function setSelectionRange(nr){
-    var s = sel();
-    s.removeAllRanges(); s.addRange(nr);
-    window.__savedRange = nr.cloneRange();
-  }
-
-  function textNodesInRange(r){
-    var e = root(); var out = [];
-    var w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT, null);
-    var n;
-    while ((n = w.nextNode())) {
-      if (!n.textContent || !n.textContent.length) continue;
-      if (r.intersectsNode(n)) {
-        var st = (n === r.startContainer) ? r.startOffset : 0;
-        var en = (n === r.endContainer) ? r.endOffset : n.textContent.length;
-        if (en > st) out.push({node:n, start:st, end:en});
-      }
-    }
-    return out;
-  }
-
-  function applyInline(css, onCheck, offCss){
-    var r = restore();
-    if (!r) return 'no-selection';
-    var nodes = textNodesInRange(r);
-    if (!nodes.length) return 'no-selection';
-    var cssToUse = css;
-    if (onCheck && offCss) {
-      var allOn = true;
-      for (var k = 0; k < nodes.length; k++) {
-        var el = nodes[k].node.parentElement;
-        if (!el || !onCheck(getComputedStyle(el))) { allOn = false; break; }
-      }
-      if (allOn) cssToUse = offCss;
-    }
-    var first = null, last = null;
-    for (var i = 0; i < nodes.length; i++) {
-      var it = nodes[i];
-      var node = it.node;
-      if (it.end < node.textContent.length) node.splitText(it.end);
-      var mid = node;
-      if (it.start > 0) mid = node.splitText(it.start);
-      var span = document.createElement('span');
-      span.setAttribute('style', cssToUse);
-      mid.parentNode.insertBefore(span, mid);
-      span.appendChild(mid);
-      if (!first) first = span;
-      last = span;
-    }
-    var nr = document.createRange();
-    nr.setStart(first.firstChild, 0);
-    nr.setEnd(last.lastChild, last.lastChild.textContent.length);
-    setSelectionRange(nr);
-    afterChange();
-    return 'ok';
-  }
-
-  function blocksForRange(r){
-    var e = root(); var ch = e.children; var blocks = [];
-    if (r.collapsed) {
-      var blk = null;
-      if (r.startContainer === e) blk = ch[Math.min(r.startOffset, ch.length - 1)] || null;
-      else { var cur = r.startContainer; while (cur && cur.parentNode !== e) cur = cur.parentNode; blk = (cur && cur.parentNode === e) ? cur : null; }
-      if (blk) blocks.push(blk);
-    } else {
-      for (var i = 0; i < ch.length; i++) if (r.intersectsNode(ch[i])) blocks.push(ch[i]);
-      if (blocks.length > 1) {
-        var sb = blocks[0], eb = blocks[blocks.length - 1];
-        if (sb.contains(r.startContainer) && r.startContainer.nodeType === 3 && r.startOffset >= r.startContainer.textContent.length) blocks.shift();
-        if (blocks.length > 1 && eb.contains(r.endContainer) && r.endContainer.nodeType === 3 && r.endOffset === 0) blocks.pop();
-      }
-    }
-    return blocks;
-  }
-  function selectBlocks(first, last){
-    var nr = document.createRange();
-    nr.setStartBefore(first); nr.setEndAfter(last);
-    setSelectionRange(nr);
-  }
-
-  window.Ed = {
-    bold: function(){
-      return applyInline('font-weight: 700', function(cs){ var w = cs.fontWeight; return w === 'bold' || parseInt(w, 10) >= 600; }, 'font-weight: 400');
-    },
-    italic: function(){
-      return applyInline('font-style: italic', function(cs){ return cs.fontStyle === 'italic' || cs.fontStyle === 'oblique'; }, 'font-style: normal');
-    },
-    underline: function(){
-      return applyInline('text-decoration: underline', function(cs){ return (cs.textDecorationLine || cs.textDecoration || '').indexOf('underline') >= 0; }, 'text-decoration: none');
-    },
-    color: function(hex){
-      return applyInline('color: ' + hex);
-    },
-    size: function(px){
-      return applyInline('font-size: ' + px + 'px');
-    },
-    align: function(side){
-      var r = restore(); if (!r) return 'no-selection';
-      var blocks = blocksForRange(r);
-      if (!blocks.length) return 'no-selection';
-      for (var i = 0; i < blocks.length; i++) { blocks[i].style.textAlign = side; }
-      selectBlocks(blocks[0], blocks[blocks.length - 1]);
-      afterChange();
-      return 'ok';
-    },
-    block: function(tag){
-      var r = restore(); if (!r) return 'no-selection';
-      var e = root();
-      var blocks = blocksForRange(r);
-      if (!blocks.length) { if (!e.children.length) return 'no-selection'; blocks = [e.children[0]]; }
-      var first = null, last = null;
-      for (var i = 0; i < blocks.length; i++) {
-        var b = blocks[i]; var t;
-        if (b.tagName.toLowerCase() === tag) { t = b; }
-        else { t = document.createElement(tag); t.innerHTML = b.innerHTML || '<br>'; b.parentNode.replaceChild(t, b); }
-        if (!first) first = t; last = t;
-      }
-      selectBlocks(first, last);
-      afterChange();
-      return 'ok';
-    },
-    clearFormat: function(){
-      var r = restore(); if (!r) return 'no-selection';
-      var blocks = blocksForRange(r);
-      if (!blocks.length) return 'no-selection';
-      var first = null, last = null;
-      for (var i = 0; i < blocks.length; i++) {
-        var b = blocks[i];
-        var text = b.innerText || b.textContent || '';
-        var d = document.createElement('div');
-        d.textContent = text;
-        b.parentNode.replaceChild(d, b);
-        if (!first) first = d; last = d;
-      }
-      selectBlocks(first, last);
-      afterChange();
-      return 'ok';
-    },
-    undo: function(){
-      if (window.__index > 0) { window.__index--; root().innerHTML = window.__history[window.__index]; window.__edits++; return 'ok'; }
-      return 'noop';
-    },
-    redo: function(){
-      if (window.__index < window.__history.length - 1) { window.__index++; root().innerHTML = window.__history[window.__index]; window.__edits++; return 'ok'; }
-      return 'noop';
-    },
-    selectAll: function(){
-      var e = root(); var nr = document.createRange(); nr.selectNodeContents(e); setSelectionRange(nr);
-      return 'ok';
-    },
-    copyText: function(){
-      var t = window.__savedRange ? window.__savedRange.toString() : '';
-      if (!t) { var s = sel(); t = s ? s.toString() : ''; }
-      return t;
-    },
-    pasteText: function(text){
-      var r = restore(); if (!r) return 'no-selection';
-      r.deleteContents();
-      var tn = document.createTextNode(text);
-      r.insertNode(tn);
-      var nr = document.createRange(); nr.setStartAfter(tn); nr.collapse(true);
-      setSelectionRange(nr);
-      afterChange();
-      return 'ok';
-    },
-    savePayload: function(){
-      try {
-        var e = root();
-        var hs = [];
-        e.querySelectorAll('h1,h2').forEach(function(n){ var t = (n.innerText || '').trim(); if (t) hs.push({t: t, l: n.tagName.toLowerCase()}); });
-        var text = e.innerText || e.textContent || '';
-        AndroidEditor.onSavePayload(JSON.stringify({text: text, html: e.innerHTML, headings: hs}));
-        return 'ok';
-      } catch (err) {
-        AndroidEditor.onSaveError(String(err));
-        return 'no-editor';
-      }
-    }
-  };
-})();
-"""
-
-private fun escapeEditorHtml(text: String): String = text
-    .replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
 
 /** Full-screen host for the TXT editor; declared with adjustResize so the toolbar stays above the IME. */
 class TxtEditorActivity : ComponentActivity() {
