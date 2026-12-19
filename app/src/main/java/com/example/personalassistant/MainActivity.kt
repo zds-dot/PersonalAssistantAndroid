@@ -447,6 +447,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
     var captureEnabled by remember { mutableStateOf(false) }
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var descriptionAsset by remember { mutableStateOf<Asset?>(null) }
     var previewAsset by remember { mutableStateOf<Asset?>(null) }
     var previewCandidates by remember { mutableStateOf<List<Asset>>(emptyList()) }
     var previewScopeLabel by remember { mutableStateOf("本次结果") }
@@ -1019,6 +1020,26 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } },
         )
     }
+    descriptionAsset?.let { asset ->
+        AlertDialog(
+            onDismissRequest = { descriptionAsset = null },
+            title = { Text("图片索引描述") },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    Text(asset.userLabel ?: asset.displayName, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    Text("画面描述", fontWeight = FontWeight.Medium)
+                    Text(asset.visualDescription.ifBlank { "尚未建立画面描述索引。" })
+                    if (asset.imageDescription.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("图片文字（OCR）", fontWeight = FontWeight.Medium)
+                        Text(asset.imageDescription)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { descriptionAsset = null }) { Text("关闭") } },
+        )
+    }
 
     Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
@@ -1556,6 +1577,12 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             }
             if (selectedIds.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                val singleSelectedImage = if (selectedIds.size == 1) {
+                    visibleFiles.firstOrNull { it.id == selectedIds.single() && it.category == AssetCategory.IMAGE.name }
+                } else null
+                if (singleSelectedImage != null && !showTrash) {
+                    TextButton(onClick = { descriptionAsset = singleSelectedImage }) { Text("查看描述") }
+                }
                 if (showTrash) TextButton(onClick = { changeTrash(selectedIds.toList(), false) }) { Text("恢复") }
                 else {
                     Box {
