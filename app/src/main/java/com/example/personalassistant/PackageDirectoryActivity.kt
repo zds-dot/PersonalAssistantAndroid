@@ -48,6 +48,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val PACKAGE_PROJECT_ID = "package_project_id"
+internal const val PACKAGE_VIDEO_PLATFORM = "package_video_platform"
+internal const val PACKAGE_VIDEO_FOLDER = "package_video_folder"
 private const val LEGACY_PROJECT = "legacy"
 
 internal fun packageCanvasPreferences(context: Context, projectId: String?) =
@@ -61,7 +63,7 @@ internal const val PACKAGE_SELF_CREATED = "自建"
 
 internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null,
     val sourceUrl: String? = null, val replacedVersion: Boolean = false)
-private fun PackageProject.displayPlatform() = platform.takeUnless { it in unassignedPackagePlatforms }
+internal fun PackageProject.displayPlatform() = platform.takeUnless { it in unassignedPackagePlatforms }
 
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
@@ -350,7 +352,9 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
 
     fun open(project: PackageProject) {
         context.startActivity(Intent(context, PackageCanvasActivity::class.java)
-            .putExtra(PACKAGE_PROJECT_ID, project.id))
+            .putExtra(PACKAGE_PROJECT_ID, project.id)
+            .putExtra(PACKAGE_VIDEO_PLATFORM, currentPlatform)
+            .putExtra(PACKAGE_VIDEO_FOLDER, currentFolderId))
     }
 
     fun clearSelection() {

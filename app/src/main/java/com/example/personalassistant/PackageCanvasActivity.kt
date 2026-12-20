@@ -484,24 +484,79 @@ class PackageCanvasActivity : ComponentActivity() {
         updateMusicControls()
     }
 
+    private var videoViewerOpening = false
+
     private fun openVideoViewer(element: Element, direction: Int = 0) {
-        val videos = cards.flatten().filter { it.kind == "video" }
-        val current = videos.indexOfFirst { it === element }
-        if (current < 0) return
-        val start = (current + direction).coerceIn(0, videos.lastIndex)
-        stopMusic()
-        val dialog = ComponentDialog(this, android.R.style.Theme_Material_NoActionBar)
-        dialog.setContentView(ComposeView(this).apply {
-            setContent {
-                AppVisualTheme(isRedThemeEnabled(this@PackageCanvasActivity)) {
-                    PackageVideoViewer(videos.map { it.value }, start, dialog::dismiss) { locked ->
-                        dialog.setCancelable(!locked)
+        if (videoViewerOpening) return
+        val localVideos = cards.flatten().filter { it.kind == "video" }
+        val localIndex = localVideos.indexOfFirst { it === element }
+        if (localIndex < 0) return
+        val localUris = localVideos.map { it.value }
+        val projectId = intent.getStringExtra(PACKAGE_PROJECT_ID)
+        val folder = intent.getStringExtra(PACKAGE_VIDEO_FOLDER)
+        val platform = intent.getStringExtra(PACKAGE_VIDEO_PLATFORM)
+        videoViewerOpening = true
+        lifecycleScope.launch {
+            try {
+                val (videos, current) = withContext(Dispatchers.IO) {
+                    val directory = PackageDirectory(this@PackageCanvasActivity)
+                    val projects = directory.read()
+                    val project = projects.firstOrNull { it.id == projectId }
+                    val effectiveFolder = folder ?: if (platform == null) project?.folderId else null
+                    val effectivePlatform = platform ?: if (effectiveFolder == null) project?.displayPlatform() else null
+                    val scoped = projects.filter {
+                        when {
+                            effectivePlatform != null -> it.displayPlatform() == effectivePlatform
+                            effectiveFolder != null -> it.folderId == effectiveFolder
+                            else -> it.folderId == null && it.displayPlatform() == null
+                        }
                     }
+                    val items = mutableListOf<String>()
+                    var origin = -1
+                    for (entry in scoped) {
+                        if (entry.id == projectId) {
+                            origin = items.size + localIndex
+                            items.addAll(localUris)
+                        } else {
+                            items.addAll(savedPackageVideos(entry.id))
+                        }
+                    }
+                    if (origin < 0) localUris to localIndex else items.toList() to origin
+                }
+                if (isFinishing || isDestroyed) return@launch
+                val start = Math.floorMod(current + direction, videos.size)
+                stopMusic()
+                val dialog = ComponentDialog(this@PackageCanvasActivity, android.R.style.Theme_Material_NoActionBar)
+                dialog.setContentView(ComposeView(this@PackageCanvasActivity).apply {
+                    setContent {
+                        AppVisualTheme(isRedThemeEnabled(this@PackageCanvasActivity)) {
+                            PackageVideoViewer(videos, start, dialog::dismiss) { locked ->
+                                dialog.setCancelable(!locked)
+                            }
+                        }
+                    }
+                })
+                dialog.show()
+                dialog.window?.setLayout(-1, -1)
+            } finally {
+                videoViewerOpening = false
+            }
+        }
+    }
+
+    private fun savedPackageVideos(id: String): List<String> {
+        val pages = runCatching {
+            JSONArray(packageCanvasPreferences(this, id).getString("cards", "[]"))
+        }.getOrElse { JSONArray() }
+        return buildList {
+            for (pageIndex in 0 until pages.length()) {
+                val page = pages.optJSONArray(pageIndex) ?: continue
+                for (index in 0 until page.length()) {
+                    val item = page.optJSONObject(index) ?: continue
+                    if (item.optString("kind") == "video") item.optString("value").takeIf { it.isNotBlank() }?.let(::add)
                 }
             }
-        })
-        dialog.show()
-        dialog.window?.setLayout(-1, -1)
+        }
     }
 
     private fun video(element: Element): View = FrameLayout(this).apply {

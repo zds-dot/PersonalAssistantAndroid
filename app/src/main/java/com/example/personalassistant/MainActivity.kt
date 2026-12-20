@@ -3194,14 +3194,24 @@ private fun VideoPreview(uri: String, modifier: Modifier = Modifier.fillMaxWidth
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PackageVideoViewer(videos: List<String>, start: Int, close: () -> Unit, setLocked: (Boolean) -> Unit) {
-    val pager = rememberPagerState(initialPage = start) { videos.size }
+    val looping = videos.size > 1
+    val center = if (looping) videos.size * 100 else 0
+    val pageCount = if (looping) videos.size * 201 else 1
+    val pager = rememberPagerState(initialPage = center + start) { pageCount }
+    LaunchedEffect(pager.settledPage) {
+        val page = pager.settledPage
+        if (looping && (page < videos.size * 2 || page >= pageCount - videos.size * 2)) {
+            pager.scrollToPage(center + page % videos.size)
+        }
+    }
     var visible by remember(pager.currentPage) { mutableStateOf(false) }
     var locked by remember(pager.currentPage) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        VerticalPager(state = pager, userScrollEnabled = !locked, modifier = Modifier.fillMaxSize()) { index ->
+        VerticalPager(state = pager, userScrollEnabled = looping && !locked, modifier = Modifier.fillMaxSize()) { index ->
+            val videoIndex = index % videos.size
             FullScreenVideoPreview(
-                uri = videos[index], shouldPlay = pager.currentPage == index,
-                title = "视频 ${index + 1} / ${videos.size}",
+                uri = videos[videoIndex], shouldPlay = pager.currentPage == index,
+                title = "视频 ${videoIndex + 1} / ${videos.size}",
                 zoomState = remember(index) { ImageZoomState() },
                 playbackMode = PlaybackMode.SINGLE_REPEAT, onPlaybackModeChange = {}, onPlaybackComplete = {},
                 clearScreen = !visible || pager.currentPage != index, locked = locked,
