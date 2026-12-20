@@ -1,6 +1,8 @@
 package com.example.personalassistant
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.CardDefaults
@@ -53,9 +55,16 @@ import androidx.compose.ui.semantics.semantics
 private val CyberColors = darkColorScheme(
     primary = Color(0xFF36E7FF),
     onPrimary = Color(0xFF041117),
+    primaryContainer = Color(0xFF25475D),
+    onPrimaryContainer = Color(0xFFE6FBFF),
     secondary = Color(0xFFFF43D0),
     onSecondary = Color(0xFF190716),
+    secondaryContainer = Color(0xFF50375D),
+    onSecondaryContainer = Color(0xFFFFE7FA),
     tertiary = Color(0xFFD1B8FF),
+    onTertiary = Color(0xFF211536),
+    tertiaryContainer = Color(0xFF453764),
+    onTertiaryContainer = Color(0xFFF4EAFF),
     background = Color(0xFF202941),
     onBackground = Color(0xFFF7FAFF),
     surface = Color(0xFF2D3B58),
@@ -63,7 +72,7 @@ private val CyberColors = darkColorScheme(
     surfaceVariant = Color(0xFF3B4B6B),
     onSurfaceVariant = Color(0xFFD6E2F7),
     outline = Color(0xFF7AB9CF),
-    error = Color(0xFFFF5C79),
+    error = Color(0xFFFF9CAD),
 )
 
 private val RedColors = lightColorScheme(
@@ -193,7 +202,7 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
                     drawCircle(tint.copy(alpha = if (i % 4 == 0) .48f else .24f), radius, Offset(x, y))
                 }
             }
-            content()
+            CompositionLocalProvider(LocalContentColor provides CyberColors.onBackground, content = content)
         }
     }
 }
@@ -256,6 +265,7 @@ private fun RedTheme(content: @Composable () -> Unit) {
 @Composable
 fun cyberGlassColors() = CardDefaults.cardColors(
     containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0xE3334563),
+    contentColor = MaterialTheme.colorScheme.onSurface,
 )
 
 @Composable
