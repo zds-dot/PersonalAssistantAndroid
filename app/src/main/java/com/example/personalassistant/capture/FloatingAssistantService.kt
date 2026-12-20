@@ -117,7 +117,7 @@ class FloatingAssistantService : Service() {
             contentDescription = "悬浮采集助手，点击采集当前页面，长按关闭"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (redThemeEnabled()) 0xff80500d.toInt() else 0xff101b2e.toInt())
+                setColor(if (redThemeEnabled()) 0xffc45100.toInt() else 0xff101b2e.toInt())
                 setStroke(dp(2), accentColor())
             }
             elevation = 12f
@@ -184,7 +184,7 @@ class FloatingAssistantService : Service() {
             isFocusableInTouchMode = true
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
-                setColor(if (redThemeEnabled()) 0xff65400f.toInt() else Color.rgb(7, 10, 19))
+                setColor(if (redThemeEnabled()) 0xffa83c00.toInt() else Color.rgb(7, 10, 19))
                 cornerRadius = 0f
             }
         }
@@ -550,13 +550,13 @@ class FloatingAssistantService : Service() {
     }
 
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(if (redThemeEnabled()) 0xff80500d.toInt() else color)
+        setColor(if (redThemeEnabled()) 0xffc45100.toInt() else color)
         cornerRadius = radius.toFloat()
-        setStroke(1, if (redThemeEnabled()) 0xffffd978.toInt() else 0xff287b91.toInt())
+        setStroke(1, if (redThemeEnabled()) 0xffffdc48.toInt() else 0xff287b91.toInt())
     }
 
     private fun redThemeEnabled() = isRedThemeEnabled(this)
-    private fun accentColor() = if (redThemeEnabled()) 0xffffd978.toInt() else 0xff36e7ff.toInt()
+    private fun accentColor() = if (redThemeEnabled()) 0xffffdc48.toInt() else 0xff36e7ff.toInt()
 
     private fun action(title: String, onClick: () -> Unit) = Button(this).apply {
         text = title; textSize = 14f; setTextColor(Color.WHITE); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }

@@ -66,22 +66,22 @@ private val CyberColors = darkColorScheme(
 )
 
 private val RedColors = lightColorScheme(
-    primary = Color(0xFF874500),
+    primary = Color(0xFFB84B00),
     onPrimary = Color.White,
     secondary = Color(0xFFDE9820),
     onSecondary = Color(0xFF392200),
-    tertiary = Color(0xFF70420D),
+    tertiary = Color(0xFFB84B00),
     background = Color(0xFFFFF8E9),
-    onBackground = Color(0xFF2D2418),
+    onBackground = Color(0xFF24211B),
     surface = Color(0xFFFFFCF5),
-    onSurface = Color(0xFF2A2116),
+    onSurface = Color(0xFF24211B),
     surfaceVariant = Color(0xFFF7EBD6),
-    onSurfaceVariant = Color(0xFF604A2B),
+    onSurfaceVariant = Color(0xFF5B5449),
     primaryContainer = Color(0xFFF4E1BF),
-    onPrimaryContainer = Color(0xFF382300),
+    onPrimaryContainer = Color(0xFF3B1A00),
     secondaryContainer = Color(0xFFF8E9C8),
     onSecondaryContainer = Color(0xFF442A05),
-    outline = Color(0xFFB98B4B),
+    outline = Color(0xFFE5A529),
     error = Color(0xFFB3261E),
 )
 
@@ -93,7 +93,7 @@ internal fun isRedThemeEnabled(context: android.content.Context) =
         .getBoolean(UI_THEME_RED_KEY, false)
 
 internal fun applyVisualSystemBars(window: android.view.Window, redTheme: Boolean) {
-    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(153, 76, 0) else android.graphics.Color.rgb(6, 9, 19)
+    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(190, 82, 0) else android.graphics.Color.rgb(6, 9, 19)
     window.navigationBarColor = if (redTheme) android.graphics.Color.rgb(255, 247, 240) else android.graphics.Color.rgb(5, 8, 18)
     androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
         isAppearanceLightStatusBars = false
@@ -214,11 +214,11 @@ private fun RedTheme(content: @Composable () -> Unit) {
             // Red theme is a warm editorial/lacquer identity: broad red masthead,
             // silk-like gold curves and paper surfaces, with no neon grid or particles.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(174.dp).background(
-                Brush.verticalGradient(listOf(Color(0xFF914500), Color(0xFFE3A21D), Color(0xFFB86808)))))
+                Brush.verticalGradient(listOf(Color(0xFFC45100), Color(0xFFFFC21A), Color(0xFFE47700)))))
             Box(Modifier.align(Alignment.BottomStart).size(460.dp).background(
-                Brush.radialGradient(listOf(Color(0x28E09A20), Color(0x14D5A460), Color.Transparent))))
+                Brush.radialGradient(listOf(Color(0x35FFB000), Color(0x18FFD24A), Color.Transparent))))
             Box(Modifier.align(Alignment.TopEnd).size(300.dp).background(
-                Brush.radialGradient(listOf(Color(0x33FFD66D), Color(0x00C98112)))))
+                Brush.radialGradient(listOf(Color(0x44FFE04A), Color(0x00FF9B00)))))
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -264,7 +264,7 @@ fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, 
 
 @Composable
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
-    if (isWarmVisualTheme()) listOf(Color(0xFFAA5B08), Color(0xFFE4A331), Color(0xFFFFDB84), Color(0xFF8A4A00))
+    if (isWarmVisualTheme()) listOf(Color(0xFFDF6500), Color(0xFFFFB515), Color(0xFFFFE078), Color(0xFFF08000))
     else listOf(Color(0xFF36E7FF), Color(0x8836E7FF), Color(0x99A748FF), Color(0xFFFF43D0)),
 ))
 
@@ -279,7 +279,7 @@ fun CyberProgressIndicator(progress: Float?, modifier: Modifier = Modifier) {
         val fraction = progress?.coerceIn(0f, 1f) ?: .28f
         val width = size.width * fraction
         if (width > 0f) {
-            val colors = if (warmTheme) listOf(Color(0xFF9A5000), Color(0xFFE18A13), Color(0xFFFFD36D))
+            val colors = if (warmTheme) listOf(Color(0xFFE85B00), Color(0xFFFFA500), Color(0xFFFFD52E))
                 else listOf(Color(0xFF36E7FF), Color(0xFF6E78FF), Color(0xFFFF43D0))
             drawRoundRect(Brush.horizontalGradient(colors, endX = width),
                 size = androidx.compose.ui.geometry.Size(width, size.height), cornerRadius = CornerRadius(r))
@@ -297,7 +297,7 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     var dragDistance by remember { mutableFloatStateOf(0f) }
     BoxWithConstraints(
         Modifier.width(76.dp).height(38.dp).clip(CircleShape)
-            .background(if (redTheme) Color(0xFFB86B09) else Color(0xFF10182B))
+            .background(if (redTheme) Color(0xFFFFA20A) else Color(0xFF10182B))
             .semantics { contentDescription = "界面主题切换，左侧黑色赛博朋克，右侧白色红色主题" }
             .pointerInput(redTheme) {
                 detectHorizontalDragGestures(
@@ -309,7 +309,7 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val trackColor = if (redTheme) Color(0xFF9A5200) else Color(0xFF10182B)
+        val trackColor = if (redTheme) Color(0xFFED7800) else Color(0xFF10182B)
         androidx.compose.material3.Surface(
             Modifier.offset(x = knobX).size(34.dp),
             shape = CircleShape,
