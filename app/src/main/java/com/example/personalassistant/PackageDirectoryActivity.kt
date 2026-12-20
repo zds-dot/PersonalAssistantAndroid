@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FolderOpen
@@ -51,7 +52,7 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
         Context.MODE_PRIVATE,
     )
 
-internal data class PackageProject(val id: String, val name: String, val folderId: String? = null)
+internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null)
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
 internal class PackageDirectory(private val context: Context) {
@@ -64,7 +65,8 @@ internal class PackageDirectory(private val context: Context) {
             val array = JSONArray(stored)
             return List(array.length()) { index ->
                 val item = array.getJSONObject(index)
-                PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() })
+                PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() },
+                    item.optString("platform").takeIf { it.isNotBlank() })
             }
         }
         return if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
@@ -88,7 +90,8 @@ internal class PackageDirectory(private val context: Context) {
     fun save(projects: List<PackageProject>) {
         val array = JSONArray()
         projects.forEach { project ->
-            array.put(JSONObject().put("id", project.id).put("name", project.name).put("folderId", project.folderId.orEmpty()))
+            array.put(JSONObject().put("id", project.id).put("name", project.name).put("folderId", project.folderId.orEmpty())
+                .put("platform", project.platform.orEmpty()))
         }
         preferences.edit().putString("projects", array.toString()).apply()
     }
@@ -117,6 +120,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var projects by remember { mutableStateOf(directory.read()) }
     var folders by remember { mutableStateOf(directory.readFolders()) }
     var currentFolderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var currentPlatform by rememberSaveable { mutableStateOf<String?>(null) }
     androidx.compose.runtime.DisposableEffect(context, directory) {
         val owner = context as ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -137,8 +141,10 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var moving by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
-    val visibleFolders = folders.filter { it.parentId == currentFolderId }
-    val visibleProjects = projects.filter { it.folderId == currentFolderId }
+    val platforms = projects.mapNotNull { it.platform }.distinct().sorted()
+    val visibleFolders = if (currentPlatform == null) folders.filter { it.parentId == currentFolderId } else emptyList()
+    val visibleProjects = if (currentPlatform != null) projects.filter { it.platform == currentPlatform }
+        else projects.filter { it.folderId == currentFolderId }
     val currentFolder = folders.firstOrNull { it.id == currentFolderId }
     val grid = rememberLazyGridState()
     val list = rememberLazyListState()
@@ -204,20 +210,23 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
-    BackHandler(selecting || currentFolderId != null) {
-        if (selecting) clearSelection() else currentFolderId = currentFolder?.parentId
+    BackHandler(selecting || currentFolderId != null || currentPlatform != null) {
+        if (selecting) clearSelection()
+        else if (currentPlatform != null) currentPlatform = null
+        else currentFolderId = currentFolder?.parentId
     }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
                     if (selecting) clearSelection()
+                    else if (currentPlatform != null) currentPlatform = null
                     else if (currentFolderId != null) currentFolderId = currentFolder?.parentId
                     else back()
                 }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, if (selecting) "退出多选" else if (currentFolderId != null) "返回上级文件夹" else "返回资源库")
                 }
-                Text(if (selecting) "已选 ${selectedIds.size} 项" else currentFolder?.name ?: "打包库",
+        Text(if (selecting) "已选 ${selectedIds.size} 项" else currentPlatform ?: currentFolder?.name ?: "打包库",
                     Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 if (selecting) {
                     TextButton(onClick = {
@@ -233,7 +242,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     TextButton(onClick = { name = ""; editing = "" }) { Text("新建项目") }
                 }
             }
-            if (visibleProjects.isEmpty() && visibleFolders.isEmpty()) {
+                if (visibleProjects.isEmpty() && visibleFolders.isEmpty() && platforms.isEmpty()) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Text(if (currentFolderId == null) "还没有内容，可新建文件夹或打包项目" else "这个文件夹还是空的",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -247,6 +256,17 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (currentFolderId == null && currentPlatform == null && platforms.isNotEmpty()) {
+                        gridItems(platforms, key = { "platform-$it" }) { platform ->
+                            PlatformCategoryTile(platform, projects.count { it.platform == platform },
+                                onOpen = { currentPlatform = platform })
+                        }
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "platform-divider") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.HorizontalDivider(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
                     gridItems(visibleFolders, key = { "folder-${it.id}" }) { folder ->
                         PackageFolderTile(folder, folders.count { it.parentId == folder.id } + projects.count { it.folderId == folder.id },
                             onOpen = { currentFolderId = folder.id },
@@ -268,6 +288,15 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (currentFolderId == null && currentPlatform == null && platforms.isNotEmpty()) {
+                        items(platforms, key = { "platform-$it" }) { platform ->
+                            PlatformCategoryRow(platform, projects.count { it.platform == platform },
+                                onOpen = { currentPlatform = platform })
+                        }
+                        item(key = "platform-divider") {
+                            androidx.compose.material3.HorizontalDivider(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                     items(visibleFolders, key = { "folder-${it.id}" }) { folder ->
                         PackageFolderRow(folder, folders.count { it.parentId == folder.id } + projects.count { it.folderId == folder.id },
                             onOpen = { currentFolderId = folder.id },
@@ -388,6 +417,31 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { pendingDelete = emptyList() }) { Text("取消") } },
         )
+    }
+}
+
+@Composable
+private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+            Text(platform, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
+            Text("$itemCount 项", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("平台 · $platform", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(12.dp))
+            Surface(Modifier.fillMaxWidth().height(56.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = MaterialTheme.shapes.small) {
+                Box(contentAlignment = Alignment.Center) { Text("$itemCount 项") }
+            }
+        }
     }
 }
 
