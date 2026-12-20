@@ -711,6 +711,9 @@ private fun AssistantScreen(
             if (searchCategory == null || searchCategory == AssetCategory.TEXT) {
                 packageSearchResults = packageDirectory.searchContent(query, historySearchTerms(query), searchCategory == AssetCategory.TEXT)
             }
+            val literalSnippets = repository.semanticDao.matchingIndexText(query, searchCategory?.name)
+                .distinctBy { it.assetId }.associate { it.assetId to it.text }
+            globalIndexSnippets = literalSnippets
             searchResults = lexical
             if (embeddingInstalled) {
                 val semantic = try {
@@ -720,7 +723,7 @@ private fun AssistantScreen(
                 } catch (_: Exception) {
                     emptyList()
                 }
-                globalIndexSnippets = semantic.associate { it.asset.id to it.chunkText }
+                globalIndexSnippets = semantic.associate { it.asset.id to it.chunkText } + literalSnippets
                 searchResults = (semantic.sortedByDescending { it.score }.map { it.asset } + lexical).distinctBy { it.id }
             }
         }
@@ -2618,8 +2621,8 @@ private fun highlightSearch(text: String, query: String, current: Boolean): andr
         matches.forEach {
             addStyle(
                 androidx.compose.ui.text.SpanStyle(
-                    color = Color(0xFF211900),
-                    background = if (current) Color(0xFFFFB949) else Color(0xFFFFE296),
+                    color = if (current) Color.White else Color(0xFF211900),
+                    background = if (current) Color(0xFF005F8F) else Color(0xFFFFE296),
                     fontWeight = FontWeight.Bold,
                 ), it.range.first, it.range.last + 1,
             )
@@ -2632,13 +2635,33 @@ private fun SearchResultRow(asset: Asset, snippet: String?, query: String, curre
     ListItem(
         headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
-            val fields = listOfNotNull(asset.displayName, asset.note, asset.sourceFolder, asset.visionLabels, asset.imageDescription, asset.visualDescription, asset.searchableText, snippet)
-            val detail = fields.firstOrNull { it.contains(query.trim(), ignoreCase = true) }
-                ?: snippet?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, query)
-            Text(highlightSearch(searchExcerpt(detail.ifBlank { asset.sourceFolder ?: categoryLabel(asset.category) }, query), query, current), maxLines = 2)
+            val indexFields = listOf(
+                "画面描述" to asset.visualDescription,
+                "OCR 文字" to asset.imageDescription,
+                "索引标签" to asset.visionLabels,
+                "正文或转写" to asset.searchableText,
+                "索引片段" to snippet.orEmpty(),
+            )
+            val indexed = indexFields.firstOrNull { it.second.contains(query.trim(), ignoreCase = true) }
+                ?: ("索引片段" to snippet.orEmpty()).takeIf { it.second.isNotBlank() }
+                ?: indexFields.firstOrNull { it.second.isNotBlank() }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val metadata = listOfNotNull(asset.displayName, asset.note, asset.sourceFolder)
+                    .firstOrNull { it.contains(query.trim(), ignoreCase = true) }
+                if (metadata != null && metadata != (asset.userLabel ?: asset.displayName)) {
+                    Text(highlightSearch(searchExcerpt(metadata, query), query, current), maxLines = 2)
+                }
+                if (indexed != null) {
+                    Text(indexed.first, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                    Text(highlightSearch(searchExcerpt(indexed.second, query), query, current), maxLines = if (current) 6 else 3)
+                } else if (metadata == null) {
+                    Text(asset.sourceFolder ?: categoryLabel(asset.category), maxLines = 2)
+                }
+            }
         },
         trailingContent = { TextButton(onClick = onIndex) { Text("查看索引") } },
         leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
+        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
         modifier = Modifier.clickable(onClick = onClick),
     )
 }

@@ -37,8 +37,12 @@ data class AssetChunk(
     }
 }
 
+data class IndexTextMatch(val assetId: Long, val text: String)
+
 @Dao
 interface SemanticDao {
+    @Query("SELECT c.assetId, c.text FROM asset_chunks c JOIN assets a ON a.id = c.assetId WHERE a.inTrash = 0 AND (:category IS NULL OR a.category = :category) AND instr(lower(c.text), lower(:query)) > 0 ORDER BY c.chunkIndex")
+    suspend fun matchingIndexText(query: String, category: String?): List<IndexTextMatch>
     @Query("SELECT * FROM asset_chunks WHERE assetId = :assetId ORDER BY chunkIndex")
     suspend fun chunksFor(assetId: Long): List<AssetChunk>
 
