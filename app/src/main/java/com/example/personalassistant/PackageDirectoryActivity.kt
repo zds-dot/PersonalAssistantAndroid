@@ -10,6 +10,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -32,6 +33,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -541,7 +543,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
 
 @Composable
 private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
             Text(platform, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
@@ -552,7 +554,7 @@ private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> 
 
 @Composable
 private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Column(Modifier.padding(12.dp)) {
             Text("平台 · $platform", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(12.dp))
@@ -567,7 +569,7 @@ private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () ->
 @Composable
 private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 64.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -584,7 +586,7 @@ private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -
 @Composable
 private fun PackageFolderTile(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -621,7 +623,7 @@ private fun ProjectRow(
     onDelete: () -> Unit, onCheck: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onOpen)
             .padding(start = 16.dp, end = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) Checkbox(checked, onCheckedChange = { onCheck() }) else Icon(Icons.Default.FolderOpen, null)
@@ -654,7 +656,7 @@ private fun ProjectTile(
         }.getOrDefault(emptyList())
     }
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
         Column(Modifier.clickable(onClick = onOpen).padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(project.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
@@ -662,37 +664,45 @@ private fun ProjectTile(
                 else ProjectMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
             }
             Spacer(Modifier.height(8.dp))
-            val previews = listOf("video", "image", "text", "music", "link")
-                .mapNotNull { wanted -> items.firstOrNull { it.first == wanted } }
-            if (previews.isEmpty()) {
-                PreviewCell("空项目", Modifier.fillMaxWidth().height(48.dp))
-            } else {
-                Column(Modifier.fillMaxWidth().height(180.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val video = previews.firstOrNull { it.first == "video" }
-                    val image = previews.firstOrNull { it.first == "image" }
-                    val hasTop = video != null || image != null
-                    val hasText = previews.any { it.first == "text" }
-                    val hasMusic = previews.any { it.first == "music" }
-                    val hasLink = previews.any { it.first == "link" }
-                    val total = (if (hasTop) 6f else 0f) + (if (hasText) 2f else 0f) +
-                        (if (hasMusic) 1f else 0f) + (if (hasLink) 1f else 0f)
-                    if (hasTop) Row(Modifier.fillMaxWidth().weight(6f / total), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (video != null) PreviewCell("视频", Modifier.weight(1f).fillMaxHeight(), video.first, video.second)
-                        if (image != null) PreviewCell("图片", Modifier.weight(1f).fillMaxHeight(), image.first, image.second)
-                    }
-                    previews.firstOrNull { it.first == "text" }?.let {
-                        PreviewCell("文字", Modifier.fillMaxWidth().weight(2f / total), it.first, it.second)
-                    }
-                    previews.firstOrNull { it.first == "music" }?.let {
-                        PreviewCell("音频", Modifier.fillMaxWidth().weight(1f / total), it.first, it.second)
-                    }
-                    previews.firstOrNull { it.first == "link" }?.let {
-                        PreviewCell("链接", Modifier.fillMaxWidth().weight(1f / total), it.first, it.second)
-                    }
+            val videoPreviews = items.filter { it.first == "video" }.take(2)
+            val imagePreviews = items.filter { it.first == "image" }.take(2)
+            val textPreviews = items.filter { it.first == "text" }.take(3)
+            val musicPreviews = items.filter { it.first == "music" }.take(2)
+            val linkPreviews = items.filter { it.first == "link" }.take(2)
+            Column(Modifier.fillMaxWidth().height(220.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                // Four fixed layers: 60% video/image, 20% text, 10% audio, 10% link.
+                Row(Modifier.fillMaxWidth().weight(6f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    PreviewLayer("视频", videoPreviews, Modifier.weight(1f).fillMaxHeight(), maxColumns = 2)
+                    PreviewLayer("图片", imagePreviews, Modifier.weight(1f).fillMaxHeight(), maxColumns = 2)
                 }
+                PreviewLayer("文字", textPreviews, Modifier.fillMaxWidth().weight(2f), maxColumns = 3)
+                PreviewLayer("音频", musicPreviews, Modifier.fillMaxWidth().weight(1f), maxColumns = 2)
+                PreviewLayer("链接", linkPreviews, Modifier.fillMaxWidth().weight(1f), maxColumns = 2)
             }
             Spacer(Modifier.height(7.dp))
             Text("${items.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun PreviewLayer(
+    label: String,
+    entries: List<Pair<String, String>>,
+    modifier: Modifier,
+    maxColumns: Int,
+) {
+    if (entries.isEmpty()) {
+        PreviewCell(label, modifier)
+        return
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        entries.chunked(maxColumns).forEach { rowEntries ->
+            Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                rowEntries.forEach { entry ->
+                    PreviewCell(label, Modifier.weight(1f).fillMaxHeight(), entry.first, entry.second)
+                }
+            }
         }
     }
 }
@@ -717,10 +727,52 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
             }
         }
     }
-    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
-        Box(contentAlignment = Alignment.Center) {
-            if (bitmap != null) androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .72f),
+        shape = MaterialTheme.shapes.small,
+        border = androidx.compose.foundation.BorderStroke(
+            .7.dp,
+            androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(Color(0x9936E7FF), Color(0x667F65FF), Color(0xAAFF43D0)),
+            ),
+        ),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            if (bitmap != null) {
+                androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Text(
+                    label,
+                    Modifier.align(Alignment.TopStart).padding(3.dp)
+                        .background(Color(0xCC101A31), MaterialTheme.shapes.extraSmall)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF55E9FF),
+                    maxLines = 1,
+                )
+            } else if (kind == "text" && sourceValue.isNotBlank()) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF55E9FF), maxLines = 1)
+                    Text(
+                        sourceValue.replace(Regex("\\s+"), " ").trim(),
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (kind == "link" && sourceValue.isNotBlank()) {
+                val host = Uri.parse(sourceValue).host?.removePrefix("www.") ?: sourceValue
+                Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 3.dp), verticalArrangement = Arrangement.Center) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF55E9FF), maxLines = 1)
+                    Text(host, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
+            } else {
+                Text(label, Modifier.align(Alignment.Center), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

@@ -65,6 +65,16 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
                 val h = size.height
                 val cyan = Color(0x5536E7FF)
                 val pink = Color(0x66FF43D0)
+                drawCircle(
+                    Brush.radialGradient(listOf(Color(0x1836E7FF), Color(0x089B75FF), Color.Transparent)),
+                    radius = w * .38f,
+                    center = Offset(w * (.12f + .025f * kotlin.math.sin(drift * 6.283f)), h * .34f),
+                )
+                drawCircle(
+                    Brush.radialGradient(listOf(Color(0x20FF43D0), Color(0x0A9B75FF), Color.Transparent)),
+                    radius = w * .34f,
+                    center = Offset(w * (.86f - .03f * kotlin.math.sin(drift * 6.283f)), h * .68f),
+                )
                 // Fine perspective grid across the lower edge.
                 for (i in 0..12) {
                     val y = h * (.79f + i * .017f)
@@ -82,6 +92,17 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
                     Offset(w * .982f, h * .14f), Offset(w * .982f, h * .82f), strokeWidth = 2f)
                 drawLine(Brush.horizontalGradient(listOf(Color(0x9936E7FF), Color(0xAA9B45FF), Color(0xCCFF43D0))),
                     Offset(w * .04f, h * .095f), Offset(w * .96f, h * .095f), strokeWidth = 1.4f)
+                val beamX = w * (.08f + .84f * drift)
+                drawLine(Brush.verticalGradient(listOf(Color.Transparent, Color(0x2236E7FF), Color(0x22FF43D0), Color.Transparent)),
+                    Offset(beamX, h * .13f), Offset(beamX, h * .88f), strokeWidth = w * .055f)
+                for (i in 0 until 9) {
+                    val x = w * (.08f + (i * 37 % 83) / 100f)
+                    val y = h * (.18f + (i * 29 % 67) / 100f)
+                    val alpha = .18f + .12f * kotlin.math.abs(kotlin.math.sin(drift * 6.283f + i))
+                    val glint = if (i % 2 == 0) Color(0xFF36E7FF) else Color(0xFFFF43D0)
+                    drawLine(glint.copy(alpha = alpha), Offset(x - 3f, y), Offset(x + 3f, y), strokeWidth = 1.1f)
+                    drawLine(glint.copy(alpha = alpha * .8f), Offset(x, y - 3f), Offset(x, y + 3f), strokeWidth = 1.1f)
+                }
                 // Sparse drifting light particles add depth while leaving reading areas clear.
                 for (i in 0 until 34) {
                     val seed = (i * 73 % 101) / 101f
@@ -98,7 +119,10 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun cyberGlassColors() = CardDefaults.cardColors(containerColor = Color(0xB80C1428))
+fun cyberGlassColors() = CardDefaults.cardColors(containerColor = Color(0x86101A31))
+
+@Composable
+fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, pressedElevation = 12.dp)
 
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
     listOf(Color(0xFF36E7FF), Color(0x8836E7FF), Color(0x99A748FF), Color(0xFFFF43D0))))

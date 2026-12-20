@@ -1378,8 +1378,14 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = CardDefaults.cardColors(
-                                            containerColor = if (session.id == activeSession.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                            containerColor = if (session.id == activeSession.id) Color(0xCC241B40) else Color(0xA9121B30),
                                         ),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp,
+                                            if (session.id == activeSession.id) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0xFFFF43D0)))
+                                            else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0x6636E7FF), Color(0x667F65FF))),
+                                        ),
+                                        elevation = cyberGlassElevation(),
                                     ) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Column(
@@ -1491,7 +1497,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
             }
-            Card(shape = RoundedCornerShape(22.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Card(shape = androidx.compose.foundation.shape.CutCornerShape(topStart = 18.dp, topEnd = 5.dp, bottomEnd = 18.dp, bottomStart = 5.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     if (searchHistoryInChat) {
                         val hits = searchChatHistory(chatMessages, query.trim())
@@ -1523,11 +1529,16 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             items(chatMessages) { message ->
                                 Card(
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (message.fromUser) Color(0xFFB6E79A) else Color.White,
-                                        contentColor = Color(0xFF171A17),
+                                        containerColor = if (message.fromUser) Color(0xCC22193C) else Color(0xB80C1A2C),
+                                        contentColor = Color(0xFFEAF3FF),
                                     ),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (message.fromUser) Color(0xFFA5D68B) else Color(0xFFE4E7E4)),
-                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB64CFF), Color(0xFFFF43D0)))
+                                        else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0x887B7DFF))),
+                                    ),
+                                    shape = androidx.compose.foundation.shape.CutCornerShape(topStart = 12.dp, topEnd = 4.dp, bottomEnd = 12.dp, bottomStart = 4.dp),
+                                    elevation = cyberGlassElevation(),
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
@@ -1712,7 +1723,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }
                 if (scanning && scanProgress != null) {
                     val progress = scanProgress!!
-                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(progress.stage, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -1726,7 +1737,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
                 if (showIndexProgress) {
-                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("索引进度", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -1753,7 +1764,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     item {
-                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.FolderOpen, null)
                                 Text("打包库", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1762,7 +1773,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; navigateTo("browse") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; navigateTo("browse") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
                                 Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1773,7 +1784,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 }
             } else {
             if (page == "browse" && batchIndexTotal > 0) {
-                Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(batchIndexMessage, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -1793,7 +1804,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     items(folders) { (folder, files) ->
-                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding((4 + densityLevel * 2).dp), verticalArrangement = Arrangement.spacedBy(densityLevel.dp)) {
                                 Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size((14 + densityLevel * 3).dp))
                                 Text(folderLabel(folder).substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
@@ -1970,17 +1981,9 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         onDismissRequest = { showApiDialog = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
-            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
-            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
-            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            secondaryContainer = Color(0xFF243047), onSecondaryContainer = Color(0xFFF0F3FA),
-            error = Color(0xFFFFA6A6),
-        )) {
+        CyberpunkTheme {
             Surface(
-                Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))),
-                color = Color.Transparent, contentColor = Color(0xFFE8EDF7),
+                Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF),
             ) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)) {
                     Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2055,15 +2058,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         var savedChannelId by remember { mutableStateOf<String?>(null) }
         var showManualModelDialog by remember { mutableStateOf(false) }
         var manualModelId by remember { mutableStateOf("") }
-        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
-            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
-            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
-            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            primaryContainer = Color(0xFF713A83), onPrimaryContainer = Color(0xFFF0F3FA),
-            error = Color(0xFFFFA6A6),
-        )) {
-        Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
+        CyberpunkTheme {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
@@ -2072,7 +2068,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = Color(0x332C374A), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x365F6D82)),
+                        color = Color(0x86101A31), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2098,7 +2094,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Spacer(Modifier.height(16.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = Color(0x332C374A), border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x365F6D82)),
+                        color = Color(0x86101A31), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2218,16 +2214,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 loadingModels = false
             }
         }
-        MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
-            background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
-            surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
-            surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            secondaryContainer = Color(0xFF243047), onSecondaryContainer = Color(0xFFF0F3FA),
-            primaryContainer = Color(0xFF713A83), onPrimaryContainer = Color(0xFFF0F3FA),
-            error = Color(0xFFFFA6A6),
-        )) {
-        Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
+        CyberpunkTheme {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -2500,6 +2488,7 @@ private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
         colors = cyberGlassColors(),
         border = cyberNeonBorder(),
         shape = androidx.compose.foundation.shape.CutCornerShape(8.dp),
+        elevation = cyberGlassElevation(),
     ) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))

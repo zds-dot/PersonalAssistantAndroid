@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -28,6 +29,7 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.min
 
 class PackageCanvasActivity : ComponentActivity() {
@@ -96,7 +98,7 @@ class PackageCanvasActivity : ComponentActivity() {
         val root = FrameLayout(this)
         surface = GestureSurface()
         canvas = FrameLayout(this).apply {
-            background = border(0xff0b1220.toInt(), 0xff36e7ff.toInt(), 2)
+            background = cyberCanvasBackground()
             pivotX = 0f
             pivotY = 0f
             isFocusableInTouchMode = true
@@ -147,6 +149,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 canvasHeight = surface.height
                 canvas.layoutParams = FrameLayout.LayoutParams(canvasWidth, canvasHeight)
                 render()
+                save()
             }
         }
         canvas.setOnLongClickListener {
@@ -219,27 +222,43 @@ class PackageCanvasActivity : ComponentActivity() {
 
     private fun add(kind: String, value: String, x: Float, y: Float) {
         val elements = cards[cardIndex]
-        val width = if (kind == "music") .28f else .36f
-        val height = if (kind == "music") .052f else .16f
-        fun candidate(left: Float, top: Float): RectF {
-            val l = left.coerceIn(0f, 1f - width)
-            val t = top.coerceIn(0f, 1f - height)
-            return RectF(l, t, l + width, t + height)
-        }
-        val area = sequence {
-            yield(candidate(x, y))
-            for (row in 0..16) for (column in 0..12) yield(candidate(column / 16f, row / 20f))
-        }.firstOrNull { rect -> elements.none { RectF.intersects(it.area, rect) } }
-        if (area == null) {
-            Toast.makeText(this, "当前卡片空间不足", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val element = Element(kind, value, area)
+        val element = Element(kind, value, RectF(0f, 0f, .1f, .1f))
         elements.add(element)
+        arrangePage(elements)
         selected = element
         render(openEditor = kind == "text")
         if (kind == "music") playMusic(element)
         save()
+    }
+
+    /** Places every item in the same four fixed content bands, including older saved pages. */
+    private fun arrangePage(elements: List<Element>) {
+        fun place(kind: String, left: Float, top: Float, right: Float, bottom: Float, maxColumns: Int) {
+            val matching = elements.filter { it.kind == kind }
+            if (matching.isEmpty()) return
+            val columns = min(maxColumns, matching.size)
+            val rows = ceil(matching.size / columns.toFloat()).toInt()
+            val gapX = .012f
+            val gapY = .008f
+            val cellWidth = (right - left - gapX * (columns + 1)) / columns
+            val cellHeight = (bottom - top - gapY * (rows + 1)) / rows
+            matching.forEachIndexed { index, element ->
+                val row = index / columns
+                val column = index % columns
+                val x = left + gapX + column * (cellWidth + gapX)
+                val y = top + gapY + row * (cellHeight + gapY)
+                element.area = RectF(x, y, x + cellWidth, y + cellHeight)
+            }
+        }
+
+        // Top 60% of the usable canvas: videos stay left and images stay right.
+        // The small top inset keeps media clear of the overlaid toolbar.
+        place("video", .02f, .08f, .49f, .62f, maxColumns = 2)
+        place("image", .51f, .08f, .98f, .62f, maxColumns = 2)
+        // The remaining fixed bands are text (20%), audio (10%), and links (10%).
+        place("text", .02f, .63f, .98f, .80f, maxColumns = 2)
+        place("music", .02f, .81f, .98f, .89f, maxColumns = 2)
+        place("link", .02f, .90f, .98f, .99f, maxColumns = 2)
     }
 
     private fun render(openEditor: Boolean = false) {
@@ -795,6 +814,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 Element(kind, item.getString("value"), area)
             })
         }
+        cards.forEach(::arrangePage)
         if (cards.isEmpty()) cards.add(mutableListOf())
         cardIndex = preferences.getInt("page", 0).coerceIn(cards.indices)
     }
@@ -828,9 +848,30 @@ class PackageCanvasActivity : ComponentActivity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(canvas.windowToken, 0)
     }
 
-    private fun border(fill: Int, edge: Int, width: Int) = GradientDrawable().apply {
-        setColor(fill)
-        if (width > 0) setStroke(dp(width), edge)
+    private fun border(fill: Int, edge: Int, width: Int) = LayerDrawable(arrayOf(
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xff36e7ff.toInt(), 0xff8a66ff.toInt(), 0xffff43d0.toInt())).apply {
+            cornerRadius = dp(11).toFloat()
+        },
+        GradientDrawable().apply {
+            setColor(fill)
+            cornerRadius = dp(10).toFloat()
+            if (width > 0) setStroke(dp(width), edge)
+        },
+    )).apply {
+        val inset = dp(width.coerceAtLeast(1))
+        setLayerInset(1, inset, inset, inset, inset)
+    }
+
+    private fun cyberCanvasBackground() = LayerDrawable(arrayOf(
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xe60a1325.toInt(), 0xe50d1228.toInt(), 0xe619102c.toInt())).apply {
+            cornerRadius = dp(12).toFloat()
+        },
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
+            cornerRadius = dp(12).toFloat()
+        },
+    )).apply {
+        val inset = dp(2)
+        setLayerInset(0, inset, inset, inset, inset)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
