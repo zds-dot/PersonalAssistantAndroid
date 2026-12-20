@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -807,7 +808,7 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
                 val warm = isWarmVisualTheme()
                 Box(
                     Modifier.fillMaxSize()
-                        .background(if (warm) Color(0xFFFFF4D4) else Color(0xFF172A43))
+                        .then(if (warm) Modifier.background(Color(0xFFFFF4D4)) else Modifier.border(1.dp, Color(0xAA87DCE9), MaterialTheme.shapes.extraSmall))
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {

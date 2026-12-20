@@ -311,8 +311,13 @@ class PackageCanvasActivity : ComponentActivity() {
                 }
                 "link" -> TextView(this).apply {
                     text = element.value
-                    setTextColor(if (redThemeEnabled()) 0xff252525.toInt() else 0xffddf8ff.toInt())
-                    setBackgroundColor(if (redThemeEnabled()) 0xfffff4d4.toInt() else 0xff172a43.toInt())
+                    setTextColor(if (redThemeEnabled()) 0xff252525.toInt() else 0xffd8faff.toInt())
+                    if (redThemeEnabled()) setBackgroundColor(0xfffff4d4.toInt())
+                    else background = GradientDrawable().apply {
+                        cornerRadius = dp(8).toFloat()
+                        setStroke(dp(1), 0xaa87dce9.toInt())
+                        setColor(0x18253a52)
+                    }
                     setPadding(dp(8), dp(3), dp(8), dp(3))
                     gravity = Gravity.CENTER_VERTICAL
                     maxLines = 3
@@ -331,7 +336,8 @@ class PackageCanvasActivity : ComponentActivity() {
                 else -> video(element)
             }
             frame.addView(editor, FrameLayout.LayoutParams(-1, -1))
-            frame.background = border(Color.TRANSPARENT, if (element === selected) secondaryAccentColor() else accentColor(), if (element === selected) 2 else 1)
+            frame.background = if (element.kind == "link" && !redThemeEnabled() && element !== selected) null
+                else border(Color.TRANSPARENT, if (element === selected) secondaryAccentColor() else accentColor(), if (element === selected) 2 else 1)
             frame.tag = element
             canvas.addView(frame, layout(element.area))
             if (element === selected) addHandles(frame, element)
@@ -556,7 +562,8 @@ class PackageCanvasActivity : ComponentActivity() {
             val frame = canvas.getChildAt(index) as FrameLayout
             while (frame.childCount > 1) frame.removeViewAt(frame.childCount - 1)
             val active = frame.tag === element
-            frame.background = border(Color.TRANSPARENT, if (active) secondaryAccentColor() else accentColor(), if (active) 2 else 1)
+            frame.background = if (element.kind == "link" && !redThemeEnabled() && !active) null
+            else border(Color.TRANSPARENT, if (active) secondaryAccentColor() else accentColor(), if (active) 2 else 1)
             if (active) addHandles(frame, element)
         }
     }
