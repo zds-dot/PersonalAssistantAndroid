@@ -76,20 +76,21 @@ private val CyberColors = darkColorScheme(
 )
 
 private val RedColors = lightColorScheme(
-    primary = Color(0xFFFFC346),
-    onPrimary = Color(0xFF252525),
-    secondary = Color(0xFFDE9820),
-    onSecondary = Color(0xFF252525),
-    tertiary = Color(0xFFFFC346),
-    background = Color(0xFFFFF8E9),
+    primary = Color(0xFF303030),
+    onPrimary = Color.White,
+    secondary = Color(0xFF505050),
+    onSecondary = Color.White,
+    tertiary = Color(0xFF404040),
+    onTertiary = Color.White,
+    background = Color(0xFFFFFDFA),
     onBackground = Color(0xFF24211B),
-    surface = Color(0xFFFFFCF5),
+    surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF24211B),
-    surfaceVariant = Color(0xFFF7EBD6),
+    surfaceVariant = Color(0xFFF6F4EF),
     onSurfaceVariant = Color(0xFF5B5449),
-    primaryContainer = Color(0xFFF4E1BF),
+    primaryContainer = Color(0xFFFFE5A1),
     onPrimaryContainer = Color(0xFF252525),
-    secondaryContainer = Color(0xFFF8E9C8),
+    secondaryContainer = Color(0xFFFFF0C8),
     onSecondaryContainer = Color(0xFF252525),
     outline = Color(0xFFE5A529),
     error = Color(0xFFB3261E),
@@ -103,7 +104,7 @@ internal fun isRedThemeEnabled(context: android.content.Context) =
         .getBoolean(UI_THEME_RED_KEY, false)
 
 internal fun applyVisualSystemBars(window: android.view.Window, redTheme: Boolean) {
-    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(255, 219, 111) else android.graphics.Color.rgb(6, 9, 19)
+    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(255, 250, 237) else android.graphics.Color.rgb(6, 9, 19)
     window.navigationBarColor = if (redTheme) android.graphics.Color.rgb(255, 247, 240) else android.graphics.Color.rgb(5, 8, 18)
     androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
         isAppearanceLightStatusBars = redTheme
@@ -218,15 +219,15 @@ private fun RedTheme(content: @Composable () -> Unit) {
         large = RoundedCornerShape(22.dp),
         extraLarge = RoundedCornerShape(28.dp),
     )) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFFFF8F1), Color(0xFFFFF2CE), Color(0xFFFFFBF7))))) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFFFFDFA), Color(0xFFFAF8F3), Color(0xFFFFFFFF))))) {
             // Red theme is a warm editorial/lacquer identity: broad red masthead,
             // silk-like gold curves and paper surfaces, with no neon grid or particles.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(174.dp).background(
-                Brush.verticalGradient(listOf(Color(0xFFFFC453), Color(0xFFFFC21A), Color(0xFFFFF0A3)))))
+                Brush.verticalGradient(listOf(Color(0xFFFFFAED), Color(0xFFFFF8E6), Color(0xFFFFFDFA)))))
             Box(Modifier.align(Alignment.BottomStart).size(460.dp).background(
-                Brush.radialGradient(listOf(Color(0x35FFB000), Color(0x18FFD24A), Color.Transparent))))
+                Brush.radialGradient(listOf(Color(0x0CFFB000), Color.Transparent))))
             Box(Modifier.align(Alignment.TopEnd).size(300.dp).background(
-                Brush.radialGradient(listOf(Color(0x44FFE04A), Color(0x00FF9B00)))))
+                Brush.radialGradient(listOf(Color(0x12FFE04A), Color.Transparent))))
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -264,7 +265,7 @@ private fun RedTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun cyberGlassColors() = CardDefaults.cardColors(
-    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0xE3334563),
+    containerColor = if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color(0xE3334563),
     contentColor = MaterialTheme.colorScheme.onSurface,
 )
 

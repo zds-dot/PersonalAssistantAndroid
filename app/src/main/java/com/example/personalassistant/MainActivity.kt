@@ -1397,7 +1397,7 @@ private fun AssistantScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (isWarmVisualTheme()) {
-                                                if (session.id == activeSession.id) Color(0xFFFFE9AC) else Color(0xFFFFFCF8)
+                                                if (session.id == activeSession.id) Color(0xFFFFF0C8) else Color(0xFFFFFFFF)
                                             } else if (session.id == activeSession.id) Color(0xF4493C68) else Color(0xF433415F),
                                         ),
                                         border = androidx.compose.foundation.BorderStroke(
@@ -1478,7 +1478,7 @@ private fun AssistantScreen(
             if (page == "chat") {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFC453), Color(0xFFFFB000), Color(0xFFFFF0A3))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFFAED), Color(0xFFFFF5DB), Color(0xFFFFFDFA))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .drawWithContent {
                         drawContent()
                         if (redTheme) {
@@ -1554,7 +1554,7 @@ private fun AssistantScreen(
                                 Card(
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isWarmVisualTheme()) {
-                                            if (message.fromUser) Color(0xFFFFEDBD) else Color(0xFFFDF9F5)
+                                            if (message.fromUser) Color(0xFFFFF2CD) else Color(0xFFFDF9F5)
                                         } else if (message.fromUser) Color(0xF4493C68) else Color(0xF433415F),
                                         contentColor = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFFEAF3FF),
                                     ),
@@ -1636,7 +1636,7 @@ private fun AssistantScreen(
             } else {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFC453), Color(0xFFFFDA68), Color(0xFFFFF0A3))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFFAED), Color(0xFFFFF5DB), Color(0xFFFFFDFA))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1690,7 +1690,7 @@ private fun AssistantScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
-                        modifier = Modifier.weight(1f).background(if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color.Transparent, RoundedCornerShape(12.dp)), singleLine = true,
+                        modifier = Modifier.weight(1f).background(if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color.Transparent, RoundedCornerShape(12.dp)), singleLine = true,
                         label = { Text("搜索聊天记录与资源库") }
                     )
                     Box {
@@ -2100,7 +2100,7 @@ private fun AssistantScreen(
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0xF4364564), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2126,7 +2126,7 @@ private fun AssistantScreen(
                     Spacer(Modifier.height(16.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0xF4364564), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)

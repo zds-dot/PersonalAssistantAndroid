@@ -553,7 +553,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
 
 @Composable
 private fun packageFolderColors() = CardDefaults.cardColors(
-    containerColor = if (isWarmVisualTheme()) Color(0xFFFFEDAE) else Color(0xFF204453),
+    containerColor = if (isWarmVisualTheme()) Color(0xFFFFF3D1) else Color(0xFF204453),
     contentColor = MaterialTheme.colorScheme.onSurface,
 )
 
