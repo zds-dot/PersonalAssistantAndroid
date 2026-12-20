@@ -541,7 +541,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
 
 @Composable
 private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
             Text(platform, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
@@ -552,7 +552,7 @@ private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> 
 
 @Composable
 private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Column(Modifier.padding(12.dp)) {
             Text("平台 · $platform", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(12.dp))
@@ -567,7 +567,7 @@ private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () ->
 @Composable
 private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 64.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -584,7 +584,7 @@ private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -
 @Composable
 private fun PackageFolderTile(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -621,7 +621,7 @@ private fun ProjectRow(
     onDelete: () -> Unit, onCheck: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onOpen)
             .padding(start = 16.dp, end = 8.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selecting) Checkbox(checked, onCheckedChange = { onCheck() }) else Icon(Icons.Default.FolderOpen, null)
@@ -654,7 +654,7 @@ private fun ProjectTile(
         }.getOrDefault(emptyList())
     }
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Column(Modifier.clickable(onClick = onOpen).padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(project.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1)
