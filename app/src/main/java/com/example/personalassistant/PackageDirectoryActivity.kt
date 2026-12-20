@@ -59,7 +59,8 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
 private val unassignedPackagePlatforms = setOf(null, "其他", "其他平台", "无来源链接")
 internal const val PACKAGE_SELF_CREATED = "自建"
 
-internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null)
+internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null,
+    val sourceUrl: String? = null, val replacedVersion: Boolean = false)
 private fun PackageProject.displayPlatform() = platform.takeUnless { it in unassignedPackagePlatforms }
 
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
@@ -80,6 +81,17 @@ internal fun packagePlatformForUrl(url: String): String? {
     }
 }
 
+private val packageDirectoryLock = Any()
+
+internal fun packageLinkKey(url: String): String? = runCatching {
+    val uri = Uri.parse(url.trim()).normalizeScheme()
+    val host = uri.host?.lowercase() ?: return@runCatching null
+    val scheme = uri.scheme?.takeIf { it == "http" || it == "https" } ?: return@runCatching null
+    val port = uri.port.takeUnless { it == -1 || (scheme == "http" && it == 80) || (scheme == "https" && it == 443) }
+    uri.buildUpon().encodedAuthority(host + (port?.let { ":$it" } ?: ""))
+        .encodedPath(uri.encodedPath.orEmpty().ifEmpty { "/" }).build().toString()
+}.getOrNull()
+
 internal class PackageDirectory(private val context: Context) {
     private val preferences = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
     private val legacy = packageCanvasPreferences(context, LEGACY_PROJECT)
@@ -91,7 +103,8 @@ internal class PackageDirectory(private val context: Context) {
             List(array.length()) { index ->
                 val item = array.getJSONObject(index)
                 PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() },
-                    item.optString("platform").takeIf { it.isNotBlank() })
+                    item.optString("platform").takeIf { it.isNotBlank() },
+                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"))
             }
         } else if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
         return projects
@@ -99,14 +112,17 @@ internal class PackageDirectory(private val context: Context) {
 
     suspend fun classify(project: PackageProject): PackageProject = withContext(Dispatchers.IO) {
         if (project.platform !in unassignedPackagePlatforms) return@withContext project
-        val source = runCatching {
-            val pages = JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
-            (0 until pages.length()).asSequence().mapNotNull { pages.optJSONArray(it) }
-                .flatMap { page -> (0 until page.length()).asSequence().mapNotNull { page.optJSONObject(it) } }
-                .firstOrNull { it.optString("kind") == "link" }?.optString("value")
-        }.getOrNull()
+        val source = project.sourceUrl ?: firstCanvasLink(project.id)
         project.copy(platform = source?.let(::packagePlatformForUrl) ?: "无来源链接")
     }
+
+    private fun firstCanvasLink(id: String): String? = runCatching {
+            val pages = JSONArray(packageCanvasPreferences(context, id).getString("cards", "[]"))
+            (0 until pages.length()).asSequence().mapNotNull { pages.optJSONArray(it) }
+                .flatMap { page -> (0 until page.length()).asSequence().mapNotNull { page.optJSONObject(it) } }
+                .filter { it.optString("kind") == "link" }
+                .map { it.optString("value") }.firstOrNull { packageLinkKey(it) != null }
+    }.getOrNull()
 
     fun readFolders(): List<PackageFolder> {
         val array = JSONArray(preferences.getString("folders", "[]"))
@@ -121,25 +137,47 @@ internal class PackageDirectory(private val context: Context) {
         return List(array.length()) { index ->
             val item = array.getJSONObject(index)
             PackageProject(item.getString("id"), item.getString("name"),
-                item.optString("folderId").takeIf { it.isNotBlank() }, item.optString("platform").takeIf { it.isNotBlank() })
+                item.optString("folderId").takeIf { it.isNotBlank() }, item.optString("platform").takeIf { it.isNotBlank() },
+                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"))
         }
     }
 
-    fun moveToTrash(ids: List<String>) {
-        val removed = read().filter { it.id in ids }
-        save(read().filterNot { it.id in ids })
-        val trash = (readTrash().filterNot { old -> removed.any { it.id == old.id } } + removed)
-        val array = JSONArray()
-        trash.forEach { item -> array.put(JSONObject().put("id", item.id).put("name", item.name)
-            .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())) }
-        preferences.edit().putString("trash_projects", array.toString()).apply()
+    fun saveCapture(project: PackageProject) = synchronized(packageDirectoryLock) {
+        val active = read()
+        val source = project.sourceUrl?.let(::packageLinkKey)
+        val older = if (source == null) emptyList() else active.filter { item ->
+            !item.replacedVersion && item.platform != PACKAGE_SELF_CREATED &&
+                (item.sourceUrl ?: firstCanvasLink(item.id))?.let(::packageLinkKey) == source
+        }
+        val previous = older.lastOrNull()
+        val updated = if (previous == null) project else project.copy(name = previous.name, folderId = previous.folderId)
+        saveProjectLists(active - older.toSet() + updated, readTrash() + older.map { it.copy(replacedVersion = true) })
+        updated.name
     }
 
-    fun restoreFromTrash(id: String) {
+    fun moveToTrash(ids: List<String>) = synchronized(packageDirectoryLock) {
+        val active = read()
+        val removed = active.filter { it.id in ids }
+        saveProjectLists(active - removed.toSet(), readTrash().filterNot { it.id in ids } + removed)
+    }
+
+    fun restoreFromTrash(id: String) = synchronized(packageDirectoryLock) {
         val trash = readTrash()
-        val restoring = trash.firstOrNull { it.id == id } ?: return
-        save(read().filterNot { it.id == id } + restoring)
-        saveTrash(trash.filterNot { it.id == id })
+        val restoring = trash.firstOrNull { it.id == id } ?: return@synchronized
+        val active = read()
+        val reservedNames = active.map { it.name }.toSet()
+        val restored = if (restoring.replacedVersion || restoring.name in reservedNames) {
+            val base = "${restoring.name}（恢复）"
+            val name = generateSequence(1) { it + 1 }
+                .map { if (it == 1) base else "$base $it" }.first { it !in reservedNames }
+            restoring.copy(name = name)
+        } else restoring
+        saveProjectLists(active.filterNot { it.id == id } + restored, trash.filterNot { it.id == id })
+    }
+
+    private fun saveProjectLists(active: List<PackageProject>, trash: List<PackageProject>) {
+        preferences.edit().putString("projects", encodeProjects(active))
+            .putString("trash_projects", encodeProjects(trash)).apply()
     }
 
     fun deleteFromTrash(id: String) {
@@ -153,11 +191,16 @@ internal class PackageDirectory(private val context: Context) {
     }
 
     private fun saveTrash(items: List<PackageProject>) {
-        val array = JSONArray()
-        items.forEach { item -> array.put(JSONObject().put("id", item.id).put("name", item.name)
-            .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())) }
-        preferences.edit().putString("trash_projects", array.toString()).apply()
+        preferences.edit().putString("trash_projects", encodeProjects(items)).apply()
     }
+
+    private fun encodeProjects(items: List<PackageProject>): String = JSONArray().apply {
+        items.forEach { item ->
+            put(JSONObject().put("id", item.id).put("name", item.name)
+                .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())
+                .put("sourceUrl", item.sourceUrl.orEmpty()).put("replacedVersion", item.replacedVersion))
+        }
+    }.toString()
 
     fun removeContents(projects: List<PackageProject>) {
         projects.forEach {
@@ -166,13 +209,8 @@ internal class PackageDirectory(private val context: Context) {
         }
     }
 
-    fun save(projects: List<PackageProject>) {
-        val array = JSONArray()
-        projects.forEach { project ->
-            array.put(JSONObject().put("id", project.id).put("name", project.name).put("folderId", project.folderId.orEmpty())
-                .put("platform", project.platform.orEmpty()))
-        }
-        preferences.edit().putString("projects", array.toString()).apply()
+    fun save(projects: List<PackageProject>) = synchronized(packageDirectoryLock) {
+        preferences.edit().putString("projects", encodeProjects(projects)).apply()
     }
 
     fun saveFolders(folders: List<PackageFolder>) {
@@ -459,7 +497,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     val project = PackageProject(if (creating) UUID.randomUUID().toString() else id, name.trim(),
                         if (creating) currentFolderId else projects.firstOrNull { it.id == id }?.folderId,
                         if (creating) PACKAGE_SELF_CREATED else projects.firstOrNull { it.id == id }?.platform)
-                    projects = if (creating) projects + project else projects.map { if (it.id == id) project else it }
+                    projects = if (creating) projects + project else projects.map { if (it.id == id) it.copy(name = project.name) else it }
                     directory.save(projects)
                     editing = null
                     if (creating) open(project)

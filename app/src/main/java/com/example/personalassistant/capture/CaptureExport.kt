@@ -17,6 +17,7 @@ import com.example.personalassistant.PackageDirectory
 import com.example.personalassistant.PackageProject
 import com.example.personalassistant.packageCanvasPreferences
 import com.example.personalassistant.packagePlatformForUrl
+import com.example.personalassistant.packageLinkKey
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -136,10 +137,11 @@ internal suspend fun saveCapturePackage(
         check(packageCanvasPreferences(context, id).edit().putString("cards", cards.toString())
             .putBoolean("compact_music", true).commit())
         val directory = PackageDirectory(context)
-        val platform = media.asSequence().filter { it.category == "链接" }
-            .mapNotNull { packagePlatformForUrl(it.url) }.firstOrNull() ?: "无来源链接"
-        directory.save(directory.read() + PackageProject(id, name, platform = platform))
-        return PackageExportResult(name, counts)
+        val sourceUrl = media.asSequence().filter { it.category == "链接" }
+            .map { it.url }.firstOrNull { packageLinkKey(it) != null }
+        val platform = sourceUrl?.let(::packagePlatformForUrl) ?: "无来源链接"
+        val savedName = directory.saveCapture(PackageProject(id, name, platform = platform, sourceUrl = sourceUrl))
+        return PackageExportResult(savedName, counts)
     } catch (failure: Exception) {
         withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
             folder.deleteRecursively()
