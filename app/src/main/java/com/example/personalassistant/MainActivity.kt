@@ -35,6 +35,8 @@ import android.util.Size
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -645,7 +647,18 @@ private fun AssistantScreen(
     var editAsset by remember { mutableStateOf<Asset?>(null) }
     var editName by remember { mutableStateOf("") }
     var editNote by remember { mutableStateOf("") }
-    var voiceLauncherCallback by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var voiceRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var voicePartial by remember { mutableStateOf("") }
+    var voiceFinishing by remember { mutableStateOf(false) }
+    val voiceActive = voiceRecognizer != null
+    val voiceDraft = if (voicePartial.isBlank()) query else listOf(query, voicePartial)
+        .filter { it.isNotBlank() }.joinToString(" ")
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecognizer?.destroy()
+            voiceRecognizer = null
+        }
+    }
     var showApiDialog by remember { mutableStateOf(false) }
     var showChannelEditor by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
@@ -944,10 +957,6 @@ private fun AssistantScreen(
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         chatAttachmentPicker.launch(intent)
     }
-    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!spoken.isNullOrBlank()) voiceLauncherCallback?.invoke(spoken)
-    }
     var pendingRename by remember { mutableStateOf<Pair<Asset, String>?>(null) }
     val renameConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pending = pendingRename
@@ -1014,23 +1023,91 @@ private fun AssistantScreen(
             } catch (e: Exception) { status = e.message ?: "回收站操作失败" }
         } else status = "已取消此操作"
     }
-    val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            voiceLauncherCallback?.let { callback ->
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-                try { voice.launch(intent) } catch (_: Exception) { status = "此设备未提供语音识别服务" }
-            }
-        } else status = "未授予麦克风权限"
+    fun finishVoice(recognizer: SpeechRecognizer, text: String) {
+        if (voiceRecognizer !== recognizer) return
+        voiceRecognizer = null
+        voiceFinishing = false
+        voicePartial = ""
+        recognizer.destroy()
+        if (text.isNotBlank()) query = listOf(query, text.trim()).filter { it.isNotBlank() }.joinToString(" ")
     }
-    fun startVoiceInput(onText: (String) -> Unit) {
-        voiceLauncherCallback = onText
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+
+    fun beginVoiceInput() {
+        if (page != "chat" || voiceRecognizer != null) return
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            scope.launch { snackbarHostState.showSnackbar("此设备未提供语音识别服务") }
+            return
+        }
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        voiceRecognizer = recognizer
+        voicePartial = ""
+        voiceFinishing = false
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            private fun extract(data: Bundle?): String =
+                data?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (voiceRecognizer === recognizer) extract(partialResults).takeIf { it.isNotBlank() }?.let { voicePartial = it }
+            }
+            override fun onResults(results: Bundle?) = finishVoice(recognizer, extract(results).ifBlank { voicePartial })
+            override fun onError(error: Int) {
+                if (voiceRecognizer !== recognizer) return
+                val draft = voicePartial
+                finishVoice(recognizer, draft)
+                if (draft.isBlank()) scope.launch {
+                    snackbarHostState.showSnackbar(
+                        if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                            "没听清，请再说一次" else "语音识别暂不可用，请重试",
+                    )
+                }
+            }
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() { if (voiceRecognizer === recognizer) voiceFinishing = true }
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        try {
+            recognizer.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            try { voice.launch(intent) } catch (_: Exception) { status = "此设备未提供语音识别服务" }
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        } catch (_: Exception) {
+            finishVoice(recognizer, "")
+            scope.launch { snackbarHostState.showSnackbar("无法启动语音识别") }
+        }
+    }
+
+    val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) beginVoiceInput()
+        else scope.launch { snackbarHostState.showSnackbar("未授予麦克风权限") }
+    }
+
+    fun toggleVoiceInput() {
+        val recognizer = voiceRecognizer
+        if (recognizer != null) {
+            if (!voiceFinishing) {
+                voiceFinishing = true
+                runCatching { recognizer.stopListening() }.onFailure { finishVoice(recognizer, voicePartial) }
+            }
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            beginVoiceInput()
         } else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
+
+    LaunchedEffect(page, activeSessionId) {
+        voiceRecognizer?.let { finishVoice(it, if (page == "chat") "" else voicePartial) }
+    }
+
+    LaunchedEffect(voiceFinishing, voiceRecognizer) {
+        val recognizer = voiceRecognizer
+        if (voiceFinishing && recognizer != null) {
+            delay(4000)
+            finishVoice(recognizer, voicePartial)
+        }
+    }
+
     fun startMediaScan() {
         if (scanning) return
         scope.launch {
@@ -1109,6 +1186,7 @@ private fun AssistantScreen(
         if (missing.isEmpty()) startMediaScan() else perms.launch(missing.toTypedArray())
     }
     fun sendMessage() {
+        if (voiceRecognizer != null) return
         val outgoingAttachments = selectedChatAttachments.toList()
         val message = query.trim().ifBlank {
             if (outgoingAttachments.isNotEmpty()) "请查看我附上的文件并总结主要内容。" else return
@@ -1616,7 +1694,8 @@ private fun AssistantScreen(
                 }
             }
             OutlinedTextField(
-                value = query,
+                value = voiceDraft,
+                readOnly = voiceActive,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 leadingIcon = {
@@ -1625,7 +1704,9 @@ private fun AssistantScreen(
                             IconButton(onClick = { pickChatAttachments() }) { Icon(Icons.Default.AttachFile, "添加图片、视频或音频附件") }
                         }
                         ChatIconHint("语音输入") {
-                            IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                            IconButton(onClick = ::toggleVoiceInput, enabled = !voiceFinishing) {
+                                Icon(if (voiceActive) Icons.Default.StopCircle else Icons.Default.Mic, if (voiceActive) "结束语音输入" else "语音输入")
+                            }
                         }
                     }
                 },
@@ -2057,13 +2138,16 @@ private fun AssistantScreen(
                 Box(Modifier.fillMaxWidth().weight(1f).padding(bottom = 8.dp)) {
                     CompositionLocalProvider(LocalDensity provides androidx.compose.ui.unit.Density(currentDensity.density, fontScale = 1f)) {
                         OutlinedTextField(
-                            value = query,
+                            value = voiceDraft,
+                readOnly = voiceActive,
                             onValueChange = { query = it },
                             modifier = Modifier.fillMaxSize(),
                             leadingIcon = {
                                 Column {
                                     IconButton(onClick = { pickChatAttachments() }) { Icon(Icons.Default.AttachFile, "添加图片、视频或音频附件") }
-                                    IconButton(onClick = { startVoiceInput { query = (query + " " + it).trim() } }) { Icon(Icons.Default.Mic, "语音输入") }
+                                    IconButton(onClick = ::toggleVoiceInput, enabled = !voiceFinishing) {
+                                Icon(if (voiceActive) Icons.Default.StopCircle else Icons.Default.Mic, if (voiceActive) "结束语音输入" else "语音输入")
+                            }
                                 }
                             },
                             trailingIcon = {
