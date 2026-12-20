@@ -43,6 +43,7 @@ class PackageCanvasActivity : ComponentActivity() {
     private lateinit var surface: FrameLayout
     private lateinit var canvas: FrameLayout
     private lateinit var delete: TextView
+    private lateinit var pageIndicator: TextView
     private var canvasWidth = 0
     private var canvasHeight = 0
     private var zoom = 1f
@@ -141,6 +142,21 @@ class PackageCanvasActivity : ComponentActivity() {
         val addButton = tool("添加").apply { setOnClickListener { showAdd(this, .08f, .12f) } }
         toolbar.addView(addButton)
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        val warm = redThemeEnabled()
+        pageIndicator = TextView(this).apply {
+            textSize = 11f
+            setTextColor(if (warm) 0xff252525.toInt() else 0xffeaf8ff.toInt())
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(if (warm) 0xfffffaf0.toInt() else 0xff22344b.toInt())
+                setStroke(dp(1), if (warm) 0xffe3cc93.toInt() else 0xff59758d.toInt())
+            }
+        }
+        root.addView(pageIndicator, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.LEFT).apply {
+            leftMargin = dp(8)
+            bottomMargin = dp(7)
+        })
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
@@ -267,6 +283,8 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun render(openEditor: Boolean = false) {
+        pageIndicator.text = "${cardIndex + 1} / ${cards.size}"
+        pageIndicator.contentDescription = "第 ${cardIndex + 1} 页，共 ${cards.size} 页"
         canvas.removeAllViews()
         audioControls.clear()
         delete.visibility = if (selected != null) View.VISIBLE else View.GONE
