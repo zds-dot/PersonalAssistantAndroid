@@ -603,10 +603,9 @@ private fun AssistantScreen(
     var searchReturnPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("library") }
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
-    var searchHistory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<Asset>>(emptyList()) }
-    LaunchedEffect(page, fileQuery, searchCategory, searchHistory) {
-        if (page != "search" || searchHistory || fileQuery.isBlank()) {
+    LaunchedEffect(page, fileQuery, searchCategory) {
+        if (page != "search" || fileQuery.isBlank()) {
             searchResults = emptyList()
         } else {
             searchResults = emptyList()
@@ -1097,8 +1096,6 @@ private fun AssistantScreen(
         val missing = requested.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) startMediaScan() else perms.launch(missing.toTypedArray())
     }
-    var searchHistoryInChat by remember { mutableStateOf(false) }
-
     fun sendMessage() {
         val outgoingAttachments = selectedChatAttachments.toList()
         val message = query.trim().ifBlank {
@@ -1503,9 +1500,14 @@ private fun AssistantScreen(
                     Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1, color = if (redTheme) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.primary)
                 }
                 ThemeStyleSwitch(redTheme, onThemeChange)
-                ChatIconHint("用底部输入框搜索聊天记录") {
-                    IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
-                        Icon(Icons.Default.Search, "搜索聊天记录", tint = if (redTheme) Color(0xFFFFF8F0) else if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                ChatIconHint("统一搜索聊天记录和资源库") {
+                    IconButton(onClick = {
+                        fileQuery = ""
+                        searchCategory = null
+                        searchReturnPage = "chat"
+                        navigateTo("search")
+                    }) {
+                        Icon(Icons.Default.Search, "搜索聊天记录和资源库", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 ChatIconHint("打开资源库") {
@@ -1541,27 +1543,7 @@ private fun AssistantScreen(
             }
             Card(shape = visualPanelShape(18.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    if (searchHistoryInChat) {
-                        val hits = searchChatHistory(chatMessages, query.trim())
-                        if (query.isBlank() || hits.isEmpty()) {
-                            Text(if (query.isBlank()) "在底部输入关键词搜索聊天记录" else "没有找到匹配的聊天记录")
-                        } else {
-                            LazyColumn(Modifier.weight(1f)) {
-                                items(hits) { index ->
-                                    val message = chatMessages[index]
-                                    ListItem(
-                                        headlineContent = { Text(if (message.fromUser) "你" else "助手") },
-                                        supportingContent = { Text(message.text, maxLines = 4) },
-                                        modifier = Modifier.clickable {
-                                            searchHistoryInChat = false
-                                            query = ""
-                                            pendingChatJump = index
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else if (chatMessages.isEmpty()) {
+                    if (chatMessages.isEmpty()) {
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                             Text("你好，有什么可以帮你？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text("可按文件名或备注查找本地资源。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
@@ -1637,18 +1619,13 @@ private fun AssistantScreen(
                             IconButton(onClick = { composerExpanded = true }) { Icon(Icons.Default.Fullscreen, "展开输入") }
                         }
                         ChatIconHint(if (sending) "停止生成" else "发送") {
-                            IconButton(enabled = !searchHistoryInChat || sending, onClick = { if (sending) stopResponse() else sendMessage() }) {
+                            IconButton(onClick = { if (sending) stopResponse() else sendMessage() }) {
                                 Icon(if (sending) Icons.Default.StopCircle else Icons.AutoMirrored.Filled.Send, if (sending) "停止生成" else "发送")
                             }
                         }
                     }
                 },
-                placeholder = {
-                    Text(when {
-                        searchHistoryInChat -> "搜索聊天记录"
-                        else -> "输入消息，或描述要找的资料"
-                    }, maxLines = 1)
-                },
+                placeholder = { Text("输入消息，或描述要找的资料", maxLines = 1) },
                 shape = RoundedCornerShape(18.dp),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                 minLines = 1,
@@ -1657,11 +1634,18 @@ private fun AssistantScreen(
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { if (sending) stopResponse() else sendMessage() }),
             )
             } else {
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = ::goBack) { Text("‹", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF7C1119), Color(0xFFB82027), Color(0xFF8B171E))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = ::goBack) { Text("‹", color = if (isWarmVisualTheme()) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
                 Column(Modifier.weight(1f)) {
-                    Text(when (page) { "trash" -> "回收站"; "search" -> "搜索文件"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" }, style = MaterialTheme.typography.titleLarge)
-                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall)
+                    Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" },
+                        color = if (isWarmVisualTheme()) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
+                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
+                        color = if (isWarmVisualTheme()) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (page == "browse" || page == "folder" || showTrash) {
@@ -1706,19 +1690,18 @@ private fun AssistantScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
-                        modifier = Modifier.weight(1f), singleLine = true,
-                        label = { Text(if (searchHistory) "搜索聊天关键词" else "文件名") }
+                        modifier = Modifier.weight(1f).background(if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color.Transparent, RoundedCornerShape(12.dp)), singleLine = true,
+                        label = { Text("搜索聊天记录与资源库") }
                     )
                     Box {
                         TextButton(onClick = { searchScopeMenu = true }) {
-                            Text(if (searchHistory) "聊天记录" else searchCategory?.label() ?: "全范围", maxLines = 1)
+                            Text(searchCategory?.label() ?: "资源类型", maxLines = 1,
+                                color = if (isWarmVisualTheme()) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.primary)
                         }
                         DropdownMenu(expanded = searchScopeMenu, onDismissRequest = { searchScopeMenu = false }) {
-                            DropdownMenuItem(text = { Text("聊天记录") }, onClick = { searchHistory = true; searchScopeMenu = false })
-                            DropdownMenuItem(text = { Text("资源库 · 全范围") }, onClick = { searchHistory = false; searchCategory = null; searchScopeMenu = false })
+                            DropdownMenuItem(text = { Text("全部资源类型") }, onClick = { searchCategory = null; searchScopeMenu = false })
                             categories.filterNotNull().forEach { category ->
                                 DropdownMenuItem(text = { Text("资源库 · ${category.label()}") }, onClick = {
-                                    searchHistory = false
                                     searchCategory = category
                                     searchScopeMenu = false
                                 })
@@ -1726,16 +1709,18 @@ private fun AssistantScreen(
                         }
                     }
                 }
-                val historyHits = remember(chatMessages, fileQuery, searchHistory) {
-                    if (searchHistory) searchChatHistory(chatMessages, fileQuery) else emptyList()
-                }
+                val historyHits = remember(chatMessages, fileQuery) { searchChatHistory(chatMessages, fileQuery) }
                 if (fileQuery.isBlank()) {
-                    Text(if (searchHistory) "输入关键词搜索本机保存的聊天记录" else "输入完整或部分文件名", modifier = Modifier.padding(vertical = 12.dp))
-                } else if (if (searchHistory) historyHits.isEmpty() else searchResults.isEmpty()) {
-                    Text("没有找到匹配内容", modifier = Modifier.padding(vertical = 12.dp))
-                } else if (searchHistory) {
+                    Text("输入一次关键词，同时查聊天记录和资源库。资源类型筛选只影响资源库结果。", modifier = Modifier.padding(vertical = 12.dp))
+                } else {
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(historyHits) { index ->
+                        item {
+                            Text("聊天记录 · ${historyHits.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                color = if (isWarmVisualTheme()) Color(0xFF79151C) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                        }
+                        if (historyHits.isEmpty()) {
+                            item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
+                        } else items(historyHits) { index ->
                             val message = chatMessages[index]
                             ListItem(
                                 headlineContent = { Text(if (message.fromUser) "你" else "助手", maxLines = 1) },
@@ -1747,10 +1732,18 @@ private fun AssistantScreen(
                                 }
                             )
                         }
-                    }
-                } else {
-                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(searchResults, key = { it.id }) { file ->
+                        item {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = if (isWarmVisualTheme()) Color(0xFFAD4A3D) else Color(0x8836E7FF),
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                            Text("资源库 · ${searchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                color = if (isWarmVisualTheme()) Color(0xFF79151C) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                        }
+                        if (searchResults.isEmpty()) {
+                            item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
+                        } else items(searchResults, key = { it.id }) { file ->
                             SearchResultRow(file) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
                     }
@@ -1758,7 +1751,7 @@ private fun AssistantScreen(
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { fileQuery = ""; searchHistory = false; searchCategory = null; searchReturnPage = "library"; navigateTo("search") }) { Icon(Icons.Default.Search, "搜索资源库") }
+                    IconButton(onClick = { fileQuery = ""; searchCategory = null; searchReturnPage = "library"; navigateTo("search") }) { Icon(Icons.Default.Search, "统一搜索聊天记录和资源库") }
                     IconButton(onClick = { navigateTo("trash") }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = ::startAllContentIndex, enabled = !scanning) {

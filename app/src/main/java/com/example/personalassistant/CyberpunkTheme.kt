@@ -215,8 +215,6 @@ private fun RedTheme(content: @Composable () -> Unit) {
             // silk-like gold curves and paper surfaces, with no neon grid or particles.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(174.dp).background(
                 Brush.verticalGradient(listOf(Color(0xFF760F18), Color(0xFFB31E24), Color(0xFF8F171E)))))
-            Box(Modifier.align(Alignment.TopStart).fillMaxWidth(.19f).height(900.dp).background(
-                Brush.horizontalGradient(listOf(Color(0xFF85131B), Color(0xFFC52D2B), Color(0x009C1B22)))))
             Box(Modifier.align(Alignment.BottomStart).size(460.dp).background(
                 Brush.radialGradient(listOf(Color(0x20B52127), Color(0x12D5A460), Color.Transparent))))
             Box(Modifier.align(Alignment.TopEnd).size(300.dp).background(
@@ -300,7 +298,7 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     BoxWithConstraints(
         Modifier.width(76.dp).height(38.dp).clip(CircleShape)
             .background(if (redTheme) Color(0xFF8E211F) else Color(0xFF10182B))
-            .semantics { contentDescription = "界面主题切换，左侧赛博朋克，右侧红色风格" }
+            .semantics { contentDescription = "界面主题切换，左侧黑色赛博朋克，右侧白色红色主题" }
             .pointerInput(redTheme) {
                 detectHorizontalDragGestures(
                     onDragStart = { dragDistance = 0f },
@@ -320,10 +318,10 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
         ) { }
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).fillMaxSize().clickable { onThemeChange(false) }, contentAlignment = Alignment.Center) {
-                androidx.compose.material3.Text("赛", color = if (!redTheme) Color(0xFF07131A) else Color(0xFFFFE9DD), fontWeight = FontWeight.Bold)
+                androidx.compose.material3.Text("黑", color = if (!redTheme) Color(0xFF07131A) else Color(0xFFFFE9DD), fontWeight = FontWeight.Bold)
             }
             Box(Modifier.weight(1f).fillMaxSize().clickable { onThemeChange(true) }, contentAlignment = Alignment.Center) {
-                androidx.compose.material3.Text("红", color = if (redTheme) trackColor else Color(0xFFFFE9DD), fontWeight = FontWeight.Bold)
+                androidx.compose.material3.Text("白", color = if (redTheme) trackColor else Color(0xFFFFE9DD), fontWeight = FontWeight.Bold)
             }
         }
     }
