@@ -1719,10 +1719,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                 val percent = if (progress.total == 0) "准备中" else "${"%.1f".format(progress.percent)}%"
                                 Text(percent)
                             }
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { if (progress.total == 0) 0f else progress.percent / 100f },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                            )
+                            CyberProgressIndicator(if (progress.total == 0) null else progress.percent / 100f,
+                                Modifier.fillMaxWidth().padding(top = 6.dp))
                             Text("已读取 ${progress.scanned} / ${progress.total} 项", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 5.dp))
                         }
                     }
@@ -1734,10 +1732,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                 Text("索引进度", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                                 Text("${indexProgress.percent}%")
                             }
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { indexProgress.percent / 100f },
-                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                            )
+                            CyberProgressIndicator(indexProgress.percent / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
                             Text("已完成 ${indexProgress.complete} / ${indexProgress.total} 项 · 半索引 ${indexProgress.partial} 项；新增内容会自动计入。图片需 OCR 和 AI 描述，视频需关键帧描述，音频需模型支持转写，文本需成功提取。",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 5.dp))
@@ -1784,10 +1779,8 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             Text(batchIndexMessage, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                             Text("$batchIndexDone / $batchIndexTotal")
                         }
-                        androidx.compose.material3.LinearProgressIndicator(
-                            progress = { if (batchIndexTotal == 0) 0f else batchIndexDone.toFloat() / batchIndexTotal },
-                            modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
-                        )
+                        CyberProgressIndicator(if (batchIndexTotal == 0) null else batchIndexDone.toFloat() / batchIndexTotal,
+                            Modifier.fillMaxWidth().padding(top = 5.dp))
                     }
                 }
             }
