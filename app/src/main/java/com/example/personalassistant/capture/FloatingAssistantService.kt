@@ -117,7 +117,7 @@ class FloatingAssistantService : Service() {
             contentDescription = "悬浮采集助手，点击采集当前页面，长按关闭"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (redThemeEnabled()) 0xffc45100.toInt() else 0xff101b2e.toInt())
+                setColor(if (redThemeEnabled()) 0xffFFC453.toInt() else 0xff101b2e.toInt())
                 setStroke(dp(2), accentColor())
             }
             elevation = 12f
@@ -184,26 +184,26 @@ class FloatingAssistantService : Service() {
             isFocusableInTouchMode = true
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
-                setColor(if (redThemeEnabled()) 0xffa83c00.toInt() else Color.rgb(7, 10, 19))
+                setColor(if (redThemeEnabled()) 0xffFFF4D4.toInt() else Color.rgb(7, 10, 19))
                 cornerRadius = 0f
             }
         }
         val browserHost = android.widget.FrameLayout(this)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(label("←", 26f, Color.WHITE, true).apply { contentDescription = "返回并收起采集面板"; setOnClickListener { collapse() } }, LinearLayout.LayoutParams(dp(48), dp(52)))
-        top.addView(label("页面感知与提取", 20f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(52), 1f))
+        top.addView(label("←", 26f, panelInk(), true).apply { contentDescription = "返回并收起采集面板"; setOnClickListener { collapse() } }, LinearLayout.LayoutParams(dp(48), dp(52)))
+        top.addView(label("页面感知与提取", 20f, panelInk(), true), LinearLayout.LayoutParams(0, dp(52), 1f))
         root.addView(top)
         root.addView(browserHost, LinearLayout.LayoutParams(0, 0))
 
         val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(10, 2, 10, 2); background = rounded(0xff141d32.toInt(), 12) }
-        val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(Color.WHITE); setHintTextColor(0xffa9b7cc.toInt()); setBackgroundColor(Color.TRANSPARENT) }
+        val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(panelInk()); setHintTextColor(if (redThemeEnabled()) 0xff555555.toInt() else 0xffa9b7cc.toInt()); setBackgroundColor(Color.TRANSPARENT) }
         linkField = link
         pendingSharedLink?.let { sharedLink ->
             link.setText(sharedLink)
             link.setSelection(sharedLink.length)
             pendingSharedLink = null
         }
-        urlRow.addView(label("🔗", 18f, Color.WHITE), LinearLayout.LayoutParams(36, 48))
+        urlRow.addView(label("🔗", 18f, panelInk()), LinearLayout.LayoutParams(36, 48))
         urlRow.addView(link, LinearLayout.LayoutParams(0, dp(52), 1f))
         var publicPage: PublicPage? = null
         var linkReadFailed = false
@@ -317,14 +317,14 @@ class FloatingAssistantService : Service() {
         root.addView(urlRow, urlParams)
         root.addView(feedback)
 
-        root.addView(label("可提取内容  ·  多选", 17f, Color.WHITE, true).apply { setPadding(4, 16, 4, 8) })
+        root.addView(label("可提取内容  ·  多选", 17f, panelInk(), true).apply { setPadding(4, 16, 4, 8) })
         val scroll = ScrollView(this)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(list)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val bottom = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val all = CheckBox(this).apply { setText("全选"); setTextColor(Color.WHITE) }
+        val all = CheckBox(this).apply { setText("全选"); setTextColor(panelInk()) }
         val selected = linkedMapOf<String, CheckBox>()
         var textBox: CheckBox? = null
         var updatingSelection = false
@@ -355,7 +355,7 @@ class FloatingAssistantService : Service() {
             val textContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             textBox = if (body.isBlank()) null else CheckBox(this).apply {
                 text = "保存正文为 TXT"
-                setTextColor(Color.WHITE)
+                setTextColor(panelInk())
                 isChecked = selectedText
                 setOnCheckedChangeListener { _, checked ->
                     selectedText = checked
@@ -363,7 +363,7 @@ class FloatingAssistantService : Service() {
                 }
                 textContent.addView(this)
             }
-            textContent.addView(label(body.ifBlank { "未发现可读文字" }, 14f, Color.WHITE))
+            textContent.addView(label(body.ifBlank { "未发现可读文字" }, 14f, panelInk()))
             list.addView(contentCard("正文文字", "${body.length} 字", textContent))
             listOf("视频", "图片", "音频", "链接").forEach { category ->
                 val matches = candidates.filter {
@@ -390,7 +390,7 @@ class FloatingAssistantService : Service() {
                         text = if (Uri.parse(url).scheme == "file") {
                             "视频音轨 · " + Uri.parse(url).path.orEmpty().substringAfterLast('.').uppercase()
                         } else captureDisplayLabel(url, category)
-                        setTextColor(Color.WHITE)
+                        setTextColor(panelInk())
                         maxLines = 2
                         ellipsize = TextUtils.TruncateAt.END
                         isChecked = previouslySelected[url] ?: true
@@ -550,22 +550,24 @@ class FloatingAssistantService : Service() {
     }
 
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(if (redThemeEnabled()) 0xffc45100.toInt() else color)
+        setColor(if (redThemeEnabled()) 0xffFFC453.toInt() else color)
         cornerRadius = radius.toFloat()
         setStroke(1, if (redThemeEnabled()) 0xffffdc48.toInt() else 0xff287b91.toInt())
     }
 
     private fun redThemeEnabled() = isRedThemeEnabled(this)
+    private fun panelInk() = if (redThemeEnabled()) 0xff252525.toInt() else Color.WHITE
+
     private fun accentColor() = if (redThemeEnabled()) 0xffffdc48.toInt() else 0xff36e7ff.toInt()
 
     private fun action(title: String, onClick: () -> Unit) = Button(this).apply {
-        text = title; textSize = 14f; setTextColor(Color.WHITE); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }
+        text = title; textSize = 14f; setTextColor(panelInk()); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }
     }
 
     private fun contentCard(title: String, detail: String, body: View?) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(10, 5, 10, 8); background = rounded(0xff0d1324.toInt(), 12)
         val row = LinearLayout(this@FloatingAssistantService).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        row.addView(label(title, 16f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(52), 1f))
+        row.addView(label(title, 16f, panelInk(), true), LinearLayout.LayoutParams(0, dp(52), 1f))
         val info = label(detail, 12f, 0xffc0cee2.toInt()).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             maxLines = 1

@@ -163,7 +163,7 @@ class PackageCanvasActivity : ComponentActivity() {
         text = title
         textSize = 17f
         gravity = Gravity.CENTER
-        setTextColor(if (redThemeEnabled()) 0xffb83f00.toInt() else 0xffeaf3ff.toInt())
+        setTextColor(if (redThemeEnabled()) 0xff252525.toInt() else 0xffeaf3ff.toInt())
         minWidth = dp(48)
         minHeight = dp(48)
         setPadding(dp(10), 0, dp(10), 0)
@@ -271,7 +271,7 @@ class PackageCanvasActivity : ComponentActivity() {
             val editor = when (element.kind) {
                 "text" -> EditText(this).apply {
                     setText(element.value)
-                    setTextColor(if (redThemeEnabled()) 0xff2d201d.toInt() else 0xffeaf3ff.toInt())
+                    setTextColor(if (redThemeEnabled()) 0xFF252525.toInt() else 0xffeaf3ff.toInt())
                     setTextSize(17f)
                     setPadding(0, 0, 0, 0)
                     includeFontPadding = false
@@ -354,7 +354,7 @@ class PackageCanvasActivity : ComponentActivity() {
             text = fileName
             textSize = 12f
             includeFontPadding = false
-            setTextColor(if (redThemeEnabled()) 0xff2d201d.toInt() else 0xffeaf3ff.toInt())
+            setTextColor(if (redThemeEnabled()) 0xFF252525.toInt() else 0xffeaf3ff.toInt())
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -851,7 +851,7 @@ class PackageCanvasActivity : ComponentActivity() {
 
     private fun border(fill: Int, edge: Int, width: Int) = LayerDrawable(arrayOf(
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
-            intArrayOf(0xffe85b00.toInt(), 0xffffb515.toInt(), 0xffffdf68.toInt())
+            intArrayOf(0xffFFB528.toInt(), 0xffffb515.toInt(), 0xffffdf68.toInt())
         else intArrayOf(0xff36e7ff.toInt(), 0xff8a66ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(11).toFloat()
         },
@@ -872,7 +872,7 @@ class PackageCanvasActivity : ComponentActivity() {
             cornerRadius = dp(12).toFloat()
         },
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
-            intArrayOf(0xffe85b00.toInt(), 0xffffb515.toInt(), 0xffffdf68.toInt())
+            intArrayOf(0xffFFB528.toInt(), 0xffffb515.toInt(), 0xffffdf68.toInt())
         else intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
@@ -882,8 +882,8 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun redThemeEnabled() = isRedThemeEnabled(this)
-    private fun accentColor() = if (redThemeEnabled()) 0xffb83f00.toInt() else 0xff36e7ff.toInt()
-    private fun secondaryAccentColor() = if (redThemeEnabled()) 0xffe27a00.toInt() else 0xffff43d0.toInt()
+    private fun accentColor() = if (redThemeEnabled()) 0xff252525.toInt() else 0xff36e7ff.toInt()
+    private fun secondaryAccentColor() = if (redThemeEnabled()) 0xffFFD456.toInt() else 0xffff43d0.toInt()
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }

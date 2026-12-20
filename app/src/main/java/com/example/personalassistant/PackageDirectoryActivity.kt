@@ -735,7 +735,7 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
         border = androidx.compose.foundation.BorderStroke(
             .7.dp,
             androidx.compose.ui.graphics.Brush.linearGradient(
-                if (isWarmVisualTheme()) listOf(Color(0xFFE85B00), Color(0x77FFAF24), Color(0xCCFFE078))
+                if (isWarmVisualTheme()) listOf(Color(0xFFFFB528), Color(0x77FFAF24), Color(0xCCFFE078))
                 else listOf(Color(0x9936E7FF), Color(0x667F65FF), Color(0xAAFF43D0)),
             ),
         ),

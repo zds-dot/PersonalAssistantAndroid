@@ -1397,13 +1397,13 @@ private fun AssistantScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (isWarmVisualTheme()) {
-                                                if (session.id == activeSession.id) Color(0xFFF5DDD4) else Color(0xFFFFFCF8)
+                                                if (session.id == activeSession.id) Color(0xFFFFE9AC) else Color(0xFFFFFCF8)
                                             } else if (session.id == activeSession.id) Color(0xCC241B40) else Color(0xA9121B30),
                                         ),
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
                                             if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                                if (session.id == activeSession.id) listOf(Color(0xFFDF6500), Color(0xFFFFC21A)) else listOf(Color(0xFFF0A52A), Color(0xFFFFE2A0)),
+                                                if (session.id == activeSession.id) listOf(Color(0xFFFFB832), Color(0xFFFFC21A)) else listOf(Color(0xFFF0A52A), Color(0xFFFFE2A0)),
                                             ) else if (session.id == activeSession.id) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0xFFFF43D0)))
                                             else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0x6636E7FF), Color(0x667F65FF))),
                                         ),
@@ -1478,7 +1478,7 @@ private fun AssistantScreen(
             if (page == "chat") {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFC45100), Color(0xFFFFB000), Color(0xFFE47700))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFC453), Color(0xFFFFB000), Color(0xFFFFF0A3))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .drawWithContent {
                         drawContent()
                         if (redTheme) {
@@ -1494,10 +1494,10 @@ private fun AssistantScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChatIconHint("查看聊天记录或新建对话") {
-                    IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface) }
+                    IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
                 }
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
-                    Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1, color = if (redTheme) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.primary)
+                    Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1, color = if (redTheme) Color(0xFF353535) else MaterialTheme.colorScheme.primary)
                 }
                 ThemeStyleSwitch(redTheme, onThemeChange)
                 ChatIconHint("统一搜索聊天记录和资源库") {
@@ -1507,11 +1507,11 @@ private fun AssistantScreen(
                         searchReturnPage = "chat"
                         navigateTo("search")
                     }) {
-                        Icon(Icons.Default.Search, "搜索聊天记录和资源库", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.Search, "搜索聊天记录和资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 ChatIconHint("打开资源库") {
-                    IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface) }
+                    IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
                 }
                 ChatIconHint("开启或关闭悬浮采集") {
                     IconButton(onClick = {
@@ -1525,18 +1525,18 @@ private fun AssistantScreen(
                             context.startService(service)
                             captureEnabled = true
                         }
-                    }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (redTheme) Color(0xFFFFF8F0) else if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (redTheme) Color(0xFF252525) else if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 ChatIconHint("控制 API 回答前是否自动查本地资料") {
                     IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }) {
-                        Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (redTheme) Color(0xFFFFF8F0) else if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (redTheme) Color(0xFF252525) else if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val searchChannel = apiClient.activeChannel()
                 if (apiClient.supportsDeepSeekWebTools(searchChannel)) {
                     ChatIconHint("长按查看说明：允许 DeepSeek 联网搜索网页；再次点击关闭") {
                         IconToggleButton(checked = webSearchEnabled, onCheckedChange = { webSearchEnabled = it }) {
-                            Icon(Icons.Default.TravelExplore, if (webSearchEnabled) "联网搜索已开启" else "开启联网搜索", tint = if (redTheme) Color(0xFFFFF8F0) else if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Default.TravelExplore, if (webSearchEnabled) "联网搜索已开启" else "开启联网搜索", tint = if (redTheme) Color(0xFF252525) else if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -1554,9 +1554,9 @@ private fun AssistantScreen(
                                 Card(
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isWarmVisualTheme()) {
-                                            if (message.fromUser) Color(0xFFFFE5DA) else Color(0xFFFDF9F5)
+                                            if (message.fromUser) Color(0xFFFFEDBD) else Color(0xFFFDF9F5)
                                         } else if (message.fromUser) Color(0xCC22193C) else Color(0xB80C1A2C),
-                                        contentColor = if (isWarmVisualTheme()) Color(0xFF2D201D) else Color(0xFFEAF3FF),
+                                        contentColor = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFFEAF3FF),
                                     ),
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
@@ -1636,16 +1636,16 @@ private fun AssistantScreen(
             } else {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF9A5708), Color(0xFFD88E12), Color(0xFFB66A06))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFC453), Color(0xFFFFDA68), Color(0xFFFFF0A3))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = ::goBack) { Text("‹", color = if (isWarmVisualTheme()) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
+                IconButton(onClick = ::goBack) { Text("‹", color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
                 Column(Modifier.weight(1f)) {
                     Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" },
-                        color = if (isWarmVisualTheme()) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
+                        color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
                     if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
-                        color = if (isWarmVisualTheme()) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (page == "browse" || page == "folder" || showTrash) {
@@ -1696,7 +1696,7 @@ private fun AssistantScreen(
                     Box {
                         TextButton(onClick = { searchScopeMenu = true }) {
                             Text(searchCategory?.label() ?: "资源类型", maxLines = 1,
-                                color = if (isWarmVisualTheme()) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.primary)
+                                color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.primary)
                         }
                         DropdownMenu(expanded = searchScopeMenu, onDismissRequest = { searchScopeMenu = false }) {
                             DropdownMenuItem(text = { Text("全部资源类型") }, onClick = { searchCategory = null; searchScopeMenu = false })
@@ -1716,7 +1716,7 @@ private fun AssistantScreen(
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
                         item {
                             Text("聊天记录 · ${historyHits.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFFB83F00) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                                color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (historyHits.isEmpty()) {
                             item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
@@ -1739,7 +1739,7 @@ private fun AssistantScreen(
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
                             Text("资源库 · ${searchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFFB83F00) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                                color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (searchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
@@ -2023,7 +2023,7 @@ private fun AssistantScreen(
     ) {
         AppVisualTheme(redTheme) {
             Surface(
-                Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF),
+                Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)) {
                     Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2099,7 +2099,7 @@ private fun AssistantScreen(
         var showManualModelDialog by remember { mutableStateOf(false) }
         var manualModelId by remember { mutableStateOf("") }
         AppVisualTheme(redTheme) {
-        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
@@ -2255,7 +2255,7 @@ private fun AssistantScreen(
             }
         }
         AppVisualTheme(redTheme) {
-        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
