@@ -66,22 +66,22 @@ private val CyberColors = darkColorScheme(
 )
 
 private val RedColors = lightColorScheme(
-    primary = Color(0xFF9C171D),
+    primary = Color(0xFF874500),
     onPrimary = Color.White,
-    secondary = Color(0xFFB88033),
-    onSecondary = Color.White,
-    tertiary = Color(0xFF6D322C),
-    background = Color(0xFFFFF8F1),
-    onBackground = Color(0xFF321B1A),
-    surface = Color(0xFFFFFCF8),
-    onSurface = Color(0xFF2D201D),
-    surfaceVariant = Color(0xFFF7E8DF),
-    onSurfaceVariant = Color(0xFF6A4540),
-    primaryContainer = Color(0xFFF5D6D0),
-    onPrimaryContainer = Color(0xFF4E1015),
-    secondaryContainer = Color(0xFFF2E1C7),
-    onSecondaryContainer = Color(0xFF4B2C18),
-    outline = Color(0xFFC98B7D),
+    secondary = Color(0xFFDE9820),
+    onSecondary = Color(0xFF392200),
+    tertiary = Color(0xFF70420D),
+    background = Color(0xFFFFF8E9),
+    onBackground = Color(0xFF2D2418),
+    surface = Color(0xFFFFFCF5),
+    onSurface = Color(0xFF2A2116),
+    surfaceVariant = Color(0xFFF7EBD6),
+    onSurfaceVariant = Color(0xFF604A2B),
+    primaryContainer = Color(0xFFF4E1BF),
+    onPrimaryContainer = Color(0xFF382300),
+    secondaryContainer = Color(0xFFF8E9C8),
+    onSecondaryContainer = Color(0xFF442A05),
+    outline = Color(0xFFB98B4B),
     error = Color(0xFFB3261E),
 )
 
@@ -93,7 +93,7 @@ internal fun isRedThemeEnabled(context: android.content.Context) =
         .getBoolean(UI_THEME_RED_KEY, false)
 
 internal fun applyVisualSystemBars(window: android.view.Window, redTheme: Boolean) {
-    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(126, 20, 24) else android.graphics.Color.rgb(6, 9, 19)
+    window.statusBarColor = if (redTheme) android.graphics.Color.rgb(153, 76, 0) else android.graphics.Color.rgb(6, 9, 19)
     window.navigationBarColor = if (redTheme) android.graphics.Color.rgb(255, 247, 240) else android.graphics.Color.rgb(5, 8, 18)
     androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
         isAppearanceLightStatusBars = false
@@ -214,16 +214,16 @@ private fun RedTheme(content: @Composable () -> Unit) {
             // Red theme is a warm editorial/lacquer identity: broad red masthead,
             // silk-like gold curves and paper surfaces, with no neon grid or particles.
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(174.dp).background(
-                Brush.verticalGradient(listOf(Color(0xFF760F18), Color(0xFFB31E24), Color(0xFF8F171E)))))
+                Brush.verticalGradient(listOf(Color(0xFF914500), Color(0xFFE3A21D), Color(0xFFB86808)))))
             Box(Modifier.align(Alignment.BottomStart).size(460.dp).background(
-                Brush.radialGradient(listOf(Color(0x20B52127), Color(0x12D5A460), Color.Transparent))))
+                Brush.radialGradient(listOf(Color(0x28E09A20), Color(0x14D5A460), Color.Transparent))))
             Box(Modifier.align(Alignment.TopEnd).size(300.dp).background(
-                Brush.radialGradient(listOf(Color(0x2BE44738), Color(0x00C9272A)))))
+                Brush.radialGradient(listOf(Color(0x33FFD66D), Color(0x00C98112)))))
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val gold = Color(0xFFFFD27D)
-                val paleGold = Color(0xFFFFE6B5)
+                val gold = Color(0xFFFFD26F)
+                val paleGold = Color(0xFFFFE8B0)
                 val waveY = h * (.085f + .004f * kotlin.math.sin(drift * 6.283f))
                 val ribbon = androidx.compose.ui.graphics.Path().apply {
                     moveTo(-w * .06f, waveY + h * .025f)
@@ -264,7 +264,7 @@ fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, 
 
 @Composable
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
-    if (isWarmVisualTheme()) listOf(Color(0xFFC42028), Color(0xFFE8A15F), Color(0xFFFFD482), Color(0xFF9B171F))
+    if (isWarmVisualTheme()) listOf(Color(0xFFAA5B08), Color(0xFFE4A331), Color(0xFFFFDB84), Color(0xFF8A4A00))
     else listOf(Color(0xFF36E7FF), Color(0x8836E7FF), Color(0x99A748FF), Color(0xFFFF43D0)),
 ))
 
@@ -279,7 +279,7 @@ fun CyberProgressIndicator(progress: Float?, modifier: Modifier = Modifier) {
         val fraction = progress?.coerceIn(0f, 1f) ?: .28f
         val width = size.width * fraction
         if (width > 0f) {
-            val colors = if (warmTheme) listOf(Color(0xFF9F2020), Color(0xFFE6784A), Color(0xFFF0C577))
+            val colors = if (warmTheme) listOf(Color(0xFF9A5000), Color(0xFFE18A13), Color(0xFFFFD36D))
                 else listOf(Color(0xFF36E7FF), Color(0xFF6E78FF), Color(0xFFFF43D0))
             drawRoundRect(Brush.horizontalGradient(colors, endX = width),
                 size = androidx.compose.ui.geometry.Size(width, size.height), cornerRadius = CornerRadius(r))
@@ -297,7 +297,7 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
     var dragDistance by remember { mutableFloatStateOf(0f) }
     BoxWithConstraints(
         Modifier.width(76.dp).height(38.dp).clip(CircleShape)
-            .background(if (redTheme) Color(0xFF8E211F) else Color(0xFF10182B))
+            .background(if (redTheme) Color(0xFFB86B09) else Color(0xFF10182B))
             .semantics { contentDescription = "界面主题切换，左侧黑色赛博朋克，右侧白色红色主题" }
             .pointerInput(redTheme) {
                 detectHorizontalDragGestures(
@@ -309,11 +309,11 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val trackColor = if (redTheme) Color(0xFF8E211F) else Color(0xFF10182B)
+        val trackColor = if (redTheme) Color(0xFF9A5200) else Color(0xFF10182B)
         androidx.compose.material3.Surface(
             Modifier.offset(x = knobX).size(34.dp),
             shape = CircleShape,
-            color = if (redTheme) Color(0xFFFFD58C) else Color(0xFF36E7FF),
+            color = if (redTheme) Color(0xFFFFE1A0) else Color(0xFF36E7FF),
             shadowElevation = 5.dp,
         ) { }
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {

@@ -163,7 +163,7 @@ class PackageCanvasActivity : ComponentActivity() {
         text = title
         textSize = 17f
         gravity = Gravity.CENTER
-        setTextColor(if (redThemeEnabled()) 0xff741b1c.toInt() else 0xffeaf3ff.toInt())
+        setTextColor(if (redThemeEnabled()) 0xff633700.toInt() else 0xffeaf3ff.toInt())
         minWidth = dp(48)
         minHeight = dp(48)
         setPadding(dp(10), 0, dp(10), 0)
@@ -851,7 +851,7 @@ class PackageCanvasActivity : ComponentActivity() {
 
     private fun border(fill: Int, edge: Int, width: Int) = LayerDrawable(arrayOf(
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
-            intArrayOf(0xff9f2020.toInt(), 0xffd9774c.toInt(), 0xffedc778.toInt())
+            intArrayOf(0xffa95b05.toInt(), 0xffe7a625.toInt(), 0xffffd978.toInt())
         else intArrayOf(0xff36e7ff.toInt(), 0xff8a66ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(11).toFloat()
         },
@@ -872,7 +872,7 @@ class PackageCanvasActivity : ComponentActivity() {
             cornerRadius = dp(12).toFloat()
         },
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
-            intArrayOf(0xff9f2020.toInt(), 0xffd9774c.toInt(), 0xffedc778.toInt())
+            intArrayOf(0xffa95b05.toInt(), 0xffe7a625.toInt(), 0xffffd978.toInt())
         else intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
@@ -882,8 +882,8 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun redThemeEnabled() = isRedThemeEnabled(this)
-    private fun accentColor() = if (redThemeEnabled()) 0xff9f2020.toInt() else 0xff36e7ff.toInt()
-    private fun secondaryAccentColor() = if (redThemeEnabled()) 0xffd9774c.toInt() else 0xffff43d0.toInt()
+    private fun accentColor() = if (redThemeEnabled()) 0xff704000.toInt() else 0xff36e7ff.toInt()
+    private fun secondaryAccentColor() = if (redThemeEnabled()) 0xffbd7607.toInt() else 0xffff43d0.toInt()
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }

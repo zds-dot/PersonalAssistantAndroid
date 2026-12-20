@@ -1403,7 +1403,7 @@ private fun AssistantScreen(
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
                                             if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                                if (session.id == activeSession.id) listOf(Color(0xFF9C171D), Color(0xFFE4A455)) else listOf(Color(0xFFC98B7D), Color(0xFFE8D2C5)),
+                                                if (session.id == activeSession.id) listOf(Color(0xFF9A5600), Color(0xFFE5A72D)) else listOf(Color(0xFFC79A5C), Color(0xFFE8D9BB)),
                                             ) else if (session.id == activeSession.id) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0xFFFF43D0)))
                                             else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0x6636E7FF), Color(0x667F65FF))),
                                         ),
@@ -1478,7 +1478,7 @@ private fun AssistantScreen(
             if (page == "chat") {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF7C1119), Color(0xFFB82027), Color(0xFF8B171E))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF9A5708), Color(0xFFD88E12), Color(0xFFB66A06))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .drawWithContent {
                         drawContent()
                         if (redTheme) {
@@ -1561,8 +1561,8 @@ private fun AssistantScreen(
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
                                         if (isWarmVisualTheme()) {
-                                            if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB52B24), Color(0xFFE2A35F)))
-                                            else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFD2AFA1), Color(0xFFF0C577)))
+                                            if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFE8B84F), Color(0xFFFFE1A0)))
+                                            else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFEAD6B0), Color(0xFFFFF1D7)))
                                         } else if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB64CFF), Color(0xFFFF43D0)))
                                         else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0x887B7DFF))),
                                     ),
@@ -1636,7 +1636,7 @@ private fun AssistantScreen(
             } else {
             Row(
                 Modifier.fillMaxWidth()
-                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF7C1119), Color(0xFFB82027), Color(0xFF8B171E))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF9A5708), Color(0xFFD88E12), Color(0xFFB66A06))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1716,7 +1716,7 @@ private fun AssistantScreen(
                     LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
                         item {
                             Text("聊天记录 · ${historyHits.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFF79151C) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                                color = if (isWarmVisualTheme()) Color(0xFF704000) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (historyHits.isEmpty()) {
                             item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
@@ -1735,11 +1735,11 @@ private fun AssistantScreen(
                         item {
                             HorizontalDivider(
                                 thickness = 1.dp,
-                                color = if (isWarmVisualTheme()) Color(0xFFAD4A3D) else Color(0x8836E7FF),
+                                color = if (isWarmVisualTheme()) Color(0xFFB47A20) else Color(0x8836E7FF),
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
                             Text("资源库 · ${searchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFF79151C) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                                color = if (isWarmVisualTheme()) Color(0xFF704000) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (searchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
