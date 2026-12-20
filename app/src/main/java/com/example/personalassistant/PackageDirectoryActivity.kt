@@ -107,6 +107,45 @@ internal class PackageDirectory(private val context: Context) {
         }
     }
 
+    fun readTrash(): List<PackageProject> {
+        val array = JSONArray(preferences.getString("trash_projects", "[]"))
+        return List(array.length()) { index ->
+            val item = array.getJSONObject(index)
+            PackageProject(item.getString("id"), item.getString("name"),
+                item.optString("folderId").takeIf { it.isNotBlank() }, item.optString("platform").takeIf { it.isNotBlank() })
+        }
+    }
+
+    fun moveToTrash(ids: List<String>) {
+        val removed = read().filter { it.id in ids }
+        save(read().filterNot { it.id in ids })
+        val trash = (readTrash().filterNot { old -> removed.any { it.id == old.id } } + removed)
+        val array = JSONArray()
+        trash.forEach { item -> array.put(JSONObject().put("id", item.id).put("name", item.name)
+            .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())) }
+        preferences.edit().putString("trash_projects", array.toString()).apply()
+    }
+
+    fun restoreFromTrash(id: String) {
+        val trash = readTrash()
+        val restoring = trash.firstOrNull { it.id == id } ?: return
+        save(read().filterNot { it.id == id } + restoring)
+        saveTrash(trash.filterNot { it.id == id })
+    }
+
+    fun deleteFromTrash(id: String) {
+        val item = readTrash().firstOrNull { it.id == id } ?: return
+        removeContents(listOf(item))
+        saveTrash(readTrash().filterNot { it.id == id })
+    }
+
+    private fun saveTrash(items: List<PackageProject>) {
+        val array = JSONArray()
+        items.forEach { item -> array.put(JSONObject().put("id", item.id).put("name", item.name)
+            .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())) }
+        preferences.edit().putString("trash_projects", array.toString()).apply()
+    }
+
     fun removeContents(projects: List<PackageProject>) {
         projects.forEach {
             packageCanvasPreferences(context, it.id).edit().clear().apply()
@@ -146,6 +185,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     val context = LocalContext.current
     var projects by remember { mutableStateOf(directory.read()) }
     var folders by remember { mutableStateOf(directory.readFolders()) }
+    var trashProjects by remember { mutableStateOf(directory.readTrash()) }
     var currentFolderId by rememberSaveable { mutableStateOf<String?>(null) }
     var currentPlatform by rememberSaveable { mutableStateOf<String?>(null) }
     androidx.compose.runtime.DisposableEffect(context, directory) {
@@ -154,6 +194,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 projects = directory.read()
                 folders = directory.readFolders()
+                trashProjects = directory.readTrash()
             }
         }
         owner.lifecycle.addObserver(observer)
@@ -358,6 +399,35 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 TextButton(onClick = { thumbnailView = !thumbnailView }) {
                     Text(if (thumbnailView) "切换列表" else "切换缩略图")
                 }
+                Spacer(Modifier.weight(1f))
+                var showTrash by rememberSaveable { mutableStateOf(false) }
+                TextButton(onClick = { trashProjects = directory.readTrash(); showTrash = true }) {
+                    Text("回收站 ${trashProjects.size}")
+                }
+                if (showTrash) AlertDialog(
+                    onDismissRequest = { showTrash = false },
+                    title = { Text("打包库回收站") },
+                    text = {
+                        if (trashProjects.isEmpty()) Text("回收站是空的")
+                        else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                            items(trashProjects, key = { "trash-${it.id}" }) { item ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.name, Modifier.weight(1f), maxLines = 1)
+                                    TextButton(onClick = {
+                                        directory.restoreFromTrash(item.id)
+                                        projects = directory.read()
+                                        trashProjects = directory.readTrash()
+                                    }) { Text("恢复") }
+                                    TextButton(onClick = {
+                                        directory.deleteFromTrash(item.id)
+                                        trashProjects = directory.readTrash()
+                                    }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showTrash = false }) { Text("关闭") } },
+                )
             }
         }
     }
@@ -447,12 +517,12 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
         AlertDialog(
             onDismissRequest = { pendingDelete = emptyList() },
             title = { Text(if (removing.size == 1) "删除「${removing.first().name}」？" else "删除 ${removing.size} 个项目？") },
-            text = { Text("将删除所选项目的画布和文字。设备上的原始媒体文件会保留。") },
+            text = { Text("所选项目会移入回收站。画布、链接、平台分类、手动文件夹位置和采集媒体都会保留，可从回收站恢复。") },
             confirmButton = {
                 TextButton(onClick = {
-                    projects = projects.filterNot { it.id in pendingDelete }
-                    directory.save(projects)
-                    directory.removeContents(removing)
+                    directory.moveToTrash(pendingDelete)
+                    projects = directory.read()
+                    trashProjects = directory.readTrash()
                     pendingDelete = emptyList()
                     clearSelection()
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }

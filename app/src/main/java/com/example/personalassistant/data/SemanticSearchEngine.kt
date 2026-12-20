@@ -133,7 +133,8 @@ class SemanticSearchEngine(
         var removed = 0
         for ((assetId, list) in byAsset) {
             val asset = dao.assetsByIds(listOf(assetId)).firstOrNull()
-            if (asset == null || asset.inTrash) { dao.deleteChunksFor(assetId); removed++ }
+            // Keep vectors while an asset is in the recycle bin so restore can make it searchable again.
+            if (asset == null) { dao.deleteChunksFor(assetId); removed++ }
         }
         removed
     }
