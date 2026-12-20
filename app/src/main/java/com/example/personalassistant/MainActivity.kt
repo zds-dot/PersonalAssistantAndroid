@@ -2670,9 +2670,9 @@ private fun AssetCollectionViewer(
     val videoZoomStates = remember(assets.map { it.uri }) { mutableStateMapOf<String, ImageZoomState>() }
     var playbackMode by remember(assets.map { it.uri }) { mutableStateOf(PlaybackMode.SEQUENTIAL) }
     var autoPlayAudioUri by remember(assets.map { it.uri }) { mutableStateOf<String?>(null) }
-    var clearVideoScreen by remember(assets.map { it.uri }) { mutableStateOf(false) }
+    var clearVideoScreen by remember(pager.currentPage) { mutableStateOf(true) }
+    var videoLocked by remember(pager.currentPage) { mutableStateOf(false) }
     val playbackScope = rememberCoroutineScope()
-    LaunchedEffect(pager.currentPage) { clearVideoScreen = false }
     val advancePlayback: (String, String) -> Unit = { category, currentUri ->
         val next = nextPlayableAsset(assets, category, currentUri, playbackMode)
         if (next != null) {
@@ -2681,9 +2681,9 @@ private fun AssetCollectionViewer(
             if (nextPage >= 0) playbackScope.launch { pager.animateScrollToPage(nextPage) }
         }
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(dismissOnBackPress = !videoLocked, usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VerticalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { assets[it].id }) { index ->
+            VerticalPager(state = pager, userScrollEnabled = !videoLocked, modifier = Modifier.fillMaxSize(), key = { assets[it].id }) { index ->
                 val asset = assets[index]
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     when (asset.category) {
@@ -2700,7 +2700,8 @@ private fun AssetCollectionViewer(
                             playbackMode = playbackMode,
                             onPlaybackModeChange = { playbackMode = it },
                             onPlaybackComplete = { advancePlayback(AssetCategory.VIDEO.name, asset.uri) },
-                            clearScreen = clearVideoScreen,
+                            clearScreen = clearVideoScreen || pager.currentPage != index,
+                            locked = videoLocked,
                             onScreenTap = { clearVideoScreen = !clearVideoScreen },
                         )
                         AssetCategory.AUDIO.name -> AudioPreview(
@@ -2728,7 +2729,12 @@ private fun AssetCollectionViewer(
                 }
             }
             val current = assets.getOrNull(pager.currentPage)
-            if (current?.category != AssetCategory.VIDEO.name || !clearVideoScreen) {
+            if (!clearVideoScreen && videoLocked) {
+                TextButton(
+                    onClick = { videoLocked = false },
+                    modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().background(Color.Black.copy(alpha = .68f)),
+                ) { Text("解锁", color = Color.White) }
+            } else if (current?.category != AssetCategory.VIDEO.name || !clearVideoScreen) {
                 Row(
                     Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding()
                         .background(Color.Black.copy(alpha = .68f)).padding(horizontal = 8.dp),
@@ -2736,6 +2742,9 @@ private fun AssetCollectionViewer(
                 ) {
                     TextButton(onClick = onClose) { Text("返回", color = Color.White) }
                     Text("$scopeLabel · ${pager.currentPage + 1} / ${assets.size}", color = Color.White, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (current?.category == AssetCategory.VIDEO.name) {
+                        TextButton(onClick = { videoLocked = true; clearVideoScreen = true }) { Text("锁定", color = Color.White) }
+                    }
                 }
             }
             if (current != null && current.category != AssetCategory.VIDEO.name && current.category != AssetCategory.AUDIO.name) {
@@ -2990,8 +2999,10 @@ private fun FullScreenVideoPreview(
     onPlaybackModeChange: (PlaybackMode) -> Unit,
     onPlaybackComplete: () -> Unit,
     clearScreen: Boolean,
+    locked: Boolean,
     onScreenTap: () -> Unit,
 ) {
+    val latestOnScreenTap by rememberUpdatedState(onScreenTap)
     val context = LocalContext.current
     var texture by remember(uri) { mutableStateOf<SurfaceTexture?>(null) }
     var player by remember(uri) { mutableStateOf<MediaPlayer?>(null) }
@@ -3084,7 +3095,7 @@ private fun FullScreenVideoPreview(
                     translationY = zoomState.offset.y
                     transformOrigin = TransformOrigin.Center
                 }
-                .pointerInput(uri, zoomState, viewportSize, onScreenTap) {
+                .pointerInput(uri, zoomState, viewportSize, locked) {
                     val flingScope = CoroutineScope(currentCoroutineContext())
                     var flingJob: Job? = null
                     awaitEachGesture {
@@ -3096,7 +3107,7 @@ private fun FullScreenVideoPreview(
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.size >= 2) {
+                            if (!locked && pressed.size >= 2) {
                                 pinchInProgress = true
                                 moved = true
                                 val first = pressed[0]
@@ -3119,7 +3130,7 @@ private fun FullScreenVideoPreview(
                                     zoomState.offset = offset
                                 }
                                 event.changes.forEach { it.consume() }
-                            } else if (!pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
+                            } else if (!locked && !pinchInProgress && pressed.size == 1 && zoomState.scale > 1f) {
                                 val change = pressed.first()
                                 val tracker = velocityTracker ?: VelocityTracker().also { velocityTracker = it }
                                 tracker.addPosition(change.uptimeMillis, change.position)
@@ -3132,9 +3143,10 @@ private fun FullScreenVideoPreview(
                             } else if (pressed.size == 1 && (pressed.first().position - down.position).getDistance() > viewConfiguration.touchSlop) {
                                 moved = true
                             }
+                            if (pressed.size > 1) moved = true
                             if (pressed.isEmpty() && !pinchInProgress && !moved) {
                                 val up = event.changes.firstOrNull()?.position ?: down.position
-                                if ((up - down.position).getDistance() <= viewConfiguration.touchSlop) onScreenTap()
+                                if ((up - down.position).getDistance() <= viewConfiguration.touchSlop) latestOnScreenTap()
                             }
                         } while (pressed.isNotEmpty())
                         val velocity = velocityTracker?.calculateVelocity()
@@ -3162,7 +3174,7 @@ private fun FullScreenVideoPreview(
                     }
                 },
         )
-        if (!clearScreen) {
+        if (!clearScreen && !locked) {
             Column(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 72.dp)
                     .background(Color.Black.copy(alpha = .88f)).padding(horizontal = 16.dp, vertical = 8.dp),
