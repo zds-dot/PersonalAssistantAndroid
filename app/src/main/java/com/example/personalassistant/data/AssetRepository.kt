@@ -140,6 +140,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     }
     suspend fun updateCategory(ids: List<Long>, category: AssetCategory) = dao.updateCategory(ids, category.name)
 
+    suspend fun searchGlobalText(query: String, category: String?): List<Asset> =
+        dao.searchByMetadataTerm(query, category, limit = -1)
+
     suspend fun searchByMetadata(query: String, categoryOverride: String? = null, inferCategory: Boolean = true): List<Asset> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().lowercase().filter { it.isLetterOrDigit() || it in "._-" }
         if (cleaned.isBlank()) return@withContext emptyList()

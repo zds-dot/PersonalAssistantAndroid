@@ -55,6 +55,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -437,7 +438,7 @@ private fun searchChatHistory(messages: List<ChatMessage>, query: String, limit:
     if (terms.isEmpty()) return emptyList()
     return messages.indices.mapNotNull { index ->
         val text = messages[index].text.lowercase()
-        val score = terms.count { term -> text.contains(term) }
+        val score = if (text.contains(query.trim(), ignoreCase = true)) terms.size + 1 else terms.count { term -> text.contains(term) }
         if (score == 0) null else index to (score * 100 + index)
     }.sortedByDescending { it.second }.take(limit).map { it.first }
 }
@@ -706,7 +707,7 @@ private fun AssistantScreen(
         val query = fileQuery.trim()
         if (page == "search" && query.isNotEmpty()) {
             delay(160)
-            val lexical = repository.searchByMetadata(query, searchCategory?.name, inferCategory = false)
+            val lexical = repository.searchGlobalText(query, searchCategory?.name)
             if (searchCategory == null || searchCategory == AssetCategory.TEXT) {
                 packageSearchResults = packageDirectory.searchContent(query, historySearchTerms(query), searchCategory == AssetCategory.TEXT)
             }
@@ -1735,23 +1736,41 @@ private fun AssistantScreen(
                 val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) {
                     sessions.flatMap { session ->
                         val messages = if (session.id == activeSessionId) chatMessages else session.messages
-                        searchChatHistory(messages, fileQuery).map { index -> Triple(session, index, messages[index]) }
+                        searchChatHistory(messages, fileQuery, limit = messages.size).map { index -> Triple(session, index, messages[index]) }
                     }
+                }
+                val resultCount = historyHits.size + searchResults.size + packageSearchResults.size
+                val resultsList = rememberLazyListState()
+                var selectedMatch by remember(fileQuery, searchCategory) { mutableIntStateOf(0) }
+                val currentMatch = selectedMatch.coerceIn(0, (resultCount - 1).coerceAtLeast(0))
+                fun moveMatch(step: Int) {
+                    if (resultCount == 0) return
+                    selectedMatch = (currentMatch + step + resultCount) % resultCount
+                    val row = if (selectedMatch < historyHits.size) selectedMatch + 1
+                        else selectedMatch + 2 + if (historyHits.isEmpty()) 1 else 0
+                    scope.launch { resultsList.scrollToItem(row) }
                 }
                 if (fileQuery.isBlank()) {
                     Text("输入一次关键词，同时查聊天记录和资源库。资源类型筛选只影响资源库结果。", modifier = Modifier.padding(vertical = 12.dp))
                 } else {
-                    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("第 ${if (resultCount == 0) 0 else currentMatch + 1} 条 / 共 $resultCount 条", modifier = Modifier.weight(1f))
+                        TextButton(onClick = { moveMatch(-1) }, enabled = resultCount > 0,
+                            modifier = Modifier.semantics { contentDescription = "上一条结果" }) { Text("↑") }
+                        TextButton(onClick = { moveMatch(1) }, enabled = resultCount > 0,
+                            modifier = Modifier.semantics { contentDescription = "下一条结果" }) { Text("↓") }
+                    }
+                    LazyColumn(state = resultsList, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
                         item {
                             Text("聊天记录 · ${historyHits.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                                 color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (historyHits.isEmpty()) {
                             item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else items(historyHits) { (session, index, message) ->
+                        } else itemsIndexed(historyHits) { matchIndex, (session, index, message) ->
                             ListItem(
                                 headlineContent = { Text(session.title + if (message.fromUser) " · 你" else " · 助手", maxLines = 1) },
-                                supportingContent = { Text(message.text, maxLines = 4) },
+                                supportingContent = { Text(highlightSearch(searchExcerpt(message.text, fileQuery), fileQuery, matchIndex == currentMatch), maxLines = 4) },
                                 modifier = Modifier.clickable {
                                     if (sending && session.id != activeSessionId) return@clickable
                                     if (session.id != activeSessionId) selectChatSession(session)
@@ -1772,14 +1791,15 @@ private fun AssistantScreen(
                         }
                         if (searchResults.isEmpty() && packageSearchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else items(searchResults, key = { it.id }) { file ->
-                            SearchResultRow(file, globalIndexSnippets[file.id], onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
+                        } else itemsIndexed(searchResults, key = { _, it -> it.id }) { matchIndex, file ->
+                            SearchResultRow(file, globalIndexSnippets[file.id], fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
-                        items(packageSearchResults, key = { "package-${it.project.id}" }) { hit ->
+                        itemsIndexed(packageSearchResults, key = { _, it -> "package-${it.project.id}" }) { matchIndex, hit ->
+                            val current = historyHits.size + searchResults.size + matchIndex == currentMatch
                             ListItem(
-                                headlineContent = { Text(hit.project.name, maxLines = 2) },
+                                headlineContent = { Text(highlightSearch(hit.project.name, fileQuery, current), maxLines = 2) },
                                 overlineContent = { Text("打包库") },
-                                supportingContent = { Text(hit.snippet, maxLines = 3) },
+                                supportingContent = { Text(highlightSearch(hit.snippet, fileQuery, current), maxLines = 3) },
                                 modifier = Modifier.clickable {
                                     context.startActivity(Intent(context, PackageCanvasActivity::class.java)
                                         .putExtra(PACKAGE_PROJECT_ID, hit.project.id))
@@ -2582,13 +2602,40 @@ private fun ChatResourceResultTile(asset: Asset, rank: Int, onIndex: () -> Unit,
     }
 }
 
+private fun searchExcerpt(text: String, query: String): String {
+    val match = text.indexOf(query.trim(), ignoreCase = true).takeIf { it >= 0 }
+        ?: historySearchTerms(query).map { text.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull()
+        ?: 0
+    val start = (match - 32).coerceAtLeast(0)
+    return (if (start > 0) "…" else "") + text.drop(start).take(220)
+}
+
+private fun highlightSearch(text: String, query: String, current: Boolean): androidx.compose.ui.text.AnnotatedString {
+    val term = query.trim()
+    val matches = if (term.isBlank()) emptySequence() else
+        Regex(Regex.escape(term), RegexOption.IGNORE_CASE).findAll(text)
+    return androidx.compose.ui.text.AnnotatedString.Builder(text).apply {
+        matches.forEach {
+            addStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = Color(0xFF211900),
+                    background = if (current) Color(0xFFFFB949) else Color(0xFFFFE296),
+                    fontWeight = FontWeight.Bold,
+                ), it.range.first, it.range.last + 1,
+            )
+        }
+    }.toAnnotatedString()
+}
+
 @Composable
-private fun SearchResultRow(asset: Asset, snippet: String?, onIndex: () -> Unit, onClick: () -> Unit) {
+private fun SearchResultRow(asset: Asset, snippet: String?, query: String, current: Boolean, onIndex: () -> Unit, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(asset.userLabel ?: asset.displayName, maxLines = 2) },
+        headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
-            val detail = snippet?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, "")
-            Text(detail.ifBlank { asset.sourceFolder ?: categoryLabel(asset.category) }, maxLines = 2)
+            val fields = listOfNotNull(asset.displayName, asset.note, asset.sourceFolder, asset.visionLabels, asset.imageDescription, asset.visualDescription, asset.searchableText, snippet)
+            val detail = fields.firstOrNull { it.contains(query.trim(), ignoreCase = true) }
+                ?: snippet?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, query)
+            Text(highlightSearch(searchExcerpt(detail.ifBlank { asset.sourceFolder ?: categoryLabel(asset.category) }, query), query, current), maxLines = 2)
         },
         trailingContent = { TextButton(onClick = onIndex) { Text("查看索引") } },
         leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
