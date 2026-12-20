@@ -83,7 +83,8 @@ class PackageCanvasActivity : ComponentActivity() {
     }
     private var pendingX = .1f
     private var pendingY = .14f
-    private val preferences by lazy { packageCanvasPreferences(this, intent.getStringExtra(PACKAGE_PROJECT_ID)) }
+    private var activeProjectId: String? = null
+    private val preferences get() = packageCanvasPreferences(this, activeProjectId)
 
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && runCatching {
@@ -94,6 +95,7 @@ class PackageCanvasActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         applyVisualSystemBars(window, isRedThemeEnabled(this))
+        activeProjectId = state?.getString(PACKAGE_PROJECT_ID) ?: intent.getStringExtra(PACKAGE_PROJECT_ID)
         pendingKind = state?.getString("kind").orEmpty()
         pendingX = state?.getFloat("x", .1f) ?: .1f
         pendingY = state?.getFloat("y", .14f) ?: .14f
@@ -174,7 +176,7 @@ class PackageCanvasActivity : ComponentActivity() {
 
     /** Open packaged text in the exact same reader used for ordinary TXT assets. */
     private fun showNovelReader(element: Element) {
-        val projectId = intent.getStringExtra(PACKAGE_PROJECT_ID).orEmpty()
+        val projectId = activeProjectId.orEmpty()
         val file = File(cacheDir, "package-reader-${java.util.UUID.randomUUID()}.txt")
         val itemIndex = cards.getOrNull(cardIndex)?.indexOf(element) ?: -1
         if (itemIndex < 0) return
@@ -492,25 +494,12 @@ class PackageCanvasActivity : ComponentActivity() {
         val localIndex = localVideos.indexOfFirst { it === element }
         if (localIndex < 0) return
         val localUris = localVideos.map { it.value }
-        val projectId = intent.getStringExtra(PACKAGE_PROJECT_ID)
-        val folder = intent.getStringExtra(PACKAGE_VIDEO_FOLDER)
-        val platform = intent.getStringExtra(PACKAGE_VIDEO_PLATFORM)
+        val projectId = activeProjectId
         videoViewerOpening = true
         lifecycleScope.launch {
             try {
                 val (videos, current) = withContext(Dispatchers.IO) {
-                    val directory = PackageDirectory(this@PackageCanvasActivity)
-                    val projects = directory.read()
-                    val project = projects.firstOrNull { it.id == projectId }
-                    val effectiveFolder = folder ?: if (platform == null) project?.folderId else null
-                    val effectivePlatform = platform ?: if (effectiveFolder == null) project?.displayPlatform() else null
-                    val scoped = projects.filter {
-                        when {
-                            effectivePlatform != null -> it.displayPlatform() == effectivePlatform
-                            effectiveFolder != null -> it.folderId == effectiveFolder
-                            else -> it.folderId == null && it.displayPlatform() == null
-                        }
-                    }
+                    val scoped = pageScopeProjects()
                     val items = mutableListOf<String>()
                     var origin = -1
                     for (entry in scoped) {
@@ -540,6 +529,23 @@ class PackageCanvasActivity : ComponentActivity() {
                 dialog.window?.setLayout(-1, -1)
             } finally {
                 videoViewerOpening = false
+            }
+        }
+    }
+
+    private fun pageScopeProjects(): List<PackageProject> {
+        val projects = PackageDirectory(this).read()
+        val originId = intent.getStringExtra(PACKAGE_PROJECT_ID)
+        val origin = projects.firstOrNull { it.id == originId } ?: return emptyList()
+        val platform = intent.getStringExtra(PACKAGE_VIDEO_PLATFORM)
+        val folder = intent.getStringExtra(PACKAGE_VIDEO_FOLDER)
+        val effectiveFolder = folder ?: if (platform == null) origin.folderId else null
+        val effectivePlatform = platform ?: if (effectiveFolder == null) origin.displayPlatform() else null
+        return projects.filter {
+            when {
+                effectivePlatform != null -> it.displayPlatform() == effectivePlatform
+                effectiveFolder != null -> it.folderId == effectiveFolder
+                else -> it.folderId == null && it.displayPlatform() == null
             }
         }
     }
@@ -579,7 +585,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 if (first == null) return false
                 val dy = last.y - first.y
                 if (abs(dy) < dp(28) || abs(dy) <= abs(last.x - first.x)) return false
-                openVideoViewer(element, if (dy < 0) 1 else -1)
+                flip(if (dy < 0) 1 else -1)
                 return true
             }
         })
@@ -699,6 +705,7 @@ class PackageCanvasActivity : ComponentActivity() {
         private var lastY = 0f
         private var multi = false
         private var readerLongPress = false
+        private var mediaSeekGesture = false
         private var drag: FrameLayout? = null
         private var target: FrameLayout? = null
         private var original = RectF()
@@ -749,6 +756,7 @@ class PackageCanvasActivity : ComponentActivity() {
                     lastX = downX; lastY = downY
                     multi = false
                     readerLongPress = false
+                    mediaSeekGesture = false
                     drag = null
                     val x = (downX - panX) / zoom / canvasWidth
                     val y = (downY - panY) / zoom / canvasHeight
@@ -769,6 +777,7 @@ class PackageCanvasActivity : ComponentActivity() {
                             "video" -> localY > frame.height - dp(28)
                             else -> false
                         }
+                        mediaSeekGesture = onMediaSeek && element.kind == "music" && localX > handleSize && localX < frame.width - handleSize
                         if (!onHandle && !onMediaSeek) {
                             postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                         }
@@ -780,7 +789,12 @@ class PackageCanvasActivity : ComponentActivity() {
                     val dy = abs(event.y - downY)
                     if (dx > slop || dy > slop) {
                         removeCallbacks(longPress)
-                        if (zoom > 1f || (dy > dx && target == null)) return true
+                        if (zoom > 1f) return true
+                        if (dy > dx && dy > dp(28)) {
+                            val editor = target?.getChildAt(0) as? EditText
+                            val scrollDirection = if (event.y < downY) 1 else -1
+                            if (editor?.canScrollVertically(scrollDirection) != true && !mediaSeekGesture) return true
+                        }
                     }
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> return true
@@ -833,14 +847,33 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun flip(direction: Int) {
+        if (canvasWidth == 0) return
         val next = cardIndex + direction
-        if (next !in cards.indices) return
+        val projects = if (next in cards.indices) emptyList() else pageScopeProjects()
+        val current = projects.indexOfFirst { it.id == activeProjectId }
+        val destination = if (current >= 0 && projects.size > 1) {
+            projects[Math.floorMod(current + direction, projects.size)].id
+        } else null
+        if (destination == null && cards.size == 1 && next !in cards.indices) return
 
-        captureVisibleText()
+        save()
         selected = null
         hideKeyboard()
         stopMusic()
-        cardIndex = next
+        resumeMusic = null
+        canvas.animate().cancel()
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        if (destination != null) {
+            musicPositions.clear()
+            activeProjectId = destination
+            cards.clear()
+            restore()
+            cardIndex = if (direction > 0) 0 else cards.lastIndex
+        } else {
+            cardIndex = Math.floorMod(next, cards.size)
+        }
         render()
         save()
         canvas.translationY = direction * dp(32).toFloat()
@@ -896,6 +929,7 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(PACKAGE_PROJECT_ID, activeProjectId)
         outState.putString("kind", pendingKind)
         outState.putFloat("x", pendingX)
         outState.putFloat("y", pendingY)
