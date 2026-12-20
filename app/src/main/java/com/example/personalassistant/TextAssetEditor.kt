@@ -884,7 +884,7 @@ class TxtEditorActivity : ComponentActivity() {
         database = db
         val repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF535FD2), background = Color(0xFFF7F7FB))) {
+            CyberpunkTheme {
                 var asset by remember { mutableStateOf<Asset?>(null) }
                 var missing by remember { mutableStateOf(false) }
                 LaunchedEffect(assetId) {

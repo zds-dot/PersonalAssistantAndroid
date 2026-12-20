@@ -489,7 +489,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = androidx.compose.ui.graphics.Color(0xFF535FD2), background = androidx.compose.ui.graphics.Color(0xFFF7F7FB))) { AssistantScreen(repository, categories) } }
+        setContent { CyberpunkTheme { AssistantScreen(repository, categories) } }
     }
 
     override fun onNewIntent(intent: Intent) {

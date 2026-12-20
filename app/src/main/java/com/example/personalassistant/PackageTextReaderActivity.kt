@@ -39,7 +39,7 @@ class PackageTextReaderActivity : ComponentActivity() {
             source = "package",
         )
         setContent {
-            androidx.compose.material3.MaterialTheme {
+            CyberpunkTheme {
                 var asset by remember { mutableStateOf(originalAsset) }
                 var editing by remember { mutableStateOf(false) }
                 if (editing) {

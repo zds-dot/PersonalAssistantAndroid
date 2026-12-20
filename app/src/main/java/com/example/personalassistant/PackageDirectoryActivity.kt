@@ -179,7 +179,7 @@ class PackageDirectoryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val directory = PackageDirectory(this)
-        setContent { MaterialTheme { DirectoryScreen(directory, ::finish) } }
+        setContent { CyberpunkTheme { DirectoryScreen(directory, ::finish) } }
     }
 }
 
