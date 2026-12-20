@@ -115,8 +115,8 @@ class FloatingAssistantService : Service() {
             contentDescription = "悬浮采集助手，点击采集当前页面，长按关闭"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xff10392a.toInt())
-                setStroke(dp(2), 0xff39df82.toInt())
+                setColor(0xff101b2e.toInt())
+                setStroke(dp(2), 0xff36e7ff.toInt())
             }
             elevation = 12f
             setOnLongClickListener { stopSelf(); true }
@@ -181,7 +181,7 @@ class FloatingAssistantService : Service() {
             orientation = LinearLayout.VERTICAL
             isFocusableInTouchMode = true
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply { setColor(Color.rgb(10, 20, 40)); cornerRadius = 0f }
+            background = GradientDrawable().apply { setColor(Color.rgb(7, 10, 19)); cornerRadius = 0f }
         }
         val browserHost = android.widget.FrameLayout(this)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -190,7 +190,7 @@ class FloatingAssistantService : Service() {
         root.addView(top)
         root.addView(browserHost, LinearLayout.LayoutParams(0, 0))
 
-        val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(10, 2, 10, 2); background = rounded(0xff172943.toInt(), 22) }
+        val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(10, 2, 10, 2); background = rounded(0xff141d32.toInt(), 12) }
         val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(Color.WHITE); setHintTextColor(0xffa9b7cc.toInt()); setBackgroundColor(Color.TRANSPARENT) }
         linkField = link
         pendingSharedLink?.let { sharedLink ->
@@ -375,7 +375,7 @@ class FloatingAssistantService : Service() {
                     if (category == "图片" && Uri.parse(url).scheme in setOf("http", "https")) {
                         val preview = ImageView(this).apply {
                             scaleType = ImageView.ScaleType.CENTER_CROP
-                            setBackgroundColor(0xff26364c.toInt())
+                            setBackgroundColor(0xff18233a.toInt())
                             tag = url
                         }
                         row.addView(preview, LinearLayout.LayoutParams(dp(92), dp(72)).apply { rightMargin = dp(8) })
@@ -544,14 +544,14 @@ class FloatingAssistantService : Service() {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat(); setStroke(1, 0xff627da8.toInt()) }
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat(); setStroke(1, 0xff287b91.toInt()) }
 
     private fun action(title: String, onClick: () -> Unit) = Button(this).apply {
-        text = title; textSize = 14f; setTextColor(Color.WHITE); background = rounded(0xff405dea.toInt(), 24); setOnClickListener { onClick() }
+        text = title; textSize = 14f; setTextColor(Color.WHITE); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }
     }
 
     private fun contentCard(title: String, detail: String, body: View?) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(12, 6, 12, 10); background = rounded(0xff14263f.toInt(), 18)
+        orientation = LinearLayout.VERTICAL; setPadding(10, 5, 10, 8); background = rounded(0xff0d1324.toInt(), 12)
         val row = LinearLayout(this@FloatingAssistantService).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(label(title, 16f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(52), 1f))
         val info = label(detail, 12f, 0xffc0cee2.toInt()).apply {
