@@ -54,14 +54,14 @@ private val CyberColors = darkColorScheme(
     onPrimary = Color(0xFF041117),
     secondary = Color(0xFFFF43D0),
     onSecondary = Color(0xFF190716),
-    tertiary = Color(0xFF9B75FF),
-    background = Color(0x70070A13),
-    onBackground = Color(0xFFEAF3FF),
-    surface = Color(0xA60D1324),
-    onSurface = Color(0xFFEAF3FF),
-    surfaceVariant = Color(0x98141D32),
-    onSurfaceVariant = Color(0xFF9AABC7),
-    outline = Color(0xFF287B91),
+    tertiary = Color(0xFFD1B8FF),
+    background = Color(0xFF202941),
+    onBackground = Color(0xFFF7FAFF),
+    surface = Color(0xFF2D3B58),
+    onSurface = Color(0xFFF7FAFF),
+    surfaceVariant = Color(0xFF3B4B6B),
+    onSurfaceVariant = Color(0xFFD6E2F7),
+    outline = Color(0xFF7AB9CF),
     error = Color(0xFFFF5C79),
 )
 
@@ -134,7 +134,7 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
             large = RoundedCornerShape(16.dp),
             extraLarge = RoundedCornerShape(20.dp),
         )) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF060913), Color(0xFF11152B), Color(0xFF090817))))) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF212B43), Color(0xFF303956), Color(0xFF242B45))))) {
             Box(Modifier.align(Alignment.TopEnd).size(460.dp).background(
                 Brush.radialGradient(listOf(Color(0x554A1A72), Color(0x22351959), Color.Transparent))))
             Box(Modifier.align(Alignment.BottomStart).size(440.dp).background(
@@ -256,7 +256,7 @@ private fun RedTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun cyberGlassColors() = CardDefaults.cardColors(
-    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0x86101A31),
+    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0xF4364564),
 )
 
 @Composable
@@ -265,7 +265,7 @@ fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, 
 @Composable
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
     if (isWarmVisualTheme()) listOf(Color(0xFFFFB832), Color(0xFFFFB515), Color(0xFFFFE078), Color(0xFFFFD45A))
-    else listOf(Color(0xFF36E7FF), Color(0x8836E7FF), Color(0x99A748FF), Color(0xFFFF43D0)),
+    else listOf(Color(0xFF36E7FF), Color(0xCC74E9FC), Color(0xCCA987FF), Color(0xFFFF43D0)),
 ))
 
 @Composable

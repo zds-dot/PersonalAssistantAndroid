@@ -117,7 +117,7 @@ class FloatingAssistantService : Service() {
             contentDescription = "悬浮采集助手，点击采集当前页面，长按关闭"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (redThemeEnabled()) 0xffFFC453.toInt() else 0xff101b2e.toInt())
+                setColor(if (redThemeEnabled()) 0xffFFC453.toInt() else 0xff283750.toInt())
                 setStroke(dp(2), accentColor())
             }
             elevation = 12f
@@ -184,7 +184,7 @@ class FloatingAssistantService : Service() {
             isFocusableInTouchMode = true
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
-                setColor(if (redThemeEnabled()) 0xffFFF4D4.toInt() else Color.rgb(7, 10, 19))
+                setColor(if (redThemeEnabled()) 0xffFFF4D4.toInt() else Color.rgb(32, 42, 64))
                 cornerRadius = 0f
             }
         }
@@ -196,7 +196,7 @@ class FloatingAssistantService : Service() {
         root.addView(browserHost, LinearLayout.LayoutParams(0, 0))
 
         val urlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(10, 2, 10, 2); background = rounded(0xff141d32.toInt(), 12) }
-        val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(panelInk()); setHintTextColor(if (redThemeEnabled()) 0xff555555.toInt() else 0xffa9b7cc.toInt()); setBackgroundColor(Color.TRANSPARENT) }
+        val link = EditText(this).apply { hint = "粘贴或解析链接（可选）"; textSize = 15f; setSingleLine(true); setTextColor(panelInk()); setHintTextColor(if (redThemeEnabled()) 0xff555555.toInt() else 0xffd6e2f7.toInt()); setBackgroundColor(Color.TRANSPARENT) }
         linkField = link
         pendingSharedLink?.let { sharedLink ->
             link.setText(sharedLink)
@@ -561,7 +561,7 @@ class FloatingAssistantService : Service() {
     private fun accentColor() = if (redThemeEnabled()) 0xffffdc48.toInt() else 0xff36e7ff.toInt()
 
     private fun action(title: String, onClick: () -> Unit) = Button(this).apply {
-        text = title; textSize = 14f; setTextColor(panelInk()); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }
+        text = title; textSize = 14f; setTextColor(panelInk()); background = rounded(0xff354965.toInt(), 12); setOnClickListener { onClick() }
     }
 
     private fun contentCard(title: String, detail: String, body: View?) = LinearLayout(this).apply {

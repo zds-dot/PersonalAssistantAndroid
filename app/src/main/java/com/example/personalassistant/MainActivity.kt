@@ -1398,7 +1398,7 @@ private fun AssistantScreen(
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (isWarmVisualTheme()) {
                                                 if (session.id == activeSession.id) Color(0xFFFFE9AC) else Color(0xFFFFFCF8)
-                                            } else if (session.id == activeSession.id) Color(0xCC241B40) else Color(0xA9121B30),
+                                            } else if (session.id == activeSession.id) Color(0xF4493C68) else Color(0xF433415F),
                                         ),
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
@@ -1555,7 +1555,7 @@ private fun AssistantScreen(
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isWarmVisualTheme()) {
                                             if (message.fromUser) Color(0xFFFFEDBD) else Color(0xFFFDF9F5)
-                                        } else if (message.fromUser) Color(0xCC22193C) else Color(0xB80C1A2C),
+                                        } else if (message.fromUser) Color(0xF4493C68) else Color(0xF433415F),
                                         contentColor = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFFEAF3FF),
                                     ),
                                     border = androidx.compose.foundation.BorderStroke(
@@ -2108,7 +2108,7 @@ private fun AssistantScreen(
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0x86101A31), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2134,7 +2134,7 @@ private fun AssistantScreen(
                     Spacer(Modifier.height(16.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0x86101A31), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)

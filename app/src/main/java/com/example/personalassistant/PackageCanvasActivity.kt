@@ -167,7 +167,7 @@ class PackageCanvasActivity : ComponentActivity() {
         minWidth = dp(48)
         minHeight = dp(48)
         setPadding(dp(10), 0, dp(10), 0)
-        background = border(if (redThemeEnabled()) 0xeefdf8f1.toInt() else 0xf5101828.toInt(), accentColor(), 1)
+        background = border(if (redThemeEnabled()) 0xeefdf8f1.toInt() else 0xff344461.toInt(), accentColor(), 1)
     }
 
     /** Open packaged text in the exact same reader used for ordinary TXT assets. */
@@ -868,7 +868,7 @@ class PackageCanvasActivity : ComponentActivity() {
     private fun cyberCanvasBackground() = LayerDrawable(arrayOf(
         GradientDrawable(GradientDrawable.Orientation.TL_BR, if (redThemeEnabled())
             intArrayOf(0xeefdf8f1.toInt(), 0xeef9eee5.toInt(), 0xeefcf5ec.toInt())
-        else intArrayOf(0xe60a1325.toInt(), 0xe50d1228.toInt(), 0xe619102c.toInt())).apply {
+        else intArrayOf(0xff283750.toInt(), 0xff303d59.toInt(), 0xff393552.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
