@@ -20,6 +20,7 @@ class PackageTextReaderActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyVisualSystemBars(window, isRedThemeEnabled(this))
         val path = intent.getStringExtra(EXTRA_FILE)
         val candidate = path?.let(::File)?.canonicalFile
         val cacheRoot = cacheDir.canonicalFile
@@ -39,7 +40,7 @@ class PackageTextReaderActivity : ComponentActivity() {
             source = "package",
         )
         setContent {
-            CyberpunkTheme {
+            AppVisualTheme(isRedThemeEnabled(this@PackageTextReaderActivity)) {
                 var asset by remember { mutableStateOf(originalAsset) }
                 var editing by remember { mutableStateOf(false) }
                 if (editing) {

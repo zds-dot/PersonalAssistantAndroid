@@ -1,5 +1,7 @@
 package com.example.personalassistant.capture
 
+import com.example.personalassistant.isRedThemeEnabled
+
 import android.app.Service
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.Job
@@ -115,8 +117,8 @@ class FloatingAssistantService : Service() {
             contentDescription = "悬浮采集助手，点击采集当前页面，长按关闭"
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xff101b2e.toInt())
-                setStroke(dp(2), 0xff36e7ff.toInt())
+                setColor(if (redThemeEnabled()) 0xff671619.toInt() else 0xff101b2e.toInt())
+                setStroke(dp(2), accentColor())
             }
             elevation = 12f
             setOnLongClickListener { stopSelf(); true }
@@ -181,7 +183,10 @@ class FloatingAssistantService : Service() {
             orientation = LinearLayout.VERTICAL
             isFocusableInTouchMode = true
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply { setColor(Color.rgb(7, 10, 19)); cornerRadius = 0f }
+            background = GradientDrawable().apply {
+                setColor(if (redThemeEnabled()) 0xff3c1015.toInt() else Color.rgb(7, 10, 19))
+                cornerRadius = 0f
+            }
         }
         val browserHost = android.widget.FrameLayout(this)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -544,7 +549,14 @@ class FloatingAssistantService : Service() {
         gravity = Gravity.CENTER_VERTICAL
     }
 
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = radius.toFloat(); setStroke(1, 0xff287b91.toInt()) }
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
+        setColor(if (redThemeEnabled()) 0xff68191d.toInt() else color)
+        cornerRadius = radius.toFloat()
+        setStroke(1, if (redThemeEnabled()) 0xffedbf72.toInt() else 0xff287b91.toInt())
+    }
+
+    private fun redThemeEnabled() = isRedThemeEnabled(this)
+    private fun accentColor() = if (redThemeEnabled()) 0xffedbf72.toInt() else 0xff36e7ff.toInt()
 
     private fun action(title: String, onClick: () -> Unit) = Button(this).apply {
         text = title; textSize = 14f; setTextColor(Color.WHITE); background = rounded(0xff102332.toInt(), 12); setOnClickListener { onClick() }

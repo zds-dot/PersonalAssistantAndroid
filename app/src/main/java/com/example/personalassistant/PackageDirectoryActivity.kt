@@ -180,8 +180,9 @@ internal class PackageDirectory(private val context: Context) {
 class PackageDirectoryActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyVisualSystemBars(window, isRedThemeEnabled(this))
         val directory = PackageDirectory(this)
-        setContent { CyberpunkTheme { DirectoryScreen(directory, ::finish) } }
+        setContent { AppVisualTheme(isRedThemeEnabled(this@PackageDirectoryActivity)) { DirectoryScreen(directory, ::finish) } }
     }
 }
 
@@ -734,7 +735,8 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
         border = androidx.compose.foundation.BorderStroke(
             .7.dp,
             androidx.compose.ui.graphics.Brush.linearGradient(
-                listOf(Color(0x9936E7FF), Color(0x667F65FF), Color(0xAAFF43D0)),
+                if (isWarmVisualTheme()) listOf(Color(0xFFB52B24), Color(0x77D88458), Color(0xCCF2C578))
+                else listOf(Color(0x9936E7FF), Color(0x667F65FF), Color(0xAAFF43D0)),
             ),
         ),
     ) {
@@ -744,15 +746,15 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
                 Text(
                     label,
                     Modifier.align(Alignment.TopStart).padding(3.dp)
-                        .background(Color(0xCC101A31), MaterialTheme.shapes.extraSmall)
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = .9f), MaterialTheme.shapes.extraSmall)
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF55E9FF),
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                 )
             } else if (kind == "text" && sourceValue.isNotBlank()) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 4.dp)) {
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF55E9FF), maxLines = 1)
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                     Text(
                         sourceValue.replace(Regex("\\s+"), " ").trim(),
                         Modifier.weight(1f),
@@ -765,7 +767,7 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
             } else if (kind == "link" && sourceValue.isNotBlank()) {
                 val host = Uri.parse(sourceValue).host?.removePrefix("www.") ?: sourceValue
                 Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 3.dp), verticalArrangement = Arrangement.Center) {
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = Color(0xFF55E9FF), maxLines = 1)
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                     Text(host, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }

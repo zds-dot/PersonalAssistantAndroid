@@ -877,6 +877,7 @@ class TxtEditorActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyVisualSystemBars(window, isRedThemeEnabled(this))
         val assetId = intent.getLongExtra(EXTRA_ASSET_ID, -1L)
         val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
             .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
@@ -884,7 +885,7 @@ class TxtEditorActivity : ComponentActivity() {
         database = db
         val repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         setContent {
-            CyberpunkTheme {
+            AppVisualTheme(isRedThemeEnabled(this@TxtEditorActivity)) {
                 var asset by remember { mutableStateOf<Asset?>(null) }
                 var missing by remember { mutableStateOf(false) }
                 LaunchedEffect(assetId) {

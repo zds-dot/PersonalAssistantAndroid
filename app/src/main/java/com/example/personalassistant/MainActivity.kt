@@ -460,6 +460,7 @@ class MainActivity : ComponentActivity() {
     private val categories = listOf(null, AssetCategory.IMAGE, AssetCategory.VIDEO, AssetCategory.AUDIO, AssetCategory.TEXT, AssetCategory.WORD, AssetCategory.PDF, AssetCategory.EXCEL, AssetCategory.PPT, AssetCategory.OTHER)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyVisualSystemBars(window, isRedThemeEnabled(this))
         val apiModePreferences = getSharedPreferences("compatible_api", android.content.Context.MODE_PRIVATE)
         apiModePreferences.edit().putBoolean("enabled", true).putBoolean("cloud_primary_mode_selected_v1", true).commit()
         com.example.personalassistant.inference.CompatibleApiClient(applicationContext).migrateLegacyDefaults()
@@ -489,7 +490,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { CyberpunkTheme { AssistantScreen(repository, categories) } }
+        setContent {
+            var redTheme by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(isRedThemeEnabled(this@MainActivity)) }
+            AppVisualTheme(redTheme) {
+                AssistantScreen(
+                    repository,
+                    categories,
+                    redTheme = redTheme,
+                    onThemeChange = { enabled ->
+                        redTheme = enabled
+                        getSharedPreferences(UI_THEME_PREFERENCES, MODE_PRIVATE).edit().putBoolean(UI_THEME_RED_KEY, enabled).apply()
+                        applyVisualSystemBars(window, enabled)
+                    },
+                )
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -572,7 +587,12 @@ private fun ChatIconHint(label: String, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AssistantScreen(repository: AssetRepository, categories: List<AssetCategory?>) {
+private fun AssistantScreen(
+    repository: AssetRepository,
+    categories: List<AssetCategory?>,
+    redTheme: Boolean,
+    onThemeChange: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     var selected by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("chat") }
@@ -1461,6 +1481,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
                     Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
                 }
+                ThemeStyleSwitch(redTheme, onThemeChange)
                 ChatIconHint("用底部输入框搜索聊天记录") {
                     IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
                         Icon(Icons.Default.Search, "搜索聊天记录", tint = if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1529,12 +1550,17 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             items(chatMessages) { message ->
                                 Card(
                                     colors = CardDefaults.cardColors(
-                                        containerColor = if (message.fromUser) Color(0xCC22193C) else Color(0xB80C1A2C),
-                                        contentColor = Color(0xFFEAF3FF),
+                                        containerColor = if (isWarmVisualTheme()) {
+                                            if (message.fromUser) Color(0xFFFFE5DA) else Color(0xFFFDF9F5)
+                                        } else if (message.fromUser) Color(0xCC22193C) else Color(0xB80C1A2C),
+                                        contentColor = if (isWarmVisualTheme()) Color(0xFF2D201D) else Color(0xFFEAF3FF),
                                     ),
                                     border = androidx.compose.foundation.BorderStroke(
                                         1.dp,
-                                        if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB64CFF), Color(0xFFFF43D0)))
+                                        if (isWarmVisualTheme()) {
+                                            if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB52B24), Color(0xFFE2A35F)))
+                                            else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFD2AFA1), Color(0xFFF0C577)))
+                                        } else if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB64CFF), Color(0xFFFF43D0)))
                                         else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0x887B7DFF))),
                                     ),
                                     shape = androidx.compose.foundation.shape.CutCornerShape(topStart = 12.dp, topEnd = 4.dp, bottomEnd = 12.dp, bottomStart = 4.dp),
@@ -1981,7 +2007,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         onDismissRequest = { showApiDialog = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        CyberpunkTheme {
+        AppVisualTheme(redTheme) {
             Surface(
                 Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF),
             ) {
@@ -2004,7 +2030,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         onClick = { showChannelEditor = true },
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 60.dp),
                         shape = RoundedCornerShape(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF36E7FF), contentColor = Color(0xFF041117)),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                     ) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
                     if (apiStatus.isNotBlank()) Text(apiStatus, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     key(channelsVersion) {
@@ -2058,7 +2084,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         var savedChannelId by remember { mutableStateOf<String?>(null) }
         var showManualModelDialog by remember { mutableStateOf(false) }
         var manualModelId by remember { mutableStateOf("") }
-        CyberpunkTheme {
+        AppVisualTheme(redTheme) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2074,7 +2100,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                             OutlinedTextField(channelName, { channelName = it }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), singleLine = true, label = { Text("名称") }, placeholder = { Text("例如：我的网关") }, shape = RoundedCornerShape(22.dp))
                             Text("兼容协议", modifier = Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium)
-                            Row(Modifier.fillMaxWidth().background(Color(0xFF252D3D), RoundedCornerShape(30.dp)).padding(4.dp)) {
+                            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(30.dp)).padding(4.dp)) {
                                 listOf(com.example.personalassistant.inference.ApiProtocol.OPENAI, com.example.personalassistant.inference.ApiProtocol.ANTHROPIC).forEach { protocol ->
                                     Surface(
                                         modifier = Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(28.dp)).clickable {
@@ -2083,7 +2109,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                                             channelModel = ""
                                         },
                                         shape = RoundedCornerShape(28.dp),
-                                        color = if (channelProtocol == protocol) Color(0xFF5B6271) else Color.Transparent,
+                                        color = if (channelProtocol == protocol) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) { Text(protocol.label, style = MaterialTheme.typography.titleMedium, fontWeight = if (channelProtocol == protocol) FontWeight.SemiBold else FontWeight.Normal) }
                                     }
@@ -2159,7 +2185,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Button(
                         modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
                         shape = RoundedCornerShape(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF36E7FF), contentColor = Color(0xFF041117)),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                         onClick = {
                             try {
                                 val saved = apiClient.saveChannel(channelName, channelProtocol, channelBaseUrl, channelModel, channelKey, savedChannelId)
@@ -2214,7 +2240,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                 loadingModels = false
             }
         }
-        CyberpunkTheme {
+        AppVisualTheme(redTheme) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color(0xFFEAF3FF)) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

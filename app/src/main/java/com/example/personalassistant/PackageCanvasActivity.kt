@@ -91,6 +91,7 @@ class PackageCanvasActivity : ComponentActivity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        applyVisualSystemBars(window, isRedThemeEnabled(this))
         pendingKind = state?.getString("kind").orEmpty()
         pendingX = state?.getFloat("x", .1f) ?: .1f
         pendingY = state?.getFloat("y", .14f) ?: .14f
@@ -162,11 +163,11 @@ class PackageCanvasActivity : ComponentActivity() {
         text = title
         textSize = 17f
         gravity = Gravity.CENTER
-        setTextColor(0xffeaf3ff.toInt())
+        setTextColor(if (redThemeEnabled()) 0xff741b1c.toInt() else 0xffeaf3ff.toInt())
         minWidth = dp(48)
         minHeight = dp(48)
         setPadding(dp(10), 0, dp(10), 0)
-        background = border(0xf5101828.toInt(), 0xff287b91.toInt(), 1)
+        background = border(if (redThemeEnabled()) 0xeefdf8f1.toInt() else 0xf5101828.toInt(), accentColor(), 1)
     }
 
     /** Open packaged text in the exact same reader used for ordinary TXT assets. */
@@ -270,7 +271,7 @@ class PackageCanvasActivity : ComponentActivity() {
             val editor = when (element.kind) {
                 "text" -> EditText(this).apply {
                     setText(element.value)
-                    setTextColor(0xffeaf3ff.toInt())
+                    setTextColor(if (redThemeEnabled()) 0xff2d201d.toInt() else 0xffeaf3ff.toInt())
                     setTextSize(17f)
                     setPadding(0, 0, 0, 0)
                     includeFontPadding = false
@@ -310,7 +311,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 }
                 "link" -> TextView(this).apply {
                     text = element.value
-                    setTextColor(0xff36e7ff.toInt())
+                    setTextColor(accentColor())
                     setPadding(dp(8), dp(3), dp(8), dp(3))
                     gravity = Gravity.CENTER_VERTICAL
                     maxLines = 3
@@ -329,7 +330,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 else -> video(element)
             }
             frame.addView(editor, FrameLayout.LayoutParams(-1, -1))
-            frame.background = border(Color.TRANSPARENT, if (element === selected) 0xffff43d0.toInt() else 0xff287b91.toInt(), if (element === selected) 2 else 1)
+            frame.background = border(Color.TRANSPARENT, if (element === selected) secondaryAccentColor() else accentColor(), if (element === selected) 2 else 1)
             frame.tag = element
             canvas.addView(frame, layout(element.area))
             if (element === selected) addHandles(frame, element)
@@ -353,7 +354,7 @@ class PackageCanvasActivity : ComponentActivity() {
             text = fileName
             textSize = 12f
             includeFontPadding = false
-            setTextColor(0xffeaf3ff.toInt())
+            setTextColor(if (redThemeEnabled()) 0xff2d201d.toInt() else 0xffeaf3ff.toInt())
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -554,7 +555,7 @@ class PackageCanvasActivity : ComponentActivity() {
             val frame = canvas.getChildAt(index) as FrameLayout
             while (frame.childCount > 1) frame.removeViewAt(frame.childCount - 1)
             val active = frame.tag === element
-            frame.background = border(Color.TRANSPARENT, if (active) 0xffff43d0.toInt() else 0xff287b91.toInt(), if (active) 2 else 1)
+            frame.background = border(Color.TRANSPARENT, if (active) secondaryAccentColor() else accentColor(), if (active) 2 else 1)
             if (active) addHandles(frame, element)
         }
     }
@@ -574,7 +575,7 @@ class PackageCanvasActivity : ComponentActivity() {
         for (corner in 0..3) {
             val left = corner % 2 == 0
             val top = corner < 2
-            val handle = View(this).apply { background = border(0xff36e7ff.toInt(), 0xffeaf3ff.toInt(), 1) }
+            val handle = View(this).apply { background = border(accentColor(), if (redThemeEnabled()) 0xffffe1aa.toInt() else 0xffeaf3ff.toInt(), 1) }
             val gravity = (if (left) Gravity.LEFT else Gravity.RIGHT) or (if (top) Gravity.TOP else Gravity.BOTTOM)
             frame.addView(handle, FrameLayout.LayoutParams(handleSize, handleSize, gravity))
             var x = 0f
@@ -849,7 +850,9 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun border(fill: Int, edge: Int, width: Int) = LayerDrawable(arrayOf(
-        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xff36e7ff.toInt(), 0xff8a66ff.toInt(), 0xffff43d0.toInt())).apply {
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
+            intArrayOf(0xff9f2020.toInt(), 0xffd9774c.toInt(), 0xffedc778.toInt())
+        else intArrayOf(0xff36e7ff.toInt(), 0xff8a66ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(11).toFloat()
         },
         GradientDrawable().apply {
@@ -863,16 +866,24 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun cyberCanvasBackground() = LayerDrawable(arrayOf(
-        GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xe60a1325.toInt(), 0xe50d1228.toInt(), 0xe619102c.toInt())).apply {
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, if (redThemeEnabled())
+            intArrayOf(0xeefdf8f1.toInt(), 0xeef9eee5.toInt(), 0xeefcf5ec.toInt())
+        else intArrayOf(0xe60a1325.toInt(), 0xe50d1228.toInt(), 0xe619102c.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
-        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
+            intArrayOf(0xff9f2020.toInt(), 0xffd9774c.toInt(), 0xffedc778.toInt())
+        else intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
     )).apply {
         val inset = dp(2)
         setLayerInset(0, inset, inset, inset, inset)
     }
+
+    private fun redThemeEnabled() = isRedThemeEnabled(this)
+    private fun accentColor() = if (redThemeEnabled()) 0xff9f2020.toInt() else 0xff36e7ff.toInt()
+    private fun secondaryAccentColor() = if (redThemeEnabled()) 0xffd9774c.toInt() else 0xffff43d0.toInt()
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
 }
