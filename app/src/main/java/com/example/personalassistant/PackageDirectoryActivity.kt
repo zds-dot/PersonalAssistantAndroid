@@ -489,12 +489,33 @@ private fun ProjectTile(
                 else ProjectMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
             }
             Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                val previews = items.take(3)
-                if (previews.isEmpty()) {
-                    PreviewCell("空项目", Modifier.weight(1f))
-                } else previews.forEach { (kind, value) ->
-                    PreviewCell(when (kind) { "image" -> "图片"; "video" -> "视频"; "music" -> "音频"; "link" -> "链接"; else -> "文字" }, Modifier.weight(1f), kind, value)
+            val previews = listOf("video", "image", "text", "music", "link")
+                .mapNotNull { wanted -> items.firstOrNull { it.first == wanted } }
+            if (previews.isEmpty()) {
+                PreviewCell("空项目", Modifier.fillMaxWidth().height(48.dp))
+            } else {
+                Column(Modifier.fillMaxWidth().height(180.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val video = previews.firstOrNull { it.first == "video" }
+                    val image = previews.firstOrNull { it.first == "image" }
+                    val hasTop = video != null || image != null
+                    val hasText = previews.any { it.first == "text" }
+                    val hasMusic = previews.any { it.first == "music" }
+                    val hasLink = previews.any { it.first == "link" }
+                    val total = (if (hasTop) 6f else 0f) + (if (hasText) 2f else 0f) +
+                        (if (hasMusic) 1f else 0f) + (if (hasLink) 1f else 0f)
+                    if (hasTop) Row(Modifier.fillMaxWidth().weight(6f / total), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (video != null) PreviewCell("视频", Modifier.weight(1f).fillMaxHeight(), video.first, video.second)
+                        if (image != null) PreviewCell("图片", Modifier.weight(1f).fillMaxHeight(), image.first, image.second)
+                    }
+                    previews.firstOrNull { it.first == "text" }?.let {
+                        PreviewCell("文字", Modifier.fillMaxWidth().weight(2f / total), it.first, it.second)
+                    }
+                    previews.firstOrNull { it.first == "music" }?.let {
+                        PreviewCell("音频", Modifier.fillMaxWidth().weight(1f / total), it.first, it.second)
+                    }
+                    previews.firstOrNull { it.first == "link" }?.let {
+                        PreviewCell("链接", Modifier.fillMaxWidth().weight(1f / total), it.first, it.second)
+                    }
                 }
             }
             Spacer(Modifier.height(7.dp))
@@ -523,7 +544,7 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
             }
         }
     }
-    Surface(modifier.height(76.dp), color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
         Box(contentAlignment = Alignment.Center) {
             if (bitmap != null) androidx.compose.foundation.Image(bitmap!!.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             else Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
