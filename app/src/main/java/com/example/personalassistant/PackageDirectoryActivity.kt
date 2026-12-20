@@ -55,11 +55,11 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
         Context.MODE_PRIVATE,
     )
 
-internal const val PACKAGE_OTHER = "其他"
+private val unassignedPackagePlatforms = setOf(null, "其他", "其他平台", "无来源链接")
 internal const val PACKAGE_SELF_CREATED = "自建"
 
 internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null)
-private fun PackageProject.displayPlatform() = if (platform == "无来源链接") PACKAGE_OTHER else platform
+private fun PackageProject.displayPlatform() = platform.takeUnless { it in unassignedPackagePlatforms }
 
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
@@ -69,6 +69,7 @@ internal fun packagePlatformForUrl(url: String): String? {
     return when {
         host == "douyin.com" || host.endsWith(".douyin.com") || host == "iesdouyin.com" || host.endsWith(".iesdouyin.com") -> "抖音"
         host == "bilibili.com" || host.endsWith(".bilibili.com") || host == "b23.tv" -> "哔哩哔哩"
+        host == "kuaishou.com" || host.endsWith(".kuaishou.com") || host == "gifshow.com" || host.endsWith(".gifshow.com") -> "快手"
         host == "zhihu.com" || host.endsWith(".zhihu.com") -> "知乎"
         host == "weibo.com" || host.endsWith(".weibo.com") -> "微博"
         host == "twitter.com" || host.endsWith(".twitter.com") || host == "x.com" || host.endsWith(".x.com") -> "X / Twitter"
@@ -96,14 +97,14 @@ internal class PackageDirectory(private val context: Context) {
     }
 
     suspend fun classify(project: PackageProject): PackageProject = withContext(Dispatchers.IO) {
-        if (project.platform != null && project.platform != "其他平台") return@withContext project
+        if (project.platform !in unassignedPackagePlatforms) return@withContext project
         val source = runCatching {
             val pages = JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
             (0 until pages.length()).asSequence().mapNotNull { pages.optJSONArray(it) }
                 .flatMap { page -> (0 until page.length()).asSequence().mapNotNull { page.optJSONObject(it) } }
                 .firstOrNull { it.optString("kind") == "link" }?.optString("value")
         }.getOrNull()
-        project.copy(platform = source?.let(::packagePlatformForUrl) ?: PACKAGE_OTHER)
+        project.copy(platform = source?.let(::packagePlatformForUrl) ?: "无来源链接")
     }
 
     fun readFolders(): List<PackageFolder> {
@@ -222,9 +223,9 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var classifying by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
-    val platforms = (projects.mapNotNull { it.platform }.filterNot { it in setOf(PACKAGE_OTHER, PACKAGE_SELF_CREATED, "无来源链接") }.distinct().sorted()
-        + listOf(PACKAGE_OTHER, PACKAGE_SELF_CREATED))
-    val pendingClassificationCount = projects.count { it.platform == null || it.platform == "其他平台" }
+    val platforms = (projects.mapNotNull { it.displayPlatform() }.filterNot { it == PACKAGE_SELF_CREATED }.distinct().sorted()
+        + listOf(PACKAGE_SELF_CREATED))
+    val pendingClassificationCount = projects.count { it.platform in unassignedPackagePlatforms && it.platform != "无来源链接" }
     val classifiedCount = projects.size - pendingClassificationCount
     val classificationPercent = if (projects.isEmpty()) 100 else classifiedCount * 100 / projects.size
     val scope = rememberCoroutineScope()
@@ -326,7 +327,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                     TextButton(enabled = !classifying && pendingClassificationCount > 0, onClick = {
                         scope.launch {
                             classifying = true
-                            val todo = projects.filter { it.platform == null || it.platform == "其他平台" }
+                            val todo = projects.filter { it.platform in unassignedPackagePlatforms && it.platform != "无来源链接" }
                             todo.forEach { project ->
                                 val result = directory.classify(project)
                                 projects = projects.map { if (it.id == project.id) it.copy(platform = result.platform) else it }

@@ -14,7 +14,6 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
 import com.example.personalassistant.PackageDirectory
-import com.example.personalassistant.PACKAGE_OTHER
 import com.example.personalassistant.PackageProject
 import com.example.personalassistant.packageCanvasPreferences
 import com.example.personalassistant.packagePlatformForUrl
@@ -138,7 +137,7 @@ internal suspend fun saveCapturePackage(
             .putBoolean("compact_music", true).commit())
         val directory = PackageDirectory(context)
         val platform = media.asSequence().filter { it.category == "链接" }
-            .mapNotNull { packagePlatformForUrl(it.url) }.firstOrNull() ?: PACKAGE_OTHER
+            .mapNotNull { packagePlatformForUrl(it.url) }.firstOrNull() ?: "无来源链接"
         directory.save(directory.read() + PackageProject(id, name, platform = platform))
         return PackageExportResult(name, counts)
     } catch (failure: Exception) {
