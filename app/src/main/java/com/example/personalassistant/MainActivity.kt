@@ -1542,7 +1542,7 @@ private fun AssistantScreen(
                 }
             }
             Card(shape = visualPanelShape(18.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth().weight(1f)) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Column(Modifier.fillMaxSize().cyberPanelDetail().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     if (chatMessages.isEmpty()) {
                         Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
                             Text("你好，有什么可以帮你？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -1805,7 +1805,7 @@ private fun AssistantScreen(
                 ) {
                     item {
                         Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().cyberPanelDetail().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.FolderOpen, null)
                                 Text("打包库", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                                 Text("›")
@@ -1814,7 +1814,7 @@ private fun AssistantScreen(
                     }
                     items(categories) { category ->
                         Card(onClick = { selected = category; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().cyberPanelDetail().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
                                 Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                                 Text("›")

@@ -44,6 +44,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
@@ -126,7 +127,7 @@ fun visualBubbleShape(cut: Dp = 12.dp) = if (isWarmVisualTheme()) {
 @Composable
 fun CyberpunkTheme(content: @Composable () -> Unit) {
     val motion = rememberInfiniteTransition(label = "cyber particles")
-    val drift = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(16000, easing = LinearEasing), RepeatMode.Restart), label = "particle drift").value
+    val particleDrift = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(22000, easing = LinearEasing), RepeatMode.Restart), label = "particle drift")
     MaterialTheme(colorScheme = CyberColors, shapes = androidx.compose.material3.Shapes(
             extraSmall = RoundedCornerShape(5.dp),
             small = RoundedCornerShape(8.dp),
@@ -134,7 +135,7 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
             large = RoundedCornerShape(16.dp),
             extraLarge = RoundedCornerShape(20.dp),
         )) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF212B43), Color(0xFF303956), Color(0xFF242B45))))) {
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF183247), Color(0xFF242841), Color(0xFF382744))))) {
             Box(Modifier.align(Alignment.TopEnd).size(460.dp).background(
                 Brush.radialGradient(listOf(Color(0x554A1A72), Color(0x22351959), Color.Transparent))))
             Box(Modifier.align(Alignment.BottomStart).size(440.dp).background(
@@ -142,6 +143,7 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
             Box(Modifier.align(Alignment.CenterEnd).size(300.dp).background(
                 Brush.radialGradient(listOf(Color(0x2230D8F0), Color.Transparent))))
             Canvas(Modifier.fillMaxSize()) {
+                val drift = particleDrift.value
                 val w = size.width
                 val h = size.height
                 val cyan = Color(0x5536E7FF)
@@ -173,9 +175,6 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
                     Offset(w * .982f, h * .14f), Offset(w * .982f, h * .82f), strokeWidth = 2f)
                 drawLine(Brush.horizontalGradient(listOf(Color(0x9936E7FF), Color(0xAA9B45FF), Color(0xCCFF43D0))),
                     Offset(w * .04f, h * .095f), Offset(w * .96f, h * .095f), strokeWidth = 1.4f)
-                val beamX = w * (.08f + .84f * drift)
-                drawLine(Brush.verticalGradient(listOf(Color.Transparent, Color(0x2236E7FF), Color(0x22FF43D0), Color.Transparent)),
-                    Offset(beamX, h * .13f), Offset(beamX, h * .88f), strokeWidth = w * .055f)
                 for (i in 0 until 9) {
                     val x = w * (.08f + (i * 37 % 83) / 100f)
                     val y = h * (.18f + (i * 29 % 67) / 100f)
@@ -187,7 +186,7 @@ fun CyberpunkTheme(content: @Composable () -> Unit) {
                 // Sparse drifting light particles add depth while leaving reading areas clear.
                 for (i in 0 until 34) {
                     val seed = (i * 73 % 101) / 101f
-                    val x = w * ((seed + i * .137f) % 1f)
+                    val x = w * (if (i % 2 == 0) .03f + seed * .12f else .97f - seed * .12f)
                     val y = h * ((seed + drift * (.22f + (i % 4) * .06f) + i * .091f) % 1f)
                     val radius = if (i % 7 == 0) 2.2f else 1.1f
                     val tint = if (i % 3 == 0) Color(0xFF36E7FF) else Color(0xFFFF43D0)
@@ -256,8 +255,41 @@ private fun RedTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun cyberGlassColors() = CardDefaults.cardColors(
-    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0xF4364564),
+    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0xE3334563),
 )
+
+@Composable
+internal fun Modifier.cyberPanelDetail(): Modifier {
+    if (isWarmVisualTheme()) return this
+    return drawWithCache {
+        val glow = Brush.horizontalGradient(
+            0f to Color(0x2436E7FF),
+            .32f to Color.Transparent,
+            .72f to Color.Transparent,
+            1f to Color(0x22FF43D0),
+        )
+        val edge = Brush.horizontalGradient(
+            0f to Color(0xDD72F3FF),
+            .24f to Color.Transparent,
+            .76f to Color.Transparent,
+            1f to Color(0xDDFF85E1),
+        )
+        onDrawBehind {
+            drawRect(glow)
+            val inset = 11.dp.toPx()
+            if (size.width > inset * 2) {
+                drawLine(edge, Offset(inset, 2.dp.toPx()),
+                    Offset(size.width - inset, 2.dp.toPx()), strokeWidth = 1.dp.toPx())
+                val end = Offset(size.width - inset, size.height - 8.dp.toPx())
+                repeat(3) { index ->
+                    val x = end.x - index * 5.dp.toPx()
+                    drawLine(Color(0x99FF85E1), Offset(x - 3.dp.toPx(), end.y),
+                        Offset(x, end.y - 3.dp.toPx()), strokeWidth = 1.dp.toPx())
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, pressedElevation = 12.dp)
