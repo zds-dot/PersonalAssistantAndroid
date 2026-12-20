@@ -7,7 +7,7 @@ import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Delete
 import com.example.personalassistant.data.sourceFolderMigration
 import com.example.personalassistant.data.imageLabelsMigration
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.withFrameNanos
@@ -1924,6 +1924,8 @@ private fun AssistantScreen(
                 if (found.isNotEmpty()) selectedIds = if (selecting) selectedIds + found else selectedIds - found
                 return firstRow
             }
+            val latestSelectedIds by rememberUpdatedState(selectedIds)
+            val latestSelectAlong by rememberUpdatedState(::selectAlong)
             if (visibleFiles.isEmpty()) {
                 Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp)); Spacer(Modifier.height(6.dp))
@@ -1931,23 +1933,28 @@ private fun AssistantScreen(
                     if (!showTrash) { Spacer(Modifier.height(8.dp)); Button(onClick = { scan() }, enabled = !scanning) { Text(if (scanning) "正在扫描…" else "扫描已授权媒体") } }
                 }
             } else LazyVerticalGrid(columns = GridCells.Fixed(if (listView) 1 else gridColumns), state = fileGridState,
-                modifier = Modifier.weight(1f).pointerInput(fileGridState, visibleFiles, listView, gridColumns) {
-                    var anchorRow: Int? = null
-                    var selecting = true
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { point ->
-                            val start = fileGridState.layoutInfo.visibleItemsInfo.firstOrNull {
-                                point.x >= it.offset.x && point.x < it.offset.x + it.size.width &&
-                                    point.y >= it.offset.y && point.y < it.offset.y + it.size.height
+                modifier = Modifier.weight(1f).pointerInput(fileGridState, page, openedFolder, listView, gridColumns) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                        val point = held.position
+                        val start = fileGridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                            point.x >= it.offset.x && point.x < it.offset.x + it.size.width &&
+                                point.y >= it.offset.y && point.y < it.offset.y + it.size.height
+                        } ?: return@awaitEachGesture
+                        val selecting = (start.key as? Long) !in latestSelectedIds
+                        var anchorRow = latestSelectAlong(point, point, null, selecting)
+                        held.consume()
+                        do {
+                            // Intercept release before the tile's click handler can toggle the selection back.
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == held.id } ?: break
+                            if (change.pressed && change.position != change.previousPosition) {
+                                anchorRow = latestSelectAlong(change.previousPosition, change.position, anchorRow, selecting)
                             }
-                            selecting = (start?.key as? Long) !in selectedIds
-                            anchorRow = selectAlong(point, point, null, selecting)
-                        },
-                        onDrag = { change, _ ->
-                            anchorRow = selectAlong(change.previousPosition, change.position, anchorRow, selecting)
                             change.consume()
-                        }
-                    )
+                        } while (change.pressed)
+                    }
                 }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(visibleFiles, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
