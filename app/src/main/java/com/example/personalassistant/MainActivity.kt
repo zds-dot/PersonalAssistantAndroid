@@ -330,7 +330,7 @@ private fun restoreChat(context: android.content.Context): List<ChatMessage> = r
 private fun encodeChat(messages: List<ChatMessage>): String = JSONArray().apply {
     messages.forEach { message ->
         put(JSONObject().put("text", message.text).put("user", message.fromUser).put("assets", JSONArray().apply {
-            message.assets.forEach { asset ->
+            message.assets.forEachIndexed { index, asset ->
                 put(JSONObject()
                     .put("id", asset.id).put("uri", asset.uri).put("displayName", asset.displayName)
                     .put("mimeType", asset.mimeType).put("category", asset.category).put("sizeBytes", asset.sizeBytes)
@@ -604,15 +604,6 @@ private fun AssistantScreen(
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<Asset>>(emptyList()) }
-    LaunchedEffect(page, fileQuery, searchCategory) {
-        if (page != "search" || fileQuery.isBlank()) {
-            searchResults = emptyList()
-        } else {
-            searchResults = emptyList()
-            delay(160)
-            searchResults = repository.searchByName(fileQuery, searchCategory)
-        }
-    }
     val showTrash = page == "trash"
     var densityLevel by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(2) }
     val compact = densityLevel <= 2
@@ -705,6 +696,28 @@ private fun AssistantScreen(
     val embeddingEngine = remember { OnnxEmbeddingEngine(context.applicationContext) }
     val semanticSearch = remember { SemanticSearchEngine(context.applicationContext, repository.semanticDao, embeddingEngine) }
     val embeddingInstalled = remember { EmbeddingModelInstaller.isInstalled(context) }
+    var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    LaunchedEffect(page, fileQuery, searchCategory, embeddingInstalled) {
+        searchResults = emptyList()
+        globalIndexSnippets = emptyMap()
+        val query = fileQuery.trim()
+        if (page == "search" && query.isNotEmpty()) {
+            delay(160)
+            val lexical = repository.searchByMetadata(query, searchCategory?.name)
+            searchResults = lexical
+            if (embeddingInstalled) {
+                val semantic = try {
+                    semanticSearch.searchMany(listOf(query), 30, searchCategory?.name)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                globalIndexSnippets = semantic.associate { it.asset.id to it.chunkText }
+                searchResults = (semantic.sortedByDescending { it.score }.map { it.asset } + lexical).distinctBy { it.id }
+            }
+        }
+    }
     var indexFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
     fun stopResponse() {
         apiClient.cancelActiveRequest()
@@ -1455,17 +1468,21 @@ private fun AssistantScreen(
     descriptionAsset?.let { asset ->
         AlertDialog(
             onDismissRequest = { descriptionAsset = null },
-            title = { Text("图片索引描述") },
+            title = { Text("查看索引") },
             text = {
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                     Text(asset.userLabel ?: asset.displayName, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(10.dp))
-                    Text("画面描述", fontWeight = FontWeight.Medium)
-                    Text(asset.visualDescription.ifBlank { "尚未建立画面描述索引。" })
-                    if (asset.imageDescription.isNotBlank()) {
+                    val sections = listOf(
+                        "画面描述" to asset.visualDescription,
+                        "图片文字（OCR）" to asset.imageDescription,
+                        "正文或转写" to asset.searchableText,
+                    ).filter { it.second.isNotBlank() }
+                    if (sections.isEmpty()) Text("这条资源暂无可显示的索引内容。")
+                    sections.forEach { (label, value) ->
+                        Text(label, fontWeight = FontWeight.Medium)
+                        Text(value)
                         Spacer(Modifier.height(10.dp))
-                        Text("图片文字（OCR）", fontWeight = FontWeight.Medium)
-                        Text(asset.imageDescription)
                     }
                 }
             },
@@ -1578,8 +1595,8 @@ private fun AssistantScreen(
                                                 modifier = Modifier.padding(top = 5.dp),
                                             )
                                         }
-                                        message.assets.forEach { asset ->
-                                            ChatResourceResultTile(asset) { showAssetPreview(asset, message.assets, "本轮匹配") }
+                                        message.assets.forEachIndexed { index, asset ->
+                                            ChatResourceResultTile(asset, index + 1, onIndex = { descriptionAsset = asset }) { showAssetPreview(asset, message.assets, "本轮匹配") }
                                         }
                                     }
                                 }
@@ -1744,7 +1761,7 @@ private fun AssistantScreen(
                         if (searchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
                         } else items(searchResults, key = { it.id }) { file ->
-                            SearchResultRow(file) { showAssetPreview(file, searchResults, "搜索结果") }
+                            SearchResultRow(file, globalIndexSnippets[file.id], onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
                     }
                 }
@@ -2513,7 +2530,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
 }
 
 @Composable
-private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
+private fun ChatResourceResultTile(asset: Asset, rank: Int, onIndex: () -> Unit, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -2525,21 +2542,26 @@ private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(asset.userLabel ?: asset.displayName, maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                Text("$rank. ${asset.userLabel ?: asset.displayName}", maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 Text("${categoryLabel(asset.category)} · ${asset.sourceFolder ?: "资源库"}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val preview = asset.visualDescription.ifBlank { asset.imageDescription.ifBlank { asset.searchableText } }
                     .replace(Regex("\\s+"), " ").take(96)
                 if (preview.isNotBlank()) Text(preview, maxLines = 2, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onIndex) { Text("查看索引") }
             }
         }
     }
 }
 
 @Composable
-private fun SearchResultRow(asset: Asset, onClick: () -> Unit) {
+private fun SearchResultRow(asset: Asset, snippet: String?, onIndex: () -> Unit, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(asset.userLabel ?: asset.displayName, maxLines = 2) },
-        supportingContent = { Text(asset.sourceFolder ?: categoryLabel(asset.category), maxLines = 1) },
+        supportingContent = {
+            val detail = snippet?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, "")
+            Text(detail.ifBlank { asset.sourceFolder ?: categoryLabel(asset.category) }, maxLines = 2)
+        },
+        trailingContent = { TextButton(onClick = onIndex) { Text("查看索引") } },
         leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
         modifier = Modifier.clickable(onClick = onClick),
     )
