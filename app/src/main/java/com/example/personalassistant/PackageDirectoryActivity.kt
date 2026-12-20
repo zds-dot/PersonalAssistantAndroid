@@ -67,7 +67,7 @@ internal fun packagePlatformForUrl(url: String): String? {
         host == "twitter.com" || host.endsWith(".twitter.com") || host == "x.com" || host.endsWith(".x.com") -> "X / Twitter"
         host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "YouTube"
         host == "onedrive.live.com" || host.endsWith(".onedrive.live.com") || host == "1drv.ms" -> "OneDrive"
-        else -> "其他平台"
+        else -> host.removePrefix("www.").removePrefix("m.").removePrefix("mobile.")
     }
 }
 
@@ -89,7 +89,7 @@ internal class PackageDirectory(private val context: Context) {
     }
 
     suspend fun classify(project: PackageProject): PackageProject = withContext(Dispatchers.IO) {
-        if (project.platform != null) return@withContext project
+        if (project.platform != null && project.platform != "其他平台") return@withContext project
         val source = runCatching {
             val pages = JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
             (0 until pages.length()).asSequence().mapNotNull { pages.optJSONArray(it) }
@@ -215,7 +215,8 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
     val platforms = projects.mapNotNull { it.platform }.distinct().sorted()
-    val classifiedCount = projects.count { it.platform != null }
+    val pendingClassificationCount = projects.count { it.platform == null || it.platform == "其他平台" }
+    val classifiedCount = projects.size - pendingClassificationCount
     val classificationPercent = if (projects.isEmpty()) 100 else classifiedCount * 100 / projects.size
     val scope = rememberCoroutineScope()
     val visibleFolders = if (currentPlatform == null) folders.filter { it.parentId == currentFolderId } else emptyList()
@@ -313,10 +314,10 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                         Text("删除")
                     }
                 } else {
-                    TextButton(enabled = !classifying && classifiedCount < projects.size, onClick = {
+                    TextButton(enabled = !classifying && pendingClassificationCount > 0, onClick = {
                         scope.launch {
                             classifying = true
-                            val todo = projects.filter { it.platform == null }
+                            val todo = projects.filter { it.platform == null || it.platform == "其他平台" }
                             todo.forEach { project ->
                                 val result = directory.classify(project)
                                 projects = projects.map { if (it.id == project.id) result else it }
