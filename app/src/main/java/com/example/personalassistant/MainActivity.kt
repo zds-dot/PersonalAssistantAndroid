@@ -1652,7 +1652,7 @@ private fun AssistantScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (!showTrash) {
                     Box {
-                        TextButton(onClick = { indexFilterMenu = true }) { Text("索引：${indexFilterTitle(indexFilter)}") }
+                        LibraryAction("索引：${indexFilterTitle(indexFilter)}", onClick = { indexFilterMenu = true })
                         DropdownMenu(expanded = indexFilterMenu, onDismissRequest = { indexFilterMenu = false }) {
                         listOf("all" to "全部", "indexed" to "全索引", "partial" to "半索引", "unindexed" to "未索引").forEach { (value, title) ->
                                 DropdownMenuItem(text = { Text(if (indexFilter == value) "✓ $title" else title) }, onClick = {
@@ -1665,7 +1665,7 @@ private fun AssistantScreen(
                     }
                 }
                 Box {
-                    TextButton(onClick = { sorting = true }) { Text("排序 · ${sort.label}") }
+                    LibraryAction("排序 · ${sort.label}", onClick = { sorting = true })
                     DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
                         BrowseSort.entries.forEach { option ->
                             DropdownMenuItem(text = { Text(option.label) }, onClick = { sort = option; sorting = false })
@@ -1674,7 +1674,7 @@ private fun AssistantScreen(
                 }
             }
                     Box {
-                        TextButton(onClick = { densityMenu = true }) { Text("大小：${densityNames[densityLevel]}") }
+                        LibraryAction("大小：${densityNames[densityLevel]}", onClick = { densityMenu = true })
                         DropdownMenu(expanded = densityMenu, onDismissRequest = { densityMenu = false }) {
                             densityNames.forEachIndexed { index, name ->
                                 DropdownMenuItem(text = { Text(name) }, onClick = {
@@ -1805,20 +1805,12 @@ private fun AssistantScreen(
                 ) {
                     item {
                         Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().cyberPanelDetail().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.FolderOpen, null)
-                                Text("打包库", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-                                Text("›")
-                            }
+                            LibraryCategoryRow(Icons.Default.FolderOpen, "打包库")
                         }
                     }
                     items(categories) { category ->
                         Card(onClick = { selected = category; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().cyberPanelDetail().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
-                                Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-                                Text("›")
-                            }
+                            LibraryCategoryRow(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, category?.label() ?: "全部资源")
                         }
                     }
                 }

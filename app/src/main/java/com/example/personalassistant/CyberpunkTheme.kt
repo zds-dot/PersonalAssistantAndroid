@@ -121,7 +121,7 @@ fun isWarmVisualTheme() = MaterialTheme.colorScheme.background.luminance() > .5f
 
 @Composable
 fun visualPanelShape(cut: Dp = 12.dp) = if (isWarmVisualTheme()) {
-    RoundedCornerShape(20.dp)
+    RoundedCornerShape(14.dp)
 } else {
     androidx.compose.foundation.shape.CutCornerShape(cut)
 }
@@ -302,12 +302,15 @@ internal fun Modifier.cyberPanelDetail(): Modifier {
 }
 
 @Composable
-fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, pressedElevation = 12.dp)
+fun cyberGlassElevation() = CardDefaults.cardElevation(
+    defaultElevation = if (isWarmVisualTheme()) 2.dp else 5.dp,
+    pressedElevation = 1.dp,
+)
 
 @Composable
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
-    if (isWarmVisualTheme()) listOf(Color(0xFFFFB832), Color(0xFFFFB515), Color(0xFFFFE078), Color(0xFFFFD45A))
-    else listOf(Color(0xFF36E7FF), Color(0xCC74E9FC), Color(0xCCA987FF), Color(0xFFFF43D0)),
+    if (isWarmVisualTheme()) listOf(Color(0x80FFBA39), Color(0x40FFCC65), Color(0x80FFCE61))
+    else listOf(Color(0xAA73E9FA), Color(0x52688BC2), Color(0x997EB9E9), Color(0xAAF384D9)),
 ))
 
 @Composable
@@ -366,5 +369,45 @@ fun ThemeStyleSwitch(redTheme: Boolean, onThemeChange: (Boolean) -> Unit) {
                 androidx.compose.material3.Text("白", color = if (redTheme) trackColor else Color(0xFFFFE9DD), fontWeight = FontWeight.Bold)
             }
         }
+    }
+}
+
+@Composable
+internal fun LibraryAction(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    val warm = isWarmVisualTheme()
+    val scheme = MaterialTheme.colorScheme
+    androidx.compose.material3.OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = visualPanelShape(7.dp),
+        border = BorderStroke(1.dp, scheme.outline.copy(alpha = if (enabled) .65f else .26f)),
+        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+            containerColor = if (warm) scheme.secondaryContainer else scheme.surface,
+            contentColor = if (warm) scheme.onSecondaryContainer else scheme.onSurface,
+        ),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    ) { androidx.compose.material3.Text(label, style = MaterialTheme.typography.labelMedium) }
+}
+
+@Composable
+internal fun LibraryCategoryRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String) {
+    val warm = isWarmVisualTheme()
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().cyberPanelDetail().padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.material3.Surface(
+            shape = visualPanelShape(6.dp),
+            color = if (warm) scheme.secondaryContainer else Color(0xFF244862),
+            contentColor = if (warm) scheme.onSecondaryContainer else Color(0xFF9DF1FF),
+        ) {
+            androidx.compose.material3.Icon(icon, null, Modifier.padding(8.dp).size(20.dp))
+        }
+        androidx.compose.material3.Text(
+            title, Modifier.weight(1f).padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+        )
+        androidx.compose.material3.Text("›", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium)
     }
 }
