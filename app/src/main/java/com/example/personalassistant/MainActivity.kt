@@ -1491,7 +1491,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     }
                 }
             }
-            Card(shape = RoundedCornerShape(22.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Card(shape = RoundedCornerShape(22.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     if (searchHistoryInChat) {
                         val hits = searchChatHistory(chatMessages, query.trim())
@@ -1758,7 +1758,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     item {
-                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.FolderOpen, null)
                                 Text("打包库", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1767,7 +1767,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; navigateTo("browse") }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; navigateTo("browse") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
                                 Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1800,7 +1800,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     items(folders) { (folder, files) ->
-                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding((4 + densityLevel * 2).dp), verticalArrangement = Arrangement.spacedBy(densityLevel.dp)) {
                                 Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size((14 + densityLevel * 3).dp))
                                 Text(folderLabel(folder).substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
@@ -2479,7 +2479,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
         }
         return
     }
-    Card(shape = RoundedCornerShape(16.dp), modifier = tileModifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+    Card(shape = androidx.compose.foundation.shape.CutCornerShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
@@ -2504,9 +2504,9 @@ private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFFF7F8F7)),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFE4E7E4)),
-        shape = RoundedCornerShape(12.dp),
+        colors = cyberGlassColors(),
+        border = cyberNeonBorder(),
+        shape = androidx.compose.foundation.shape.CutCornerShape(8.dp),
     ) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))
