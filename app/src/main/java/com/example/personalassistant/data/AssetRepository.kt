@@ -140,12 +140,12 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     }
     suspend fun updateCategory(ids: List<Long>, category: AssetCategory) = dao.updateCategory(ids, category.name)
 
-    suspend fun searchByMetadata(query: String, categoryOverride: String? = null): List<Asset> = withContext(Dispatchers.IO) {
+    suspend fun searchByMetadata(query: String, categoryOverride: String? = null, inferCategory: Boolean = true): List<Asset> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().lowercase().filter { it.isLetterOrDigit() || it in "._-" }
         if (cleaned.isBlank()) return@withContext emptyList()
         val videoIntent = listOf("视频", "录像", "短片").any(cleaned::contains)
         val imageIntent = !videoIntent && listOf("图片", "照片", "婚纱", "新娘", "截图", "相册", "自拍", "风景").any(cleaned::contains)
-        val category = categoryOverride ?: if (imageIntent) AssetCategory.IMAGE.name else null
+        val category = categoryOverride ?: if (inferCategory && imageIntent) AssetCategory.IMAGE.name else null
         val stopWords = setOf("这个", "那个", "一些", "什么", "帮我", "找一", "找下", "一下", "里面", "之前", "记得", "好像", "内容", "文章", "资料")
         val terms = if (cleaned.any { it.code in 0x3400..0x9FFF }) {
             (if (cleaned.length == 1) listOf(cleaned) else cleaned.windowed(2, 1).distinct())
@@ -160,7 +160,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             }
         }.distinct()
         val matches = linkedMapOf<Long, Asset>()
-        if (cleaned.length >= 2) dao.searchByMetadataTerm(cleaned.take(40), category).forEach { matches[it.id] = it }
+        dao.searchByMetadataTerm(query.trim(), category).forEach { matches[it.id] = it }
         visionTerms.forEach { term -> dao.searchByMetadataTerm(term, category).forEach { matches[it.id] = it } }
         matches.values.map { asset ->
             val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()

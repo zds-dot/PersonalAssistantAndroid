@@ -92,7 +92,39 @@ internal fun packageLinkKey(url: String): String? = runCatching {
         .encodedPath(uri.encodedPath.orEmpty().ifEmpty { "/" }).build().toString()
 }.getOrNull()
 
+internal data class PackageSearchHit(val project: PackageProject, val snippet: String)
+
 internal class PackageDirectory(private val context: Context) {
+    suspend fun searchContent(query: String, terms: Set<String>, textOnly: Boolean): List<PackageSearchHit> = withContext(Dispatchers.IO) {
+        read().mapNotNull { project ->
+            val fields = mutableListOf(project.name)
+            if (!textOnly) fields.addAll(listOfNotNull(project.platform, project.sourceUrl))
+            val pages = runCatching {
+                JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
+            }.getOrElse { JSONArray() }
+            for (pageIndex in 0 until pages.length()) {
+                val page = pages.optJSONArray(pageIndex) ?: continue
+                for (index in 0 until page.length()) {
+                    val card = page.optJSONObject(index) ?: continue
+                    val kind = card.optString("kind")
+                    if (kind == "text" || !textOnly && kind == "link") fields.add(card.optString("value"))
+                    listOf("searchableText", "visualDescription", "imageDescription", "visionLabels").forEach { key ->
+                        if (!textOnly || kind == "text") fields.add(card.optString(key))
+                    }
+                }
+            }
+            val scored = fields.map { field ->
+                field to (if (field.contains(query, ignoreCase = true)) 1000 else terms.count { field.contains(it, ignoreCase = true) })
+            }
+            val (field, score) = scored.maxByOrNull { it.second } ?: return@mapNotNull null
+            if (score == 0) return@mapNotNull null
+            val offset = field.indexOf(query, ignoreCase = true).takeIf { it >= 0 }
+                ?: terms.asSequence().map { field.indexOf(it, ignoreCase = true) }.firstOrNull { it >= 0 } ?: 0
+            val start = (offset - 32).coerceAtLeast(0)
+            PackageSearchHit(project, field.substring(start).take(180)) to score
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
     private val preferences = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
     private val legacy = packageCanvasPreferences(context, LEGACY_PROJECT)
 

@@ -696,14 +696,20 @@ private fun AssistantScreen(
     val embeddingEngine = remember { OnnxEmbeddingEngine(context.applicationContext) }
     val semanticSearch = remember { SemanticSearchEngine(context.applicationContext, repository.semanticDao, embeddingEngine) }
     val embeddingInstalled = remember { EmbeddingModelInstaller.isInstalled(context) }
+    val packageDirectory = remember(context) { PackageDirectory(context) }
+    var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
     var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     LaunchedEffect(page, fileQuery, searchCategory, embeddingInstalled) {
         searchResults = emptyList()
         globalIndexSnippets = emptyMap()
+        packageSearchResults = emptyList()
         val query = fileQuery.trim()
         if (page == "search" && query.isNotEmpty()) {
             delay(160)
-            val lexical = repository.searchByMetadata(query, searchCategory?.name)
+            val lexical = repository.searchByMetadata(query, searchCategory?.name, inferCategory = false)
+            if (searchCategory == null || searchCategory == AssetCategory.TEXT) {
+                packageSearchResults = packageDirectory.searchContent(query, historySearchTerms(query), searchCategory == AssetCategory.TEXT)
+            }
             searchResults = lexical
             if (embeddingInstalled) {
                 val semantic = try {
@@ -1726,7 +1732,12 @@ private fun AssistantScreen(
                         }
                     }
                 }
-                val historyHits = remember(chatMessages, fileQuery) { searchChatHistory(chatMessages, fileQuery) }
+                val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) {
+                    sessions.flatMap { session ->
+                        val messages = if (session.id == activeSessionId) chatMessages else session.messages
+                        searchChatHistory(messages, fileQuery).map { index -> Triple(session, index, messages[index]) }
+                    }
+                }
                 if (fileQuery.isBlank()) {
                     Text("输入一次关键词，同时查聊天记录和资源库。资源类型筛选只影响资源库结果。", modifier = Modifier.padding(vertical = 12.dp))
                 } else {
@@ -1737,12 +1748,13 @@ private fun AssistantScreen(
                         }
                         if (historyHits.isEmpty()) {
                             item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else items(historyHits) { index ->
-                            val message = chatMessages[index]
+                        } else items(historyHits) { (session, index, message) ->
                             ListItem(
-                                headlineContent = { Text(if (message.fromUser) "你" else "助手", maxLines = 1) },
+                                headlineContent = { Text(session.title + if (message.fromUser) " · 你" else " · 助手", maxLines = 1) },
                                 supportingContent = { Text(message.text, maxLines = 4) },
                                 modifier = Modifier.clickable {
+                                    if (sending && session.id != activeSessionId) return@clickable
+                                    if (session.id != activeSessionId) selectChatSession(session)
                                     pendingChatJump = index
                                     pageBackStack = emptyList()
                                     page = "chat"
@@ -1752,23 +1764,33 @@ private fun AssistantScreen(
                         item {
                             HorizontalDivider(
                                 thickness = 1.dp,
-                                color = if (isWarmVisualTheme()) Color(0xFFE28A00) else Color(0x8836E7FF),
+                                color = Color(0xFFE4505B),
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
-                            Text("资源库 · ${searchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            Text("资源库和打包库 · ${searchResults.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                                 color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
-                        if (searchResults.isEmpty()) {
+                        if (searchResults.isEmpty() && packageSearchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
                         } else items(searchResults, key = { it.id }) { file ->
                             SearchResultRow(file, globalIndexSnippets[file.id], onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
+                        }
+                        items(packageSearchResults, key = { "package-${it.project.id}" }) { hit ->
+                            ListItem(
+                                headlineContent = { Text(hit.project.name, maxLines = 2) },
+                                overlineContent = { Text("打包库") },
+                                supportingContent = { Text(hit.snippet, maxLines = 3) },
+                                modifier = Modifier.clickable {
+                                    context.startActivity(Intent(context, PackageCanvasActivity::class.java)
+                                        .putExtra(PACKAGE_PROJECT_ID, hit.project.id))
+                                },
+                            )
                         }
                     }
                 }
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { fileQuery = ""; searchCategory = null; searchReturnPage = "library"; navigateTo("search") }) { Icon(Icons.Default.Search, "统一搜索聊天记录和资源库") }
                     IconButton(onClick = { navigateTo("trash") }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = ::startAllContentIndex, enabled = !scanning) {
