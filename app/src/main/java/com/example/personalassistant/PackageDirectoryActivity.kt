@@ -551,10 +551,37 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
 }
 
 @Composable
+private fun packageFolderColors() = CardDefaults.cardColors(
+    containerColor = if (isWarmVisualTheme()) Color(0xFFFFEDAE) else Color(0xFF12333C),
+    contentColor = MaterialTheme.colorScheme.onSurface,
+)
+
+@Composable
+private fun packageFolderBorder() = androidx.compose.foundation.BorderStroke(
+    2.dp, if (isWarmVisualTheme()) Color(0xFFF4AB27) else Color(0xFF4DDDC9),
+)
+
+@Composable
+private fun PackageFolderIcon() {
+    val warm = isWarmVisualTheme()
+    Surface(
+        color = if (warm) Color(0xFFFFCF56) else Color(0xFF21515B),
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Icon(
+            Icons.Default.FolderOpen,
+            contentDescription = "文件夹",
+            modifier = Modifier.padding(7.dp),
+            tint = if (warm) Color(0xFF252525) else Color(0xFF8AF8E8),
+        )
+    }
+}
+
+@Composable
 private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = packageFolderColors(), border = packageFolderBorder(), elevation = cyberGlassElevation()) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+            PackageFolderIcon()
             Text(platform, Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
             Text("$itemCount 项", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -563,9 +590,12 @@ private fun PlatformCategoryRow(platform: String, itemCount: Int, onOpen: () -> 
 
 @Composable
 private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen), colors = packageFolderColors(), border = packageFolderBorder(), elevation = cyberGlassElevation()) {
         Column(Modifier.padding(12.dp)) {
-            Text("平台 · $platform", style = MaterialTheme.typography.titleSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PackageFolderIcon()
+                Text("平台 · $platform", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleSmall)
+            }
             Spacer(Modifier.height(12.dp))
             Surface(Modifier.fillMaxWidth().height(56.dp), color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = MaterialTheme.shapes.small) {
@@ -578,13 +608,13 @@ private fun PlatformCategoryTile(platform: String, itemCount: Int, onOpen: () ->
 @Composable
 private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
+    Card(Modifier.fillMaxWidth(), colors = packageFolderColors(), border = packageFolderBorder(), elevation = cyberGlassElevation()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 64.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            PackageFolderIcon()
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(folder.name, style = MaterialTheme.typography.titleSmall)
-                Text("$itemCount 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("文件夹 · $itemCount 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             TextButton(onClick = onOpen) { Text("打开") }
             FolderMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
@@ -595,10 +625,10 @@ private fun PackageFolderRow(folder: PackageFolder, itemCount: Int, onOpen: () -
 @Composable
 private fun PackageFolderTile(folder: PackageFolder, itemCount: Int, onOpen: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
-    Card(Modifier.fillMaxWidth(), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
+    Card(Modifier.fillMaxWidth(), colors = packageFolderColors(), border = packageFolderBorder(), elevation = cyberGlassElevation()) {
         Column(Modifier.fillMaxWidth().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                PackageFolderIcon()
                 Text(folder.name, Modifier.weight(1f).padding(horizontal = 8.dp),
                     style = MaterialTheme.typography.titleSmall, maxLines = 1)
                 FolderMenu(menuOpen, { menuOpen = it }, onRename, onDelete)
@@ -606,7 +636,7 @@ private fun PackageFolderTile(folder: PackageFolder, itemCount: Int, onOpen: () 
             Spacer(Modifier.height(8.dp))
             Surface(Modifier.fillMaxWidth().height(76.dp), color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = MaterialTheme.shapes.small) {
-                Box(contentAlignment = Alignment.Center) { Text("$itemCount 项", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                Box(contentAlignment = Alignment.Center) { Text("文件夹 · $itemCount 项", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.End)) { Text("打开") }
         }
