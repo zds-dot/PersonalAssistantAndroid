@@ -17,6 +17,8 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
+import androidx.compose.ui.platform.ComposeView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.lifecycle.lifecycleScope
@@ -482,6 +484,26 @@ class PackageCanvasActivity : ComponentActivity() {
         updateMusicControls()
     }
 
+    private fun openVideoViewer(element: Element, direction: Int = 0) {
+        val videos = cards.flatten().filter { it.kind == "video" }
+        val current = videos.indexOfFirst { it === element }
+        if (current < 0) return
+        val start = (current + direction).coerceIn(0, videos.lastIndex)
+        stopMusic()
+        val dialog = ComponentDialog(this, android.R.style.Theme_Material_NoActionBar)
+        dialog.setContentView(ComposeView(this).apply {
+            setContent {
+                AppVisualTheme(isRedThemeEnabled(this@PackageCanvasActivity)) {
+                    PackageVideoViewer(videos.map { it.value }, start, dialog::dismiss) { locked ->
+                        dialog.setCancelable(!locked)
+                    }
+                }
+            }
+        })
+        dialog.show()
+        dialog.window?.setLayout(-1, -1)
+    }
+
     private fun video(element: Element): View = FrameLayout(this).apply {
         val player = object : VideoView(this@PackageCanvasActivity) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -489,35 +511,25 @@ class PackageCanvasActivity : ComponentActivity() {
             }
         }
         player.setVideoURI(Uri.parse(element.value))
+        player.setOnPreparedListener { it.isLooping = true }
         addView(player, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
-        val play = tool("▶").apply { contentDescription = "播放视频" }
-        addView(play, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        val seek = SeekBar(this@PackageCanvasActivity)
-        addView(seek, FrameLayout.LayoutParams(-1, dp(28), Gravity.BOTTOM))
-        play.setOnClickListener {
-            select(element)
-            if (player.isPlaying) { player.pause(); play.text = "▶" }
-            else { player.start(); play.text = "Ⅱ" }
+        val touchLayer = View(context).apply {
+            contentDescription = "打开视频播放器"
+            setOnClickListener { openVideoViewer(element) }
         }
-        player.setOnPreparedListener {
-            it.setVideoScalingMode(android.media.MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            seek.max = it.duration
-        }
-        player.setOnCompletionListener { play.text = "▶" }
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) player.seekTo(progress)
-            }
-            override fun onStartTrackingTouch(bar: SeekBar?) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar?) = Unit
-        })
-        seek.post(object : Runnable {
-            override fun run() {
-                if (!seek.isAttachedToWindow) return
-                if (player.isPlaying && !seek.isPressed) seek.progress = player.currentPosition
-                seek.postDelayed(this, 250)
+        val gestures = android.view.GestureDetector(context, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(event: MotionEvent): Boolean = true
+            override fun onSingleTapUp(event: MotionEvent): Boolean = touchLayer.performClick()
+            override fun onFling(first: MotionEvent?, last: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (first == null) return false
+                val dy = last.y - first.y
+                if (abs(dy) < dp(28) || abs(dy) <= abs(last.x - first.x)) return false
+                openVideoViewer(element, if (dy < 0) 1 else -1)
+                return true
             }
         })
+        touchLayer.setOnTouchListener { _, event -> gestures.onTouchEvent(event); true }
+        addView(touchLayer, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun fitText(editor: EditText) {

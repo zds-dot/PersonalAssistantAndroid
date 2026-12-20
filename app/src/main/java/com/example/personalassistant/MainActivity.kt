@@ -3191,6 +3191,40 @@ private fun VideoPreview(uri: String, modifier: Modifier = Modifier.fillMaxWidth
     DisposableEffect(uri) { onDispose { videoView?.stopPlayback() } }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun PackageVideoViewer(videos: List<String>, start: Int, close: () -> Unit, setLocked: (Boolean) -> Unit) {
+    val pager = rememberPagerState(initialPage = start) { videos.size }
+    var visible by remember(pager.currentPage) { mutableStateOf(false) }
+    var locked by remember(pager.currentPage) { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        VerticalPager(state = pager, userScrollEnabled = !locked, modifier = Modifier.fillMaxSize()) { index ->
+            FullScreenVideoPreview(
+                uri = videos[index], shouldPlay = pager.currentPage == index,
+                title = "视频 ${index + 1} / ${videos.size}",
+                zoomState = remember(index) { ImageZoomState() },
+                playbackMode = PlaybackMode.SINGLE_REPEAT, onPlaybackModeChange = {}, onPlaybackComplete = {},
+                clearScreen = !visible || pager.currentPage != index, locked = locked,
+                onScreenTap = { if (pager.currentPage == index) visible = !visible }, fixedLoop = true,
+            )
+        }
+        if (visible) {
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()
+                    .background(Color.Black.copy(alpha = .65f)).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (!locked) TextButton(onClick = close) { Text("关闭", color = Color.White) }
+                TextButton(onClick = {
+                    locked = !locked
+                    visible = !locked
+                    setLocked(locked)
+                }) { Text(if (locked) "解锁" else "锁定", color = Color.White) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FullScreenVideoPreview(
     uri: String,
@@ -3204,6 +3238,7 @@ private fun FullScreenVideoPreview(
     clearScreen: Boolean,
     locked: Boolean,
     onScreenTap: () -> Unit,
+    fixedLoop: Boolean = false,
 ) {
     val latestOnScreenTap by rememberUpdatedState(onScreenTap)
     val context = LocalContext.current
@@ -3421,7 +3456,7 @@ private fun FullScreenVideoPreview(
                             }
                         }
                     }
-                    Box {
+                    if (!fixedLoop) Box {
                         TextButton(onClick = { showModeMenu = true }) { Text(playbackMode.label, color = Color.White) }
                         DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
                             PlaybackMode.entries.forEach { mode ->
