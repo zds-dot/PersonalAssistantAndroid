@@ -562,7 +562,7 @@ class PackageCanvasActivity : ComponentActivity() {
             val frame = canvas.getChildAt(index) as FrameLayout
             while (frame.childCount > 1) frame.removeViewAt(frame.childCount - 1)
             val active = frame.tag === element
-            frame.background = if (element.kind == "link" && !redThemeEnabled() && !active) null
+            frame.background = if ((frame.tag as? Element)?.kind == "link" && !redThemeEnabled() && !active) null
             else border(Color.TRANSPARENT, if (active) secondaryAccentColor() else accentColor(), if (active) 2 else 1)
             if (active) addHandles(frame, element)
         }
