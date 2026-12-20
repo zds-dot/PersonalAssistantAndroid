@@ -311,7 +311,8 @@ class PackageCanvasActivity : ComponentActivity() {
                 }
                 "link" -> TextView(this).apply {
                     text = element.value
-                    setTextColor(accentColor())
+                    setTextColor(if (redThemeEnabled()) 0xff252525.toInt() else 0xffddf8ff.toInt())
+                    setBackgroundColor(if (redThemeEnabled()) 0xfffff4d4.toInt() else 0xff172a43.toInt())
                     setPadding(dp(8), dp(3), dp(8), dp(3))
                     gravity = Gravity.CENTER_VERTICAL
                     maxLines = 3
@@ -866,19 +867,19 @@ class PackageCanvasActivity : ComponentActivity() {
     }
 
     private fun cyberCanvasBackground() = LayerDrawable(arrayOf(
-        GradientDrawable(GradientDrawable.Orientation.TL_BR, if (redThemeEnabled())
-            intArrayOf(0xeefdf8f1.toInt(), 0xeef9eee5.toInt(), 0xeefcf5ec.toInt())
-        else intArrayOf(0xff283750.toInt(), 0xff303d59.toInt(), 0xff393552.toInt())).apply {
-            cornerRadius = dp(12).toFloat()
-        },
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, if (redThemeEnabled())
             intArrayOf(0xffFFB528.toInt(), 0xffffb515.toInt(), 0xffffdf68.toInt())
         else intArrayOf(0xff36e7ff.toInt(), 0xff9565ff.toInt(), 0xffff43d0.toInt())).apply {
             cornerRadius = dp(12).toFloat()
         },
+        GradientDrawable(GradientDrawable.Orientation.TL_BR, if (redThemeEnabled())
+            intArrayOf(0xeefdf8f1.toInt(), 0xeef9eee5.toInt(), 0xeefcf5ec.toInt())
+        else intArrayOf(0xff283750.toInt(), 0xff303d59.toInt(), 0xff393552.toInt())).apply {
+            cornerRadius = dp(12).toFloat()
+        },
     )).apply {
         val inset = dp(2)
-        setLayerInset(0, inset, inset, inset, inset)
+        setLayerInset(1, inset, inset, inset, inset)
     }
 
     private fun redThemeEnabled() = isRedThemeEnabled(this)

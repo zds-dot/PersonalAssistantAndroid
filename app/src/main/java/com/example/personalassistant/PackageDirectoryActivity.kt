@@ -804,9 +804,16 @@ private fun PreviewCell(label: String, modifier: Modifier = Modifier, kind: Stri
                 }
             } else if (kind == "link" && sourceValue.isNotBlank()) {
                 val host = Uri.parse(sourceValue).host?.removePrefix("www.") ?: sourceValue
-                Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 3.dp), verticalArrangement = Arrangement.Center) {
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                    Text(host, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1,
+                val warm = isWarmVisualTheme()
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(if (warm) Color(0xFFFFF4D4) else Color(0xFF172A43))
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(host, style = MaterialTheme.typography.labelMedium,
+                        color = if (warm) Color(0xFF252525) else Color(0xFFDDF8FF),
+                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             } else {
