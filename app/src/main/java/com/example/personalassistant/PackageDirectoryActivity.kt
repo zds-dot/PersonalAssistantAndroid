@@ -55,14 +55,19 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
         Context.MODE_PRIVATE,
     )
 
+internal const val PACKAGE_OTHER = "其他"
+internal const val PACKAGE_SELF_CREATED = "自建"
+
 internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null)
+private fun PackageProject.displayPlatform() = if (platform == "无来源链接") PACKAGE_OTHER else platform
+
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
 internal fun packagePlatformForUrl(url: String): String? {
     val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
     if (host.isBlank()) return null
     return when {
-        host.contains("douyin.com") || host.contains("iesdouyin.com") -> "抖音"
+        host == "douyin.com" || host.endsWith(".douyin.com") || host == "iesdouyin.com" || host.endsWith(".iesdouyin.com") -> "抖音"
         host == "bilibili.com" || host.endsWith(".bilibili.com") || host == "b23.tv" -> "哔哩哔哩"
         host == "zhihu.com" || host.endsWith(".zhihu.com") -> "知乎"
         host == "weibo.com" || host.endsWith(".weibo.com") -> "微博"
@@ -98,7 +103,7 @@ internal class PackageDirectory(private val context: Context) {
                 .flatMap { page -> (0 until page.length()).asSequence().mapNotNull { page.optJSONObject(it) } }
                 .firstOrNull { it.optString("kind") == "link" }?.optString("value")
         }.getOrNull()
-        project.copy(platform = source?.let(::packagePlatformForUrl) ?: "无来源链接")
+        project.copy(platform = source?.let(::packagePlatformForUrl) ?: PACKAGE_OTHER)
     }
 
     fun readFolders(): List<PackageFolder> {
@@ -217,13 +222,14 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var classifying by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
-    val platforms = projects.mapNotNull { it.platform }.distinct().sorted()
+    val platforms = (projects.mapNotNull { it.platform }.filterNot { it in setOf(PACKAGE_OTHER, PACKAGE_SELF_CREATED, "无来源链接") }.distinct().sorted()
+        + listOf(PACKAGE_OTHER, PACKAGE_SELF_CREATED))
     val pendingClassificationCount = projects.count { it.platform == null || it.platform == "其他平台" }
     val classifiedCount = projects.size - pendingClassificationCount
     val classificationPercent = if (projects.isEmpty()) 100 else classifiedCount * 100 / projects.size
     val scope = rememberCoroutineScope()
     val visibleFolders = if (currentPlatform == null) folders.filter { it.parentId == currentFolderId } else emptyList()
-    val visibleProjects = if (currentPlatform != null) projects.filter { it.platform == currentPlatform }
+    val visibleProjects = if (currentPlatform != null) projects.filter { it.displayPlatform() == currentPlatform }
         else projects.filter { it.folderId == currentFolderId }
     val currentFolder = folders.firstOrNull { it.id == currentFolderId }
     val grid = rememberLazyGridState()
@@ -323,7 +329,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                             val todo = projects.filter { it.platform == null || it.platform == "其他平台" }
                             todo.forEach { project ->
                                 val result = directory.classify(project)
-                                projects = projects.map { if (it.id == project.id) result else it }
+                                projects = projects.map { if (it.id == project.id) it.copy(platform = result.platform) else it }
                                 directory.save(projects)
                             }
                             classifying = false
@@ -349,7 +355,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 ) {
                     if (currentFolderId == null && currentPlatform == null && platforms.isNotEmpty()) {
                         gridItems(platforms, key = { "platform-$it" }) { platform ->
-                            PlatformCategoryTile(platform, projects.count { it.platform == platform },
+                            PlatformCategoryTile(platform, projects.count { it.displayPlatform() == platform },
                                 onOpen = { currentPlatform = platform })
                         }
                         item(span = { GridItemSpan(maxLineSpan) }, key = "platform-divider") {
@@ -381,7 +387,7 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 ) {
                     if (currentFolderId == null && currentPlatform == null && platforms.isNotEmpty()) {
                         items(platforms, key = { "platform-$it" }) { platform ->
-                            PlatformCategoryRow(platform, projects.count { it.platform == platform },
+                            PlatformCategoryRow(platform, projects.count { it.displayPlatform() == platform },
                                 onOpen = { currentPlatform = platform })
                         }
                         item(key = "platform-divider") {
@@ -449,7 +455,8 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {
                     val project = PackageProject(if (creating) UUID.randomUUID().toString() else id, name.trim(),
-                        if (creating) currentFolderId else projects.firstOrNull { it.id == id }?.folderId)
+                        if (creating) currentFolderId else projects.firstOrNull { it.id == id }?.folderId,
+                        if (creating) PACKAGE_SELF_CREATED else projects.firstOrNull { it.id == id }?.platform)
                     projects = if (creating) projects + project else projects.map { if (it.id == id) project else it }
                     directory.save(projects)
                     editing = null
