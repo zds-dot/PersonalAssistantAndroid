@@ -709,23 +709,12 @@ private fun AssistantScreen(
             delay(160)
             val lexical = repository.searchGlobalText(query, searchCategory?.name)
             if (searchCategory == null || searchCategory == AssetCategory.TEXT) {
-                packageSearchResults = packageDirectory.searchContent(query, historySearchTerms(query), searchCategory == AssetCategory.TEXT)
+                packageSearchResults = packageDirectory.searchContent(query, searchCategory == AssetCategory.TEXT)
             }
             val literalSnippets = repository.semanticDao.matchingIndexText(query, searchCategory?.name)
                 .distinctBy { it.assetId }.associate { it.assetId to it.text }
             globalIndexSnippets = literalSnippets
             searchResults = lexical
-            if (embeddingInstalled) {
-                val semantic = try {
-                    semanticSearch.searchMany(listOf(query), 30, searchCategory?.name)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                globalIndexSnippets = semantic.associate { it.asset.id to it.chunkText } + literalSnippets
-                searchResults = (semantic.sortedByDescending { it.score }.map { it.asset } + lexical).distinctBy { it.id }
-            }
         }
     }
     var indexFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
@@ -1739,10 +1728,33 @@ private fun AssistantScreen(
                 val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) {
                     sessions.flatMap { session ->
                         val messages = if (session.id == activeSessionId) chatMessages else session.messages
-                        searchChatHistory(messages, fileQuery, limit = messages.size).map { index -> Triple(session, index, messages[index]) }
+                        messages.flatMapIndexed { index, message ->
+                            literalSearchExcerpts(message.text, fileQuery).map { Triple(session, index, it) to message.fromUser }
+                        }
                     }
                 }
-                val resultCount = historyHits.size + searchResults.size + packageSearchResults.size
+                val assetHits = remember(searchResults, globalIndexSnippets, fileQuery) {
+                    searchResults.flatMap { asset ->
+                        val fields = listOf(
+                            "名称" to asset.displayName,
+                            "名称" to asset.userLabel.orEmpty(),
+                            "备注" to asset.note,
+                            "来源文件夹" to asset.sourceFolder.orEmpty(),
+                            "画面描述" to asset.visualDescription,
+                            "OCR 文字" to asset.imageDescription,
+                            "标签" to asset.visionLabels,
+                            "正文或转写" to asset.searchableText,
+                        ).distinctBy { it.second }
+                        val hits = fields.flatMap { (label, text) ->
+                            literalSearchExcerpts(text, fileQuery).map { Triple(asset, label, it) }
+                        }
+                        hits.ifEmpty {
+                            literalSearchExcerpts(globalIndexSnippets[asset.id].orEmpty(), fileQuery)
+                                .map { Triple(asset, "索引片段", it) }
+                        }
+                    }
+                }
+                val resultCount = historyHits.size + assetHits.size + packageSearchResults.size
                 val resultsList = rememberLazyListState()
                 var selectedMatch by remember(fileQuery, searchCategory) { mutableIntStateOf(0) }
                 val currentMatch = selectedMatch.coerceIn(0, (resultCount - 1).coerceAtLeast(0))
@@ -1757,7 +1769,7 @@ private fun AssistantScreen(
                     Text("输入一次关键词，同时查聊天记录和资源库。资源类型筛选只影响资源库结果。", modifier = Modifier.padding(vertical = 12.dp))
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("第 ${if (resultCount == 0) 0 else currentMatch + 1} 条 / 共 $resultCount 条", modifier = Modifier.weight(1f))
+                        Text("第 ${if (resultCount == 0) 0 else currentMatch + 1} 处 / 共 $resultCount 处", modifier = Modifier.weight(1f))
                         TextButton(onClick = { moveMatch(-1) }, enabled = resultCount > 0,
                             modifier = Modifier.semantics { contentDescription = "上一条结果" }) { Text("↑") }
                         TextButton(onClick = { moveMatch(1) }, enabled = resultCount > 0,
@@ -1770,10 +1782,11 @@ private fun AssistantScreen(
                         }
                         if (historyHits.isEmpty()) {
                             item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else itemsIndexed(historyHits) { matchIndex, (session, index, message) ->
+                        } else itemsIndexed(historyHits) { matchIndex, (hit, fromUser) ->
+                            val (session, index, snippet) = hit
                             ListItem(
-                                headlineContent = { Text(session.title + if (message.fromUser) " · 你" else " · 助手", maxLines = 1) },
-                                supportingContent = { Text(highlightSearch(searchExcerpt(message.text, fileQuery), fileQuery, matchIndex == currentMatch), maxLines = 4) },
+                                headlineContent = { Text(session.title + if (fromUser) " · 你" else " · 助手", maxLines = 1) },
+                                supportingContent = { Text(highlightSearch(snippet, fileQuery, matchIndex == currentMatch), maxLines = 4) },
                                 modifier = Modifier.clickable {
                                     if (sending && session.id != activeSessionId) return@clickable
                                     if (session.id != activeSessionId) selectChatSession(session)
@@ -1789,16 +1802,16 @@ private fun AssistantScreen(
                                 color = Color(0xFFE4505B),
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
-                            Text("资源库和打包库 · ${searchResults.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            Text("资源库和打包库 · ${assetHits.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                                 color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
-                        if (searchResults.isEmpty() && packageSearchResults.isEmpty()) {
+                        if (assetHits.isEmpty() && packageSearchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else itemsIndexed(searchResults, key = { _, it -> it.id }) { matchIndex, file ->
-                            SearchResultRow(file, globalIndexSnippets[file.id], fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
+                        } else itemsIndexed(assetHits) { matchIndex, (file, label, snippet) ->
+                            SearchResultRow(file, label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
-                        itemsIndexed(packageSearchResults, key = { _, it -> "package-${it.project.id}" }) { matchIndex, hit ->
-                            val current = historyHits.size + searchResults.size + matchIndex == currentMatch
+                        itemsIndexed(packageSearchResults) { matchIndex, hit ->
+                            val current = historyHits.size + assetHits.size + matchIndex == currentMatch
                             ListItem(
                                 headlineContent = { Text(highlightSearch(hit.project.name, fileQuery, current), maxLines = 2) },
                                 overlineContent = { Text("打包库") },
@@ -2605,12 +2618,16 @@ private fun ChatResourceResultTile(asset: Asset, rank: Int, onIndex: () -> Unit,
     }
 }
 
-private fun searchExcerpt(text: String, query: String): String {
-    val match = text.indexOf(query.trim(), ignoreCase = true).takeIf { it >= 0 }
-        ?: historySearchTerms(query).map { text.indexOf(it, ignoreCase = true) }.filter { it >= 0 }.minOrNull()
-        ?: 0
-    val start = (match - 32).coerceAtLeast(0)
-    return (if (start > 0) "…" else "") + text.drop(start).take(220)
+internal fun literalSearchExcerpts(text: String, query: String): List<String> {
+    val term = query.trim()
+    if (term.isEmpty()) return emptyList()
+    val matches = Regex(Regex.escape(term), RegexOption.IGNORE_CASE).findAll(text).toList()
+    return matches.mapIndexed { index, match ->
+        val start = maxOf(0, match.range.first - 26, (matches.getOrNull(index - 1)?.range?.last ?: -1) + 1)
+        val end = minOf(text.length, match.range.last + 51, matches.getOrNull(index + 1)?.range?.first ?: text.length)
+        (if (start > 0) "…" else "") + text.substring(start, end).replace(Regex("\\s+"), " ") +
+            (if (end < text.length) "…" else "")
+    }
 }
 
 private fun highlightSearch(text: String, query: String, current: Boolean): androidx.compose.ui.text.AnnotatedString {
@@ -2631,32 +2648,13 @@ private fun highlightSearch(text: String, query: String, current: Boolean): andr
 }
 
 @Composable
-private fun SearchResultRow(asset: Asset, snippet: String?, query: String, current: Boolean, onIndex: () -> Unit, onClick: () -> Unit) {
+private fun SearchResultRow(asset: Asset, label: String, snippet: String, query: String, current: Boolean, onIndex: () -> Unit, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
-            val indexFields = listOf(
-                "画面描述" to asset.visualDescription,
-                "OCR 文字" to asset.imageDescription,
-                "索引标签" to asset.visionLabels,
-                "正文或转写" to asset.searchableText,
-                "索引片段" to snippet.orEmpty(),
-            )
-            val indexed = indexFields.firstOrNull { it.second.contains(query.trim(), ignoreCase = true) }
-                ?: ("索引片段" to snippet.orEmpty()).takeIf { it.second.isNotBlank() }
-                ?: indexFields.firstOrNull { it.second.isNotBlank() }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val metadata = listOfNotNull(asset.displayName, asset.note, asset.sourceFolder)
-                    .firstOrNull { it.contains(query.trim(), ignoreCase = true) }
-                if (metadata != null && metadata != (asset.userLabel ?: asset.displayName)) {
-                    Text(highlightSearch(searchExcerpt(metadata, query), query, current), maxLines = 2)
-                }
-                if (indexed != null) {
-                    Text(indexed.first, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                    Text(highlightSearch(searchExcerpt(indexed.second, query), query, current), maxLines = if (current) 6 else 3)
-                } else if (metadata == null) {
-                    Text(asset.sourceFolder ?: categoryLabel(asset.category), maxLines = 2)
-                }
+                Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                Text(highlightSearch(snippet, query, current), maxLines = if (current) 6 else 4)
             }
         },
         trailingContent = { TextButton(onClick = onIndex) { Text("查看索引") } },

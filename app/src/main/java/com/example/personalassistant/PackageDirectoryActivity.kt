@@ -95,8 +95,8 @@ internal fun packageLinkKey(url: String): String? = runCatching {
 internal data class PackageSearchHit(val project: PackageProject, val snippet: String)
 
 internal class PackageDirectory(private val context: Context) {
-    suspend fun searchContent(query: String, terms: Set<String>, textOnly: Boolean): List<PackageSearchHit> = withContext(Dispatchers.IO) {
-        read().mapNotNull { project ->
+    suspend fun searchContent(query: String, textOnly: Boolean): List<PackageSearchHit> = withContext(Dispatchers.IO) {
+        read().flatMap { project ->
             val fields = mutableListOf(project.name)
             if (!textOnly) fields.addAll(listOfNotNull(project.platform, project.sourceUrl))
             val pages = runCatching {
@@ -113,16 +113,10 @@ internal class PackageDirectory(private val context: Context) {
                     }
                 }
             }
-            val scored = fields.map { field ->
-                field to (if (field.contains(query, ignoreCase = true)) 1000 else terms.count { field.contains(it, ignoreCase = true) })
+            fields.distinct().flatMap { field ->
+                literalSearchExcerpts(field, query).map { PackageSearchHit(project, it) }
             }
-            val (field, score) = scored.maxByOrNull { it.second } ?: return@mapNotNull null
-            if (score == 0) return@mapNotNull null
-            val offset = field.indexOf(query, ignoreCase = true).takeIf { it >= 0 }
-                ?: terms.asSequence().map { field.indexOf(it, ignoreCase = true) }.firstOrNull { it >= 0 } ?: 0
-            val start = (offset - 32).coerceAtLeast(0)
-            PackageSearchHit(project, field.substring(start).take(180)) to score
-        }.sortedByDescending { it.second }.map { it.first }
+        }
     }
 
     private val preferences = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
