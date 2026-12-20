@@ -1978,11 +1978,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
             background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
             surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
             surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            secondaryContainer = Color(0xFF37445F), onSecondaryContainer = Color(0xFFF0F3FA),
+            secondaryContainer = Color(0xFF243047), onSecondaryContainer = Color(0xFFF0F3FA),
             error = Color(0xFFFFA6A6),
         )) {
             Surface(
@@ -2008,7 +2008,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                         onClick = { showChannelEditor = true },
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 60.dp),
                         shape = RoundedCornerShape(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9EB7FF), contentColor = Color(0xFF17213A)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF36E7FF), contentColor = Color(0xFF041117)),
                     ) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
                     if (apiStatus.isNotBlank()) Text(apiStatus, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     key(channelsVersion) {
@@ -2063,11 +2063,11 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
         var showManualModelDialog by remember { mutableStateOf(false) }
         var manualModelId by remember { mutableStateOf("") }
         MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
             background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
             surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
             surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            primaryContainer = Color(0xFF6578A5), onPrimaryContainer = Color(0xFFF0F3FA),
+            primaryContainer = Color(0xFF713A83), onPrimaryContainer = Color(0xFFF0F3FA),
             error = Color(0xFFFFA6A6),
         )) {
         Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
@@ -2170,7 +2170,7 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
                     Button(
                         modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
                         shape = RoundedCornerShape(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF9EB7FF), contentColor = Color(0xFF17213A)),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF36E7FF), contentColor = Color(0xFF041117)),
                         onClick = {
                             try {
                                 val saved = apiClient.saveChannel(channelName, channelProtocol, channelBaseUrl, channelModel, channelKey, savedChannelId)
@@ -2226,12 +2226,12 @@ private fun AssistantScreen(repository: AssetRepository, categories: List<AssetC
             }
         }
         MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(
-            primary = Color(0xFF9EB7FF), onPrimary = Color(0xFF17213A),
+            primary = Color(0xFF36E7FF), onPrimary = Color(0xFF041117),
             background = Color(0xFF101522), onBackground = Color(0xFFE8EDF7),
             surface = Color(0xFF192235), onSurface = Color(0xFFE8EDF7),
             surfaceVariant = Color(0xFF263247), onSurfaceVariant = Color(0xFFB8C2D6),
-            secondaryContainer = Color(0xFF37445F), onSecondaryContainer = Color(0xFFF0F3FA),
-            primaryContainer = Color(0xFF6578A5), onPrimaryContainer = Color(0xFFF0F3FA),
+            secondaryContainer = Color(0xFF243047), onSecondaryContainer = Color(0xFFF0F3FA),
+            primaryContainer = Color(0xFF713A83), onPrimaryContainer = Color(0xFFF0F3FA),
             error = Color(0xFFFFA6A6),
         )) {
         Surface(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF0E1420), Color(0xFF202637)))), color = Color.Transparent, contentColor = Color(0xFFE8EDF7)) {
