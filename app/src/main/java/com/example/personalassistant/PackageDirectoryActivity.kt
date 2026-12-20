@@ -41,6 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val PACKAGE_PROJECT_ID = "package_project_id"
@@ -55,21 +56,47 @@ internal fun packageCanvasPreferences(context: Context, projectId: String?) =
 internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null)
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
 
+internal fun packagePlatformForUrl(url: String): String? {
+    val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
+    if (host.isBlank()) return null
+    return when {
+        host.contains("douyin.com") || host.contains("iesdouyin.com") -> "抖音"
+        host == "bilibili.com" || host.endsWith(".bilibili.com") || host == "b23.tv" -> "哔哩哔哩"
+        host == "zhihu.com" || host.endsWith(".zhihu.com") -> "知乎"
+        host == "weibo.com" || host.endsWith(".weibo.com") -> "微博"
+        host == "twitter.com" || host.endsWith(".twitter.com") || host == "x.com" || host.endsWith(".x.com") -> "X / Twitter"
+        host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "YouTube"
+        host == "onedrive.live.com" || host.endsWith(".onedrive.live.com") || host == "1drv.ms" -> "OneDrive"
+        else -> "其他平台"
+    }
+}
+
 internal class PackageDirectory(private val context: Context) {
     private val preferences = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
     private val legacy = packageCanvasPreferences(context, LEGACY_PROJECT)
 
     fun read(): List<PackageProject> {
         val stored = preferences.getString("projects", null)
-        if (stored != null) {
+        val projects = if (stored != null) {
             val array = JSONArray(stored)
-            return List(array.length()) { index ->
+            List(array.length()) { index ->
                 val item = array.getJSONObject(index)
                 PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() },
                     item.optString("platform").takeIf { it.isNotBlank() })
             }
-        }
-        return if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
+        } else if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
+        return projects
+    }
+
+    suspend fun classify(project: PackageProject): PackageProject = withContext(Dispatchers.IO) {
+        if (project.platform != null) return@withContext project
+        val source = runCatching {
+            val pages = JSONArray(packageCanvasPreferences(context, project.id).getString("cards", "[]"))
+            (0 until pages.length()).asSequence().mapNotNull { pages.optJSONArray(it) }
+                .flatMap { page -> (0 until page.length()).asSequence().mapNotNull { page.optJSONObject(it) } }
+                .firstOrNull { it.optString("kind") == "link" }?.optString("value")
+        }.getOrNull()
+        project.copy(platform = source?.let(::packagePlatformForUrl) ?: "无来源链接")
     }
 
     fun readFolders(): List<PackageFolder> {
@@ -139,9 +166,13 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     var editingFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFolderDelete by rememberSaveable { mutableStateOf<String?>(null) }
     var moving by rememberSaveable { mutableStateOf(false) }
+    var classifying by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
     var thumbnailView by rememberSaveable { mutableStateOf(true) }
     val platforms = projects.mapNotNull { it.platform }.distinct().sorted()
+    val classifiedCount = projects.count { it.platform != null }
+    val classificationPercent = if (projects.isEmpty()) 100 else classifiedCount * 100 / projects.size
+    val scope = rememberCoroutineScope()
     val visibleFolders = if (currentPlatform == null) folders.filter { it.parentId == currentFolderId } else emptyList()
     val visibleProjects = if (currentPlatform != null) projects.filter { it.platform == currentPlatform }
         else projects.filter { it.folderId == currentFolderId }
@@ -237,7 +268,18 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                         Text("删除")
                     }
                 } else {
-                    TextButton(enabled = visibleProjects.isNotEmpty(), onClick = { selecting = true }) { Text("多选") }
+                    TextButton(enabled = !classifying && classifiedCount < projects.size, onClick = {
+                        scope.launch {
+                            classifying = true
+                            val todo = projects.filter { it.platform == null }
+                            todo.forEach { project ->
+                                val result = directory.classify(project)
+                                projects = projects.map { if (it.id == project.id) result else it }
+                                directory.save(projects)
+                            }
+                            classifying = false
+                        }
+                    }) { Text(if (classifying) "分类中 $classificationPercent%" else "全部分类 $classificationPercent%") }
                     TextButton(onClick = { name = ""; editingFolder = "" }) { Text("新建文件夹") }
                     TextButton(onClick = { name = ""; editing = "" }) { Text("新建项目") }
                 }

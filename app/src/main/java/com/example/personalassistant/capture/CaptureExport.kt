@@ -16,6 +16,7 @@ import android.webkit.CookieManager
 import com.example.personalassistant.PackageDirectory
 import com.example.personalassistant.PackageProject
 import com.example.personalassistant.packageCanvasPreferences
+import com.example.personalassistant.packagePlatformForUrl
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -27,21 +28,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class CaptureMedia(val url: String, val category: String, val name: String, val referer: String? = null)
-
-private fun sourcePlatform(url: String): String? {
-    val host = runCatching { Uri.parse(url).host?.lowercase().orEmpty() }.getOrDefault("")
-    if (host.isBlank()) return null
-    return when {
-        host.contains("douyin.com") || host.contains("iesdouyin.com") -> "抖音"
-        host == "bilibili.com" || host.endsWith(".bilibili.com") || host == "b23.tv" -> "哔哩哔哩"
-        host == "zhihu.com" || host.endsWith(".zhihu.com") -> "知乎"
-        host == "weibo.com" || host.endsWith(".weibo.com") -> "微博"
-        host == "twitter.com" || host.endsWith(".twitter.com") || host == "x.com" || host.endsWith(".x.com") -> "X / Twitter"
-        host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> "YouTube"
-        host == "onedrive.live.com" || host.endsWith(".onedrive.live.com") || host == "1drv.ms" -> "OneDrive"
-        else -> "其他平台"
-    }
-}
 
 internal suspend fun saveCapturedText(context: Context, text: String) = withContext(Dispatchers.IO) {
     val name = "正文-${System.currentTimeMillis()}.txt"
@@ -150,7 +136,7 @@ internal suspend fun saveCapturePackage(
         check(packageCanvasPreferences(context, id).edit().putString("cards", cards.toString())
             .putBoolean("compact_music", true).commit())
         val directory = PackageDirectory(context)
-        val platform = media.firstOrNull { it.category == "链接" }?.url?.let(::sourcePlatform)
+        val platform = media.firstOrNull { it.category == "链接" }?.url?.let(::packagePlatformForUrl)
         directory.save(directory.read() + PackageProject(id, name, platform = platform))
         return PackageExportResult(name, counts)
     } catch (failure: Exception) {
