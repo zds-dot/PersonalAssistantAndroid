@@ -139,6 +139,10 @@ internal class PackageDirectory(private val context: Context) {
         saveTrash(readTrash().filterNot { it.id == id })
     }
 
+    fun reparentTrashProjects(folderId: String, parentId: String?) {
+        saveTrash(readTrash().map { if (it.folderId == folderId) it.copy(folderId = parentId) else it })
+    }
+
     private fun saveTrash(items: List<PackageProject>) {
         val array = JSONArray()
         items.forEach { item -> array.put(JSONObject().put("id", item.id).put("name", item.name)
@@ -503,6 +507,8 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
                 TextButton(onClick = {
                     projects = projects.map { if (it.folderId == id) it.copy(folderId = folder.parentId) else it }
                     folders = folders.filterNot { it.id == id }.map { if (it.parentId == id) it.copy(parentId = folder.parentId) else it }
+                    directory.reparentTrashProjects(id, folder.parentId)
+                    trashProjects = directory.readTrash()
                     directory.save(projects); directory.saveFolders(folders)
                     if (currentFolderId == id) currentFolderId = folder.parentId
                     pendingFolderDelete = null
