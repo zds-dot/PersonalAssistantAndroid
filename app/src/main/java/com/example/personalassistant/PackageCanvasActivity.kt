@@ -139,6 +139,9 @@ class PackageCanvasActivity : ComponentActivity() {
                 flip(1)
             }
         })
+        toolbar.addView(tool("删除此页").apply {
+            setOnClickListener { confirmDeletePage() }
+        })
         val addButton = tool("添加").apply { setOnClickListener { showAdd(this, .08f, .12f) } }
         toolbar.addView(addButton)
         root.addView(toolbar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -862,6 +865,34 @@ class PackageCanvasActivity : ComponentActivity() {
         panY = panY.coerceIn(min(0f, surface.height - canvasHeight * zoom), 0f)
         canvas.scaleX = zoom; canvas.scaleY = zoom
         canvas.translationX = panX; canvas.translationY = panY
+    }
+
+    private fun confirmDeletePage() {
+        val page = cards[cardIndex]
+        val number = cardIndex + 1
+        val lastPage = cards.size == 1
+        android.app.AlertDialog.Builder(this)
+            .setTitle(if (lastPage) "清空第 $number 页？" else "删除第 $number 页？")
+            .setMessage(if (lastPage) "这是项目的最后一页。确认后会清空内容，保留一张空白页。"
+                else "本页的内容会从项目中移除。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton(if (lastPage) "清空" else "删除") { _, _ ->
+                if (cards.getOrNull(cardIndex) !== page) return@setPositiveButton
+                hideKeyboard()
+                stopMusic(rememberPosition = false)
+                resumeMusic = null
+                page.forEach { musicPositions.remove(it) }
+                selected = null
+                if (lastPage) page.clear() else cards.removeAt(cardIndex)
+                cardIndex = cardIndex.coerceAtMost(cards.lastIndex)
+                canvas.animate().cancel()
+                zoom = 1f
+                panX = 0f
+                panY = 0f
+                render()
+                save()
+            }
+            .show()
     }
 
     private fun flip(direction: Int) {
