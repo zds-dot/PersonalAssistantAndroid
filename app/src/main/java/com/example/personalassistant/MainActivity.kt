@@ -45,6 +45,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -1365,7 +1366,7 @@ private fun AssistantScreen(
                 Surface(
                     modifier = Modifier.fillMaxHeight().fillMaxWidth(0.86f).widthIn(max = 380.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
+                    shape = if (isWarmVisualTheme()) RoundedCornerShape(topEnd = 26.dp, bottomEnd = 26.dp) else RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp),
                     tonalElevation = 8.dp,
                 ) {
                     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -1398,11 +1399,15 @@ private fun AssistantScreen(
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
                                         colors = CardDefaults.cardColors(
-                                            containerColor = if (session.id == activeSession.id) Color(0xCC241B40) else Color(0xA9121B30),
+                                            containerColor = if (isWarmVisualTheme()) {
+                                                if (session.id == activeSession.id) Color(0xFFF5DDD4) else Color(0xFFFFFCF8)
+                                            } else if (session.id == activeSession.id) Color(0xCC241B40) else Color(0xA9121B30),
                                         ),
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
-                                            if (session.id == activeSession.id) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0xFFFF43D0)))
+                                            if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                                if (session.id == activeSession.id) listOf(Color(0xFF9C171D), Color(0xFFE4A455)) else listOf(Color(0xFFC98B7D), Color(0xFFE8D2C5)),
+                                            ) else if (session.id == activeSession.id) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0xFFFF43D0)))
                                             else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0x6636E7FF), Color(0x667F65FF))),
                                         ),
                                         elevation = cyberGlassElevation(),
@@ -1471,24 +1476,40 @@ private fun AssistantScreen(
         )
     }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+    Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
             if (page == "chat") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF7C1119), Color(0xFFB82027), Color(0xFF8B171E))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    .drawWithContent {
+                        drawContent()
+                        if (redTheme) {
+                            val goldLine = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(0f, size.height - 2f)
+                                cubicTo(size.width * .26f, size.height - 8f, size.width * .63f, size.height + 5f, size.width, size.height - 3f)
+                            }
+                            drawPath(goldLine, androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0x00FFD27D), Color(0xFFFFD27D), Color(0xAAFFE6B5), Color(0x00FFD27D))),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                        }
+                    }
+                    .padding(horizontal = if (redTheme) 8.dp else 0.dp, vertical = if (redTheme) 3.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 ChatIconHint("查看聊天记录或新建对话") {
-                    IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话") }
+                    IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface) }
                 }
                 TextButton(onClick = { showModelPicker = true }, modifier = Modifier.weight(1f)) {
-                    Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1)
+                    Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1, color = if (redTheme) Color(0xFFFFE2A8) else MaterialTheme.colorScheme.primary)
                 }
                 ThemeStyleSwitch(redTheme, onThemeChange)
                 ChatIconHint("用底部输入框搜索聊天记录") {
                     IconToggleButton(checked = searchHistoryInChat, onCheckedChange = { searchHistoryInChat = it }) {
-                        Icon(Icons.Default.Search, "搜索聊天记录", tint = if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.Search, "搜索聊天记录", tint = if (redTheme) Color(0xFFFFF8F0) else if (searchHistoryInChat) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 ChatIconHint("打开资源库") {
-                    IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库") }
+                    IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFFFFF8F0) else MaterialTheme.colorScheme.onSurface) }
                 }
                 ChatIconHint("开启或关闭悬浮采集") {
                     IconButton(onClick = {
@@ -1502,23 +1523,23 @@ private fun AssistantScreen(
                             context.startService(service)
                             captureEnabled = true
                         }
-                    }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }) { Icon(Icons.Default.Screenshot, if (captureEnabled) "关闭悬浮采集" else "开启悬浮采集", tint = if (redTheme) Color(0xFFFFF8F0) else if (captureEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 ChatIconHint("控制 API 回答前是否自动查本地资料") {
                     IconButton(onClick = { useLocalResourceSearch = !useLocalResourceSearch }) {
-                        Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.FolderSpecial, if (useLocalResourceSearch) "自动查本地已开启" else "开启自动查本地", tint = if (redTheme) Color(0xFFFFF8F0) else if (useLocalResourceSearch) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val searchChannel = apiClient.activeChannel()
                 if (apiClient.supportsDeepSeekWebTools(searchChannel)) {
                     ChatIconHint("长按查看说明：允许 DeepSeek 联网搜索网页；再次点击关闭") {
                         IconToggleButton(checked = webSearchEnabled, onCheckedChange = { webSearchEnabled = it }) {
-                            Icon(Icons.Default.TravelExplore, if (webSearchEnabled) "联网搜索已开启" else "开启联网搜索", tint = if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Default.TravelExplore, if (webSearchEnabled) "联网搜索已开启" else "开启联网搜索", tint = if (redTheme) Color(0xFFFFF8F0) else if (webSearchEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
-            Card(shape = androidx.compose.foundation.shape.CutCornerShape(topStart = 18.dp, topEnd = 5.dp, bottomEnd = 18.dp, bottomStart = 5.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Card(shape = visualPanelShape(18.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     if (searchHistoryInChat) {
                         val hits = searchChatHistory(chatMessages, query.trim())
@@ -1563,7 +1584,7 @@ private fun AssistantScreen(
                                         } else if (message.fromUser) androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFFB64CFF), Color(0xFFFF43D0)))
                                         else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF36E7FF), Color(0x887B7DFF))),
                                     ),
-                                    shape = androidx.compose.foundation.shape.CutCornerShape(topStart = 12.dp, topEnd = 4.dp, bottomEnd = 12.dp, bottomStart = 4.dp),
+                                    shape = visualBubbleShape(12.dp),
                                     elevation = cyberGlassElevation(),
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
@@ -1790,7 +1811,7 @@ private fun AssistantScreen(
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     item {
-                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.FolderOpen, null)
                                 Text("打包库", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -1799,7 +1820,7 @@ private fun AssistantScreen(
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; navigateTo("browse") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, null)
                                 Text(category?.label() ?: "全部资源", modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -2094,7 +2115,7 @@ private fun AssistantScreen(
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = Color(0x86101A31), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0x86101A31), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2120,7 +2141,7 @@ private fun AssistantScreen(
                     Spacer(Modifier.height(16.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
-                        color = Color(0x86101A31), border = cyberNeonBorder(),
+                        color = if (isWarmVisualTheme()) Color(0xFFFFFCF8) else Color(0x86101A31), border = cyberNeonBorder(),
                     ) {
                         Column(Modifier.padding(20.dp)) {
                             Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
@@ -2486,7 +2507,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
         }
         return
     }
-    Card(shape = androidx.compose.foundation.shape.CutCornerShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(shape = visualPanelShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = cyberNeonBorder()) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
@@ -2513,7 +2534,7 @@ private fun ChatResourceResultTile(asset: Asset, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         colors = cyberGlassColors(),
         border = cyberNeonBorder(),
-        shape = androidx.compose.foundation.shape.CutCornerShape(8.dp),
+        shape = visualPanelShape(8.dp),
         elevation = cyberGlassElevation(),
     ) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

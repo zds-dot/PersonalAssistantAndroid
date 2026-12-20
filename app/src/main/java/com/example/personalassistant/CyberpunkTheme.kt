@@ -45,6 +45,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 
@@ -65,22 +66,22 @@ private val CyberColors = darkColorScheme(
 )
 
 private val RedColors = lightColorScheme(
-    primary = Color(0xFF9F2020),
+    primary = Color(0xFF9C171D),
     onPrimary = Color.White,
-    secondary = Color(0xFFB87936),
+    secondary = Color(0xFFB88033),
     onSecondary = Color.White,
     tertiary = Color(0xFF6D322C),
-    background = Color(0xFFFFF7F0),
-    onBackground = Color(0xFF2D201D),
-    surface = Color(0xFFFDF9F5),
+    background = Color(0xFFFFF8F1),
+    onBackground = Color(0xFF321B1A),
+    surface = Color(0xFFFFFCF8),
     onSurface = Color(0xFF2D201D),
-    surfaceVariant = Color(0xFFF5E7DE),
-    onSurfaceVariant = Color(0xFF705650),
-    primaryContainer = Color(0xFFF7DAD1),
-    onPrimaryContainer = Color(0xFF541615),
-    secondaryContainer = Color(0xFFF0E0CC),
+    surfaceVariant = Color(0xFFF7E8DF),
+    onSurfaceVariant = Color(0xFF6A4540),
+    primaryContainer = Color(0xFFF5D6D0),
+    onPrimaryContainer = Color(0xFF4E1015),
+    secondaryContainer = Color(0xFFF2E1C7),
     onSecondaryContainer = Color(0xFF4B2C18),
-    outline = Color(0xFFD2AFA1),
+    outline = Color(0xFFC98B7D),
     error = Color(0xFFB3261E),
 )
 
@@ -107,6 +108,20 @@ fun AppVisualTheme(redTheme: Boolean, content: @Composable () -> Unit) {
 
 @Composable
 fun isWarmVisualTheme() = MaterialTheme.colorScheme.background.luminance() > .5f
+
+@Composable
+fun visualPanelShape(cut: Dp = 12.dp) = if (isWarmVisualTheme()) {
+    RoundedCornerShape(20.dp)
+} else {
+    androidx.compose.foundation.shape.CutCornerShape(cut)
+}
+
+@Composable
+fun visualBubbleShape(cut: Dp = 12.dp) = if (isWarmVisualTheme()) {
+    RoundedCornerShape(18.dp)
+} else {
+    androidx.compose.foundation.shape.CutCornerShape(cut)
+}
 
 @Composable
 fun CyberpunkTheme(content: @Composable () -> Unit) {
@@ -195,32 +210,46 @@ private fun RedTheme(content: @Composable () -> Unit) {
         large = RoundedCornerShape(22.dp),
         extraLarge = RoundedCornerShape(28.dp),
     )) {
-        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFFFF8F2), Color(0xFFF9EDE4), Color(0xFFFFFAF6))))) {
-            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(150.dp).background(
-                Brush.verticalGradient(listOf(Color(0xFF7E1418), Color(0xFFB92E28), Color(0x00B92E28)))))
-            Box(Modifier.align(Alignment.BottomStart).size(440.dp).background(
-                Brush.radialGradient(listOf(Color(0x22B52B24), Color(0x0AB87936), Color.Transparent))))
+        Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFFFF8F1), Color(0xFFF5E7DB), Color(0xFFFFFBF7))))) {
+            // Red theme is a warm editorial/lacquer identity: broad red masthead,
+            // silk-like gold curves and paper surfaces, with no neon grid or particles.
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(174.dp).background(
+                Brush.verticalGradient(listOf(Color(0xFF760F18), Color(0xFFB31E24), Color(0xFF8F171E)))))
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth(.19f).height(900.dp).background(
+                Brush.horizontalGradient(listOf(Color(0xFF85131B), Color(0xFFC52D2B), Color(0x009C1B22)))))
+            Box(Modifier.align(Alignment.BottomStart).size(460.dp).background(
+                Brush.radialGradient(listOf(Color(0x20B52127), Color(0x12D5A460), Color.Transparent))))
+            Box(Modifier.align(Alignment.TopEnd).size(300.dp).background(
+                Brush.radialGradient(listOf(Color(0x2BE44738), Color(0x00C9272A)))))
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val gold = Color(0xFFEDBE72)
-                val red = Color(0xFFB62927)
-                val waveY = h * (.075f + .008f * kotlin.math.sin(drift * 6.283f))
+                val gold = Color(0xFFFFD27D)
+                val paleGold = Color(0xFFFFE6B5)
+                val waveY = h * (.085f + .004f * kotlin.math.sin(drift * 6.283f))
                 val ribbon = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(-w * .08f, waveY + h * .018f)
-                    cubicTo(w * .22f, waveY + h * .055f, w * .56f, waveY - h * .04f, w * 1.08f, waveY - h * .015f)
+                    moveTo(-w * .06f, waveY + h * .025f)
+                    cubicTo(w * .18f, waveY + h * .070f, w * .38f, waveY + h * .022f, w * .58f, waveY - h * .012f)
+                    cubicTo(w * .76f, waveY - h * .045f, w * .88f, waveY - h * .030f, w * 1.08f, waveY - h * .010f)
                 }
-                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, gold.copy(alpha = .18f), gold, Color.Transparent)),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f))
-                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, gold.copy(alpha = .22f), Color.Transparent)),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 9f))
-                for (i in 0 until 26) {
-                    val seed = (i * 47 % 97) / 97f
-                    val x = w * ((seed + drift * .16f + i * .071f) % 1f)
-                    val y = h * ((seed * .73f + i * .119f) % 1f)
-                    val radius = if (i % 6 == 0) 2f else 1.1f
-                    drawCircle(if (i % 3 == 0) gold.copy(alpha = .34f) else red.copy(alpha = .16f), radius, Offset(x, y))
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, gold.copy(alpha = .42f), paleGold, gold, Color.Transparent)),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.6f))
+                drawPath(ribbon, Brush.horizontalGradient(listOf(Color.Transparent, gold.copy(alpha = .20f), Color.Transparent)),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 15f))
+                val lowerRibbon = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(-w * .06f, waveY + h * .038f)
+                    cubicTo(w * .23f, waveY + h * .072f, w * .48f, waveY + h * .025f, w * 1.04f, waveY - h * .006f)
                 }
+                drawPath(lowerRibbon, gold.copy(alpha = .36f), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.1f))
+                // Quiet paper grain and a restrained seal motif replace the cyber grid.
+                for (i in 0 until 42) {
+                    val x = w * ((i * 53 % 101) / 101f)
+                    val y = h * ((i * 31 % 97) / 97f)
+                    drawLine(Color(0x0E76202A), Offset(x, y), Offset(x + w * .018f, y), strokeWidth = .7f)
+                }
+                val sealCenter = Offset(w * .92f, h * .12f)
+                drawCircle(Color(0x22FFE5B5), radius = w * .052f, center = sealCenter, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5f))
+                drawCircle(Color(0x17FFE5B5), radius = w * .039f, center = sealCenter, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f))
             }
             content()
         }
@@ -229,7 +258,7 @@ private fun RedTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun cyberGlassColors() = CardDefaults.cardColors(
-    containerColor = if (isWarmVisualTheme()) Color(0xEAFDF9F5) else Color(0x86101A31),
+    containerColor = if (isWarmVisualTheme()) Color(0xF7FFFCF8) else Color(0x86101A31),
 )
 
 @Composable
@@ -237,7 +266,7 @@ fun cyberGlassElevation() = CardDefaults.cardElevation(defaultElevation = 7.dp, 
 
 @Composable
 fun cyberNeonBorder() = BorderStroke(1.dp, Brush.linearGradient(
-    if (isWarmVisualTheme()) listOf(Color(0xFFB52B24), Color(0x77D88458), Color(0xCCF2C578), Color(0xFF8F171B))
+    if (isWarmVisualTheme()) listOf(Color(0xFFC42028), Color(0xFFE8A15F), Color(0xFFFFD482), Color(0xFF9B171F))
     else listOf(Color(0xFF36E7FF), Color(0x8836E7FF), Color(0x99A748FF), Color(0xFFFF43D0)),
 ))
 
@@ -248,7 +277,7 @@ fun CyberProgressIndicator(progress: Float?, modifier: Modifier = Modifier) {
     val phase = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(1300, easing = LinearEasing)), label = "progress sweep").value
     Canvas(modifier.height(7.dp)) {
         val r = size.height / 2
-        drawRoundRect(Color(0x66405270), cornerRadius = CornerRadius(r))
+        drawRoundRect(if (warmTheme) Color(0xFFDCC8BC) else Color(0x66405270), cornerRadius = CornerRadius(r))
         val fraction = progress?.coerceIn(0f, 1f) ?: .28f
         val width = size.width * fraction
         if (width > 0f) {
