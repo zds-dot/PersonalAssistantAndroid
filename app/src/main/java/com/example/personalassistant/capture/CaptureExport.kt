@@ -8,6 +8,9 @@ import kotlin.coroutines.resume
 import android.content.Context
 import android.net.Uri
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.graphics.BitmapFactory
 import java.util.Locale
 import android.os.Build
 import android.os.Environment
@@ -229,6 +232,12 @@ private suspend fun downloadCapture(url: String, file: File, referer: String? = 
     try {
         val responseCode = connection.responseCode
         check(responseCode in 200..299) { "服务器返回 HTTP $responseCode" }
+        check(responseCode != HttpURLConnection.HTTP_PARTIAL && connection.getHeaderField("Content-Range").isNullOrBlank()) {
+            "来源只返回了媒体的一部分，请重新提取链接后下载"
+        }
+        val expectedBytes = connection.getHeaderField("Content-Length")?.toLongOrNull()?.takeIf {
+            it > 0 && connection.getHeaderField("Content-Encoding").isNullOrBlank()
+        }
         val type = connection.contentType.orEmpty().substringBefore(';')
         check(!type.startsWith("text/") && type != "application/json") { "链接返回的是网页或 JSON，不是媒体文件" }
         connection.inputStream.use { input ->
@@ -243,7 +252,8 @@ private suspend fun downloadCapture(url: String, file: File, referer: String? = 
                     check(total <= 100L * 1024 * 1024) { "单个文件超过 100 MB" }
                     output.write(buffer, 0, count)
                 }
-                check(total > 0)
+                check(total > 0) { "来源没有返回媒体数据" }
+                check(expectedBytes == null || total == expectedBytes) { "媒体下载中断，文件没有收全，请重试" }
             }
         }
     } finally {
@@ -262,13 +272,51 @@ private fun CaptureMedia.format(): CaptureFormat = when (category) {
     else -> error("不可下载的媒体类别")
 }
 
+private fun canOpenCapture(file: File, format: CaptureFormat): Boolean {
+    if (!file.isFile || file.length() == 0L) return false
+    return runCatching {
+        if (format == CaptureFormat.IMAGE) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            bounds.outMimeType == "image/png" && bounds.outWidth > 0 && bounds.outHeight > 0
+        } else {
+            val extractor = MediaExtractor()
+            try {
+                extractor.setDataSource(file.absolutePath)
+                val track = (0 until extractor.trackCount).firstOrNull { index ->
+                    val mime = extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (format == CaptureFormat.AUDIO) mime == "audio/mpeg" else mime.startsWith("video/")
+                } ?: return@runCatching false
+                extractor.selectTrack(track)
+                if (extractor.sampleSize <= 0L) return@runCatching false
+            } finally { extractor.release() }
+            if (format != CaptureFormat.VIDEO) return@runCatching true
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (duration <= 0L) return@runCatching false
+                val time = duration * 500
+                val frame = if (Build.VERSION.SDK_INT >= 27) {
+                    retriever.getScaledFrameAtTime(time, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 96, 96)
+                } else retriever.getFrameAtTime(time, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                frame?.recycle()
+                frame != null
+            } finally { retriever.release() }
+        }
+    }.getOrDefault(false)
+}
+
 private suspend fun convertCapture(source: File, target: File, format: CaptureFormat) {
-    suspend fun encode(options: List<String>): Boolean = suspendCancellableCoroutine { continuation ->
-        val args = listOf("-v", "error", "-y", "-i", source.absolutePath) + options + target.absolutePath
+    suspend fun encode(options: List<String>): Boolean {
+        val encoded = suspendCancellableCoroutine<Boolean> { continuation ->
+        val args = listOf("-v", "error", "-xerror", "-y", "-i", source.absolutePath) + options + target.absolutePath
         val session = FFmpegKit.executeWithArgumentsAsync(args.toTypedArray()) {
             continuation.resume(ReturnCode.isSuccess(it.returnCode) && target.length() > 0)
         }
-        continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+            continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+        }
+        return encoded && canOpenCapture(target, format)
     }
     val ok = when (format) {
         CaptureFormat.AUDIO -> encode(listOf("-map", "0:a:0", "-vn", "-ac", "2", "-c:a", "libmp3lame", "-q:a", "2"))
@@ -330,7 +378,7 @@ private suspend fun trimRecognizedDouyinOutro(video: File) {
             }
             continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
         }
-        if (success) java.nio.file.Files.move(trimmed.toPath(), video.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        if (success && canOpenCapture(trimmed, CaptureFormat.VIDEO)) java.nio.file.Files.move(trimmed.toPath(), video.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
     } catch (cancelled: kotlinx.coroutines.CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -381,7 +429,8 @@ internal suspend fun downloadCapturedMedia(context: Context, media: CaptureMedia
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }))
             try {
-                checkNotNull(resolver.openOutputStream(uri)).use { out -> file.inputStream().use { it.copyTo(out) } }
+                val copiedBytes = checkNotNull(resolver.openOutputStream(uri)).use { out -> file.inputStream().use { it.copyTo(out) } }
+                check(copiedBytes == file.length()) { "写入未完成，未保存不完整文件" }
                 check(resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
             } catch (failure: Exception) {
                 resolver.delete(uri, null, null)
