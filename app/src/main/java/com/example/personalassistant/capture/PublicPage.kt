@@ -28,7 +28,7 @@ internal fun isPlayableCaptureUrl(value: String): Boolean {
     val uri = android.net.Uri.parse(value)
     if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return false
     val path = uri.path.orEmpty().lowercase()
-    return !path.endsWith(".m3u8") && !path.endsWith(".mpd") &&
+    return !path.endsWith(".mpd") &&
         path.split('/').none { it in setOf("playwm", "download", "downloadwm") } &&
         uri.getQueryParameter("watermark")?.lowercase() !in setOf("1", "true")
 }

@@ -58,11 +58,13 @@ internal suspend fun inspectRenderedPage(
         val links = linkedSetOf<String>()
         val playback = linkedSetOf<String>()
         var appOnly = false
+        var blobPlayerSeen = false
         repeat(6) { attempt ->
             onProgress(attempt + 1, 6)
             delay(650)
             val result = withTimeoutOrNull(700) { evaluate(browser) }
             if (result != null) {
+                blobPlayerSeen = blobPlayerSeen || result.optBoolean("blobPlayer")
                 result.optJSONArray("links")?.let { array ->
                     for (i in 0 until array.length()) if (links.size < 100) links.add(array.optString(i))
                 }
@@ -82,6 +84,11 @@ internal suspend fun inspectRenderedPage(
             }
             media.putAll(requestedMedia)
             // Captions may arrive after the player. Keep sampling until the final pass.
+        }
+        if (blobPlayerSeen && playback.isEmpty()) {
+            val playlists = media.keys.filter { Uri.parse(it).path.orEmpty().endsWith(".m3u8", ignoreCase = true) }
+            // A single manifest can be attributed to the page player without guessing among unrelated streams.
+            playlists.singleOrNull()?.takeIf(::isPlayableCaptureUrl)?.let(playback::add)
         }
         return PublicPage(text, media, appOnly, links.toList(), playbackVideos = playback.toList())
     } finally {
@@ -112,6 +119,7 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
         """
         (() => {
           const media = [];
+          let blobPlayer = false;
           for (const [selector, category] of [['video, video source','视频'],['audio, audio source','音频'],['img, picture source','图片']]) {
             for (const element of Array.from(document.querySelectorAll(selector)).slice(0, 20)) {
               const url = element.currentSrc || element.src || element.getAttribute('data-src') || element.getAttribute('data-original');
@@ -119,6 +127,7 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
               const srcset = element.srcset || element.getAttribute('srcset') || '';
               for (const part of srcset.split(',')) { const candidate = part.trim().split(/\\s+/)[0]; if (candidate && !candidate.startsWith('data:')) media.push([candidate, category]); }
               if (element.tagName === 'VIDEO') {
+                if ((element.currentSrc || element.src || "").startsWith("blob:") && element.videoWidth > 0) blobPlayer = true;
                 element.muted = true;
                 if (element.paused) element.play().catch(() => {});
               }
@@ -142,7 +151,7 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
           const article = document.querySelector('article, [role="article"], main');
           const visible = zhihuBody || article?.innerText?.trim() || document.body?.innerText || '';
           const captions = Array.from(document.querySelectorAll('meta[name="description"],meta[property="og:description"],meta[name="twitter:description"]')).map(m => m.content).filter(t => t && !visible.includes(t));
-          return JSON.stringify({media, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
+          return JSON.stringify({media, blobPlayer, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
         })()
         """.trimIndent()
     ) { encoded ->

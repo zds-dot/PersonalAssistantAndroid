@@ -390,6 +390,77 @@ private suspend fun trimRecognizedDouyinOutro(video: File) {
     }
 }
 
+/** Snapshot a public, unencrypted VOD media playlist before giving it to the muxer. */
+private fun clearHlsPlaylist(url: String, depth: Int = 0): String {
+    check(depth < 3 && isPlayableCaptureUrl(url)) { "播放列表不可用" }
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.connectTimeout = 8_000
+    connection.readTimeout = 8_000
+    val (base, lines) = try {
+        check(connection.responseCode == 200) { "播放列表不可公开读取" }
+        val body = connection.inputStream.bufferedReader().use { reader ->
+            val buffer = CharArray(512 * 1024)
+            var size = 0
+            while (size < buffer.size) {
+                val count = reader.read(buffer, size, buffer.size - size)
+                if (count < 0) break
+                size += count
+            }
+            check(size < buffer.size) { "播放列表过长" }
+            String(buffer, 0, size)
+        }
+        connection.url to body.lineSequence().map { it.trim().trimStart('\uFEFF') }.filter { it.isNotBlank() }.toList()
+    } finally { connection.disconnect() }
+    check(lines.firstOrNull() == "#EXTM3U") { "此地址没有返回视频播放列表" }
+    check(lines.none { it.startsWith("#EXT-X-SESSION-KEY:") ||
+        it.startsWith("#EXT-X-KEY:") && !it.removePrefix("#EXT-X-KEY:").startsWith("METHOD=NONE") }) {
+        "该播放源不是明文视频流"
+    }
+    fun resolve(value: String): String {
+        val absolute = URL(base, value).toString()
+        check(isPlayableCaptureUrl(absolute)) { "播放列表含有不支持的地址" }
+        return absolute
+    }
+    val variants = lines.mapIndexedNotNull { index, line ->
+        if (!line.startsWith("#EXT-X-STREAM-INF:") || Regex("(?:^|,)AUDIO=").containsMatchIn(line.substringAfter(':'))) return@mapIndexedNotNull null
+        val next = lines.getOrNull(index + 1)?.takeUnless { it.startsWith("#") } ?: return@mapIndexedNotNull null
+        val bandwidth = Regex("(?:^|,)BANDWIDTH=(\\d+)").find(line.substringAfter(':'))?.groupValues?.get(1)?.toLongOrNull() ?: 0
+        bandwidth to next
+    }
+    if (variants.isNotEmpty()) return clearHlsPlaylist(resolve(variants.maxBy { it.first }.second), depth + 1)
+    check(lines.any { it == "#EXT-X-ENDLIST" } && lines.any { it.startsWith("#EXTINF:") }) {
+        "未获得完整的视频分段列表"
+    }
+    val uriAttribute = Regex("""URI="([^"]+)"""")
+    return lines.joinToString("\n", postfix = "\n") { line ->
+        when {
+            !line.startsWith("#") -> resolve(line)
+            line.startsWith("#EXT-X-MAP:") -> uriAttribute.replace(line) { match ->
+                "URI=\"${resolve(match.groupValues[1])}\""
+            }
+            line.startsWith("#EXT-X-KEY:") -> "#EXT-X-KEY:METHOD=NONE"
+            else -> line
+        }
+    }
+}
+
+private suspend fun muxPublicHls(context: Context, url: String, output: File) {
+    val playlist = File.createTempFile("capture-stream-", ".m3u8", context.cacheDir)
+    try {
+        playlist.writeText(clearHlsPlaylist(url))
+        val success = withTimeoutOrNull(120_000) {
+            suspendCancellableCoroutine<Boolean> { continuation ->
+                val args = arrayOf("-v", "error", "-xerror", "-y", "-protocol_whitelist", "file,http,https,tcp,tls",
+                    "-rw_timeout", "15000000", "-i", playlist.absolutePath, "-map", "0:v:0", "-map", "0:a:0?",
+                    "-c", "copy", "-movflags", "+faststart", output.absolutePath)
+                val session = FFmpegKit.executeWithArgumentsAsync(args) { continuation.resume(ReturnCode.isSuccess(it.returnCode)) }
+                continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+            }
+        } == true
+        check(success && canOpenCapture(output, CaptureFormat.VIDEO)) { "未能把公开播放流无损封装为 MP4" }
+    } finally { playlist.delete() }
+}
+
 private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, folder: File, prefix: String = ""): File {
     val format = media.format()
     val safeName = File(media.name).nameWithoutExtension.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(90).ifBlank { "媒体" }
@@ -397,6 +468,10 @@ private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, f
     val input = File.createTempFile("capture-source-", ".media", context.cacheDir)
     try {
         val uri = Uri.parse(media.url)
+        if (media.originalPlayback && format == CaptureFormat.VIDEO && uri.path.orEmpty().endsWith(".m3u8", ignoreCase = true)) {
+            muxPublicHls(context, media.url, target)
+            return target
+        }
         if (uri.scheme == "file") File(checkNotNull(uri.path)).copyTo(input, overwrite = true)
         else downloadCapture(media.url, input, media.referer)
         check(input.length() > 0) { "下载结果为空" }
