@@ -92,7 +92,16 @@ internal fun resolveShareItem(item: JSONObject): PublicPage? {
         val playback = runCatching {
             probePlayback("https://aweme.snssdk.com/aweme/v1/play/?video_id=$vid&ratio=$ratio&line=0")
         }.getOrNull() ?: continue
-        return PublicPage(item.optString("desc"), mapOf(playback to "视频"), source = "douyin-share",
+        val media = linkedMapOf(playback to "视频")
+        for (key in listOf("origin_cover", "cover", "dynamic_cover")) {
+            val urls = video.optJSONObject(key)?.optJSONArray("url_list") ?: continue
+            val cover = (0 until urls.length()).map { urls.optString(it) }.firstOrNull {
+                it.startsWith("https://") && android.net.Uri.parse(it).host?.endsWith(".douyinpic.com") == true
+            } ?: continue
+            media[cover] = "图片"
+            break
+        }
+        return PublicPage(item.optString("desc"), media, source = "douyin-share",
             playbackVideos = listOf(playback))
     }
     return null

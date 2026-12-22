@@ -38,6 +38,27 @@ import org.json.JSONObject
 
 internal data class CaptureMedia(val url: String, val category: String, val name: String, val referer: String? = null, val originalPlayback: Boolean = false)
 
+private suspend fun registerDownload(context: Context, uri: Uri, mime: String) {
+    val collection = when (mime.substringBefore('/') ) {
+        "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        else -> null
+    }
+    val db = androidx.room.Room.databaseBuilder(context.applicationContext,
+        com.example.personalassistant.data.AssistantDatabase::class.java, "assistant-assets.db")
+        .enableMultiInstanceInvalidation().build()
+    try {
+        val repo = com.example.personalassistant.data.AssetRepository(context, db.assetDao(), db.semanticDao())
+        if (collection == null) repo.importDocument(uri, 0)
+        else {
+            val canonical = android.content.ContentUris.withAppendedId(collection, android.content.ContentUris.parseId(uri))
+            repo.syncChangedMedia(canonical)
+            context.contentResolver.notifyChange(canonical, null)
+        }
+    } finally { db.close() }
+}
+
 internal suspend fun saveCapturedText(context: Context, text: String) = withContext(Dispatchers.IO) {
     val name = "正文-${System.currentTimeMillis()}.txt"
     if (Build.VERSION.SDK_INT >= 29) {
@@ -55,6 +76,7 @@ internal suspend fun saveCapturedText(context: Context, text: String) = withCont
             resolver.delete(uri, null, null)
             throw failure
         }
+        registerDownload(context, uri, "text/plain")
     } else {
         val folder = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
         File(folder, name).writeText(text)
@@ -516,6 +538,7 @@ internal suspend fun downloadCapturedMedia(context: Context, media: CaptureMedia
                 resolver.delete(uri, null, null)
                 throw failure
             }
+            registerDownload(context, uri, media.format().mime)
         } else {
             file.copyTo(File(checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)), name))
         }

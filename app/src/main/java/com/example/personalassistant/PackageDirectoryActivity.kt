@@ -186,7 +186,7 @@ internal class PackageDirectory(private val context: Context) {
         }
         val previous = older.lastOrNull()
         val updated = if (previous == null) project else project.copy(name = previous.name, folderId = previous.folderId)
-        saveProjectLists(active - older.toSet() + updated, readTrash() + older.map { it.copy(replacedVersion = true) })
+        saveProjectLists(listOf(updated) + (active - older.toSet()), readTrash() + older.map { it.copy(replacedVersion = true) })
         updated.name
     }
 
@@ -285,7 +285,18 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
             }
         }
         owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
+        val prefs = context.getSharedPreferences("package_directory", Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "projects" || key == "trash_projects") {
+                projects = directory.read()
+                trashProjects = directory.readTrash()
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            owner.lifecycle.removeObserver(observer)
+        }
     }
     var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var selecting by rememberSaveable { mutableStateOf(false) }

@@ -477,7 +477,7 @@ class MainActivity : ComponentActivity() {
         val trashTimestampMigration = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) { database.execSQL("ALTER TABLE assets ADD COLUMN trashedAt INTEGER") }
         }
-        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration).build()
+        val db = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db").enableMultiInstanceInvalidation().addMigrations(migration, trashMigration, trashTimestampMigration, splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration).build()
         repository = AssetRepository(applicationContext, db.assetDao(), db.semanticDao())
         lifecycleScope.launch { runCatching { repository.indexPendingTextAssets() } }
         handleSharedLink(intent)

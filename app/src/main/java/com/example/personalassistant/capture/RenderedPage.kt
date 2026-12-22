@@ -72,7 +72,10 @@ internal suspend fun inspectRenderedPage(
                         val source = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             runCatching { resolveShareItem(item) }.getOrNull()
                         }
-                        if (source != null) playback.addAll(source.playbackVideos)
+                        if (source != null) {
+                            playback.addAll(source.playbackVideos)
+                            media.putAll(source.media)
+                        }
                     }
                 }
                 blobPlayerSeen = blobPlayerSeen || result.optBoolean("blobPlayer")
@@ -136,7 +139,7 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
             for (const route of Object.values(window._ROUTER_DATA?.loaderData || {})) {
               const item = route?.videoInfoRes?.item_list?.find(v => id && String(v.aweme_id) === id);
               if (item?.video?.play_addr?.uri && !item.images?.length) {
-                shareItem = {video:{play_addr:item.video.play_addr},desc:item.desc};
+                shareItem = {video:{play_addr:item.video.play_addr,cover:item.video.cover},desc:item.desc};
                 break;
               }
             }
