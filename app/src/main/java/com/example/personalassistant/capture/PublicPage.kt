@@ -15,7 +15,52 @@ internal data class PublicPage(
     val appOnly: Boolean = false,
     val links: List<String> = emptyList(),
     val source: String? = null,
+    val playbackVideos: List<String> = emptyList(),
 )
+
+internal fun isDouyinPage(value: String): Boolean {
+    val host = android.net.Uri.parse(value).host.orEmpty().lowercase()
+    return host == "douyin.com" || host.endsWith(".douyin.com") ||
+        host == "iesdouyin.com" || host.endsWith(".iesdouyin.com")
+}
+
+internal fun isPlayableCaptureUrl(value: String): Boolean {
+    val uri = android.net.Uri.parse(value)
+    if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) return false
+    val path = uri.path.orEmpty().lowercase()
+    return !path.endsWith(".m3u8") && !path.endsWith(".mpd") &&
+        path.split('/').none { it in setOf("playwm", "download", "downloadwm") } &&
+        uri.getQueryParameter("watermark")?.lowercase() !in setOf("1", "true")
+}
+
+private fun readPlaybackUrls(node: Any?, add: (String) -> Unit, depth: Int = 0) {
+    if (depth >= 24) return
+    fun readAddress(address: Any?) {
+        when (address) {
+            is String -> add(address)
+            is JSONArray -> repeat(minOf(address.length(), 12)) { index ->
+                (address.opt(index) as? String)?.let(add)
+            }
+            is JSONObject -> {
+                for (key in listOf("urlList", "url_list", "url", "src")) {
+                    val value = address.opt(key)
+                    if (value is String) add(value)
+                    if (value is JSONArray) repeat(minOf(value.length(), 12)) {
+                        (value.opt(it) as? String)?.let(add)
+                    }
+                }
+            }
+        }
+    }
+    when (node) {
+        is JSONObject -> {
+            for (key in listOf("playAddr", "play_addr", "playUrl", "play_url")) readAddress(node.opt(key))
+            val keys = node.keys()
+            while (keys.hasNext()) readPlaybackUrls(node.opt(keys.next()), add, depth + 1)
+        }
+        is JSONArray -> repeat(minOf(node.length(), 100)) { readPlaybackUrls(node.opt(it), add, depth + 1) }
+    }
+}
 
 internal fun mergePageText(primary: String, fallback: String): String {
     val lines = primary.lines().map { it.trim() }.toHashSet()
@@ -59,6 +104,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             }
         }
         val media = linkedMapOf<String, String>()
+        val playback = linkedSetOf<String>()
         fun addMedia(raw: String, category: String) {
             if (raw.isBlank() || media.size >= 50) return
             val resolved = runCatching { URL(connection.url, Html.fromHtml(raw, 0).toString()) }.getOrNull()
@@ -132,6 +178,10 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
                 candidates.forEach { candidate ->
                     val data = runCatching { JSONTokener(candidate).nextValue() }.getOrNull()
                     readSchemaMedia(data, ::addMedia, descriptions)
+                    if (isDouyinPage(connection.url.toString())) readPlaybackUrls(data, { rawUrl ->
+                        val candidate = runCatching { URL(connection.url, rawUrl).toString() }.getOrNull()
+                        if (candidate != null && playback.size < 20 && isPlayableCaptureUrl(candidate)) playback.add(candidate)
+                    })
                 }
             }
         }
@@ -154,7 +204,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
                 ?.takeIf { it.protocol in setOf("http", "https") && it.host.isNotBlank() }?.toString()
         }.distinct().take(100).toList()
         PublicPage(paragraphs.filter(String::isNotBlank).joinToString("\n\n").take(60000), media, appOnly, links,
-            source = "zhihu-body".takeIf { zhihuBody.isNotBlank() })
+            source = "zhihu-body".takeIf { zhihuBody.isNotBlank() }, playbackVideos = playback.toList())
     } finally {
         connection.disconnect()
     }
@@ -242,6 +292,7 @@ private fun readXPost(postId: String): PublicPage? {
         val authorName = user?.optString("name").orEmpty()
         val handle = user?.optString("screen_name").orEmpty()
         val media = linkedMapOf<String, String>()
+        val playback = linkedSetOf<String>()
         val altText = mutableListOf<String>()
         fun addMedia(raw: String?, category: String) {
             if (raw.isNullOrBlank() || media.size >= 50) return

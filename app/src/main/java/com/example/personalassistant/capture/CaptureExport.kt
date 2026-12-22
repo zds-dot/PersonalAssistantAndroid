@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class CaptureMedia(val url: String, val category: String, val name: String, val referer: String? = null)
+internal data class CaptureMedia(val url: String, val category: String, val name: String, val referer: String? = null, val originalPlayback: Boolean = false)
 
 internal suspend fun saveCapturedText(context: Context, text: String) = withContext(Dispatchers.IO) {
     val name = "正文-${System.currentTimeMillis()}.txt"
@@ -307,7 +307,7 @@ private fun canOpenCapture(file: File, format: CaptureFormat): Boolean {
     }.getOrDefault(false)
 }
 
-private suspend fun convertCapture(source: File, target: File, format: CaptureFormat) {
+private suspend fun convertCapture(source: File, target: File, format: CaptureFormat, preserveVideoStream: Boolean) {
     suspend fun encode(options: List<String>): Boolean {
         val encoded = suspendCancellableCoroutine<Boolean> { continuation ->
             val args = listOf("-v", "error", "-xerror", "-y", "-i", source.absolutePath) + options + target.absolutePath
@@ -323,11 +323,11 @@ private suspend fun convertCapture(source: File, target: File, format: CaptureFo
         CaptureFormat.IMAGE -> encode(listOf("-map", "0:v:0", "-frames:v", "1", "-c:v", "png"))
         CaptureFormat.VIDEO -> {
             val streams = listOf("-map", "0:v:0", "-map", "0:a:0?", "-movflags", "+faststart")
-            encode(streams + listOf("-c", "copy")) ||
+            encode(streams + listOf("-c", "copy")) || !preserveVideoStream &&
                 encode(streams + listOf("-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"))
         }
     }
-    check(ok) { "未能转换为 ${format.extension.uppercase()}，请检查来源是否可访问、内容是否完整" }
+    check(ok) { if (preserveVideoStream) "播放器视频无法无损封装成可播放的 MP4" else "未能转换为 ${format.extension.uppercase()}，请检查来源是否可访问、内容是否完整" }
 }
 
 private suspend fun trimRecognizedDouyinOutro(video: File) {
@@ -400,8 +400,8 @@ private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, f
         if (uri.scheme == "file") File(checkNotNull(uri.path)).copyTo(input, overwrite = true)
         else downloadCapture(media.url, input, media.referer)
         check(input.length() > 0) { "下载结果为空" }
-        convertCapture(input, target, format)
-        if (format == CaptureFormat.VIDEO && listOfNotNull(media.url, media.referer).any { packagePlatformForUrl(it) == "抖音" }) {
+        convertCapture(input, target, format, preserveVideoStream = media.originalPlayback)
+        if (!media.originalPlayback && format == CaptureFormat.VIDEO && listOfNotNull(media.url, media.referer).any { packagePlatformForUrl(it) == "抖音" }) {
             trimRecognizedDouyinOutro(target)
         }
         return target

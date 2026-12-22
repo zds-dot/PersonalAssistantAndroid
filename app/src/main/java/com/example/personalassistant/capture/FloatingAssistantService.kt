@@ -264,10 +264,16 @@ class FloatingAssistantService : Service() {
                                 rendered.appOnly || initial?.appOnly == true,
                                 (initial?.links.orEmpty() + rendered.links).distinct(),
                                 initial?.source ?: rendered.source,
+                                (rendered.playbackVideos + initial?.playbackVideos.orEmpty()).distinct(),
                             )
                         }
                         linkReadFailed = initial == null && rendered == null
                         refreshResults?.invoke()
+                    }
+                    if (isDouyinPage(value)) publicPage = publicPage?.let { result ->
+                        val playback = result.playbackVideos.firstOrNull(::isPlayableCaptureUrl)
+                        result.copy(media = result.media.filterValues { it != "视频" } +
+                            (playback?.let { mapOf(it to "视频") } ?: emptyMap()))
                     }
                     val page = publicPage
                     readingBody = false
@@ -301,6 +307,7 @@ class FloatingAssistantService : Service() {
                     refreshResults?.invoke()
                     showFeedback(when {
                         linkReadFailed -> "读取链接失败"
+                        isDouyinPage(value) && page?.media?.containsValue("视频") != true -> "未获得抖音播放器的视频源"
                         page?.text.isNullOrBlank() -> "网页未提供可读正文，请检查采集结果"
                         derivedAudioFailed > 0 -> "解析完成，$derivedAudioFailed 个视频未能分离音轨"
                         else -> "解析完成"
@@ -389,6 +396,8 @@ class FloatingAssistantService : Service() {
                     val box = CheckBox(this).apply {
                         text = if (Uri.parse(url).scheme == "file") {
                             "视频音轨 · " + Uri.parse(url).path.orEmpty().substringAfterLast('.').uppercase()
+                        } else if (category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty()) {
+                            "播放器原视频 · " + captureDisplayLabel(url, category)
                         } else captureDisplayLabel(url, category)
                         setTextColor(panelInk())
                         maxLines = 2
@@ -422,7 +431,8 @@ class FloatingAssistantService : Service() {
             val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
             val media = selected.filterValues { it.isChecked }.keys.map { url ->
                 val category = if (url == sourceInputLink) "链接" else publicPage?.media?.get(url) ?: mediaCategory(url)
-                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink)
+                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink,
+                    originalPlayback = category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty())
             }
             if (body.isBlank() && media.isEmpty()) {
                 showFeedback("请勾选要保存的内容")
@@ -464,7 +474,8 @@ class FloatingAssistantService : Service() {
 
             val downloads = urls.map { url ->
                 val category = publicPage?.media?.get(url) ?: mediaCategory(url)
-                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink)
+                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink,
+                    originalPlayback = category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty())
             }
             if (downloads.isNotEmpty()) scope.launch {
                 showFeedback("正在转换并保存媒体…")

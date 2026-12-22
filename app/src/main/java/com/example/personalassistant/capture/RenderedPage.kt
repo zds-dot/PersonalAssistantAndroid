@@ -56,6 +56,7 @@ internal suspend fun inspectRenderedPage(
         var text = ""
         val media = linkedMapOf<String, String>()
         val links = linkedSetOf<String>()
+        val playback = linkedSetOf<String>()
         var appOnly = false
         repeat(6) { attempt ->
             onProgress(attempt + 1, 6)
@@ -75,13 +76,14 @@ internal suspend fun inspectRenderedPage(
                     val category = entry.optString(1).ifBlank { renderedMediaCategory(url).orEmpty() }
                     if (Uri.parse(url).scheme in setOf("http", "https") && category in setOf("视频", "图片", "音频")) {
                         media.putIfAbsent(url, category)
+                        if (category == "视频" && entry.optBoolean(2) && isPlayableCaptureUrl(url)) playback.add(url)
                     }
                 }
             }
             media.putAll(requestedMedia)
             // Captions may arrive after the player. Keep sampling until the final pass.
         }
-        return PublicPage(text, media, appOnly, links.toList())
+        return PublicPage(text, media, appOnly, links.toList(), playbackVideos = playback.toList())
     } finally {
         browser.stopLoading()
         host.removeView(browser)
@@ -112,8 +114,8 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
           const media = [];
           for (const [selector, category] of [['video, video source','视频'],['audio, audio source','音频'],['img, picture source','图片']]) {
             for (const element of Array.from(document.querySelectorAll(selector)).slice(0, 20)) {
-              const url = element.currentSrc || element.src || element.getAttribute('data-src') || element.getAttribute('data-original') || element.poster;
-              if (url && !url.startsWith('data:') && !url.startsWith('blob:')) media.push([url, category]);
+              const url = element.currentSrc || element.src || element.getAttribute('data-src') || element.getAttribute('data-original');
+              if (url && !url.startsWith('data:') && !url.startsWith('blob:')) media.push([url, category, element.tagName === 'VIDEO' && !!element.currentSrc && element.videoWidth > 0]);
               const srcset = element.srcset || element.getAttribute('srcset') || '';
               for (const part of srcset.split(',')) { const candidate = part.trim().split(/\\s+/)[0]; if (candidate && !candidate.startsWith('data:')) media.push([candidate, category]); }
               if (element.tagName === 'VIDEO') {
