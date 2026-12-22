@@ -1212,11 +1212,11 @@ private fun AssistantScreen(
                 val searchQueries = if (useLocalResourceSearch && isResourceQuery && activeChannel != null) {
                     runCatching {
                         apiClient.complete(
-                            "为本地资料检索改写用户查询。只根据原句，输出最多3行简短中文检索表达：保留原意，补充合理近义词、口语说法和可能的隐喻/梗表达；隐喻不确定时不要编造。不得回答问题、添加原句没有的人物或情节、改变明确的媒体类型。每行一个表达，不要编号。\n原句：$message",
-                            maxTokens = 180,
+                            "将用户记忆改写成个人资源库的检索表达，只输出最多六行，每行一个短语，不加标题或编号。先提取辨识度最高的名称、文字、物件组合、数量、动作或关系；再写常见正式名、简称、近义词、口语、俚语或有依据的梗；最后写一两条较宽的场景描述，同时保留至少一个原有线索。组合关系保持原意，例如‘西方三圣接引图’可扩为‘西方三圣接引画像’‘阿弥陀佛与观音、大势至三尊接引’‘三尊佛菩萨并立的接引画’，不要把泛称‘佛像’独立当成结果。用户只记得含糊印象时，最多给两种有依据的解释。保留否定和媒体类型，不添加无依据的人名地点或事件，不输出答案。\n用户原话：$message",
+                            maxTokens = 320,
                         ).lineSequence().map { it.trim().removePrefix("- ").removePrefix("• ") }
                             .filter { it.isNotBlank() && it.length <= 100 }
-                            .take(3).toList()
+                            .distinct().take(6).toList()
                     }.getOrDefault(emptyList())
                 } else emptyList()
                 val retrievalQueries = (listOf(message) + searchQueries).distinct()
@@ -1235,8 +1235,13 @@ private fun AssistantScreen(
                 val rankedPrimary: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
                     .sortedByDescending { asset ->
                         val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.sourceFolder.orEmpty()} ${asset.visionLabels} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
-                        val lexical = retrievalQueries.flatMap(::historySearchTerms).distinct().count { searchable.contains(it.lowercase()) }
-                        (semanticScoreById[asset.id] ?: 0f) * 2f + lexical.toFloat()
+                        val originalTerms = historySearchTerms(message)
+                        val original = originalTerms.count { searchable.contains(it.lowercase()) }
+                        val expanded = searchQueries.maxOfOrNull { phrase ->
+                            val terms = historySearchTerms(phrase)
+                            if (terms.isEmpty()) 0f else terms.count { searchable.contains(it.lowercase()) }.toFloat() / terms.size
+                        } ?: 0f
+                        (semanticScoreById[asset.id] ?: 0f) * 3f + original * 1.5f + expanded * 2f
                     }
                 val textSupplements = if (requestedCategory != null && requestedCategory != TEXT_SEARCH_GROUP && isResourceQuery) {
                     (retrievalQueries.flatMap { repository.searchByMetadata(it, TEXT_SEARCH_GROUP) } +
