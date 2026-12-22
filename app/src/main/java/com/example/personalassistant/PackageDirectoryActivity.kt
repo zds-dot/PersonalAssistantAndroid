@@ -62,7 +62,7 @@ private val unassignedPackagePlatforms = setOf(null, "其他", "其他平台", "
 internal const val PACKAGE_SELF_CREATED = "自建"
 
 internal data class PackageProject(val id: String, val name: String, val folderId: String? = null, val platform: String? = null,
-    val sourceUrl: String? = null, val replacedVersion: Boolean = false)
+    val sourceUrl: String? = null, val replacedVersion: Boolean = false, val trashedAt: Long = 0L)
 internal fun PackageProject.displayPlatform() = platform.takeUnless { it in unassignedPackagePlatforms }
 
 internal data class PackageFolder(val id: String, val name: String, val parentId: String? = null)
@@ -139,7 +139,7 @@ internal class PackageDirectory(private val context: Context) {
                 val item = array.getJSONObject(index)
                 PackageProject(item.getString("id"), item.getString("name"), item.optString("folderId").takeIf { it.isNotBlank() },
                     item.optString("platform").takeIf { it.isNotBlank() },
-                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"))
+                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"), item.optLong("trashedAt"))
             }
         } else if (legacy.contains("cards")) listOf(PackageProject(LEGACY_PROJECT, "原有画布")) else emptyList()
         return projects
@@ -173,7 +173,7 @@ internal class PackageDirectory(private val context: Context) {
             val item = array.getJSONObject(index)
             PackageProject(item.getString("id"), item.getString("name"),
                 item.optString("folderId").takeIf { it.isNotBlank() }, item.optString("platform").takeIf { it.isNotBlank() },
-                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"))
+                    item.optString("sourceUrl").takeIf { it.isNotBlank() }, item.optBoolean("replacedVersion"), item.optLong("trashedAt"))
         }
     }
 
@@ -186,14 +186,14 @@ internal class PackageDirectory(private val context: Context) {
         }
         val previous = older.lastOrNull()
         val updated = if (previous == null) project else project.copy(name = previous.name, folderId = previous.folderId)
-        saveProjectLists(listOf(updated) + (active - older.toSet()), readTrash() + older.map { it.copy(replacedVersion = true) })
+        saveProjectLists(listOf(updated) + (active - older.toSet()), readTrash() + older.map { it.copy(replacedVersion = true, trashedAt = System.currentTimeMillis()) })
         updated.name
     }
 
     fun moveToTrash(ids: List<String>) = synchronized(packageDirectoryLock) {
         val active = read()
         val removed = active.filter { it.id in ids }
-        saveProjectLists(active - removed.toSet(), readTrash().filterNot { it.id in ids } + removed)
+        saveProjectLists(active - removed.toSet(), readTrash().filterNot { it.id in ids } + removed.map { it.copy(trashedAt = System.currentTimeMillis()) })
     }
 
     fun restoreFromTrash(id: String) = synchronized(packageDirectoryLock) {
@@ -207,7 +207,7 @@ internal class PackageDirectory(private val context: Context) {
                 .map { if (it == 1) base else "$base $it" }.first { it !in reservedNames }
             restoring.copy(name = name)
         } else restoring
-        saveProjectLists(active.filterNot { it.id == id } + restored, trash.filterNot { it.id == id })
+        saveProjectLists(active.filterNot { it.id == id } + restored.copy(trashedAt = 0L), trash.filterNot { it.id == id })
     }
 
     private fun saveProjectLists(active: List<PackageProject>, trash: List<PackageProject>) {
@@ -215,8 +215,17 @@ internal class PackageDirectory(private val context: Context) {
             .putString("trash_projects", encodeProjects(trash)).apply()
     }
 
-    fun deleteFromTrash(id: String) {
-        val item = readTrash().firstOrNull { it.id == id } ?: return
+    fun cleanupExpiredTrash() = synchronized(packageDirectoryLock) {
+        val now = System.currentTimeMillis()
+        val stored = readTrash()
+        val trash = stored.map { if (it.trashedAt == 0L) it.copy(trashedAt = now) else it }
+        val expired = trash.filter { it.trashedAt <= now - TRASH_RETENTION_MS }
+        if (expired.isNotEmpty() || trash != stored) saveTrash(trash - expired.toSet())
+        removeContents(expired)
+    }
+
+    fun deleteFromTrash(id: String) = synchronized(packageDirectoryLock) {
+        val item = readTrash().firstOrNull { it.id == id } ?: return@synchronized
         removeContents(listOf(item))
         saveTrash(readTrash().filterNot { it.id == id })
     }
@@ -233,7 +242,7 @@ internal class PackageDirectory(private val context: Context) {
         items.forEach { item ->
             put(JSONObject().put("id", item.id).put("name", item.name)
                 .put("folderId", item.folderId.orEmpty()).put("platform", item.platform.orEmpty())
-                .put("sourceUrl", item.sourceUrl.orEmpty()).put("replacedVersion", item.replacedVersion))
+                .put("sourceUrl", item.sourceUrl.orEmpty()).put("replacedVersion", item.replacedVersion).put("trashedAt", item.trashedAt))
         }
     }.toString()
 

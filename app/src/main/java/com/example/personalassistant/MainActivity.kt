@@ -327,7 +327,7 @@ private fun restoreChat(context: android.content.Context): List<ChatMessage> = r
     (0 until json.length()).mapNotNull { index ->
         val item = json.optJSONObject(index) ?: return@mapNotNull null
         decodeChatMessage(item)
-        }.filter { it.text.isNotBlank() }
+        }.filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
 }.getOrDefault(emptyList())
 
 private fun encodeChat(messages: List<ChatMessage>): String = JSONArray().apply {
@@ -358,19 +358,20 @@ private fun sessionTitle(messages: List<ChatMessage>): String = messages.firstOr
     ?.text?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotBlank() }
     ?.let { if (it.length > 28) it.take(28) + "…" else it } ?: "新对话"
 
-private fun restoreChatSessions(context: android.content.Context): List<ChatSession> {
+private fun restoreChatSessions(context: android.content.Context, trash: Boolean = false): List<ChatSession> {
     val preferences = context.getSharedPreferences("assistant_chat", android.content.Context.MODE_PRIVATE)
-    val stored = preferences.getString("sessions", null)
+    val stored = preferences.getString(if (trash) "trash_sessions" else "sessions", null)
     if (!stored.isNullOrBlank()) {
         val restored = runCatching {
             val json = JSONArray(stored)
             (0 until json.length()).mapNotNull sessionLoop@ { index ->
                 val item = json.optJSONObject(index) ?: return@sessionLoop null
+                if (trash && item.optLong("trashedAt") <= System.currentTimeMillis() - TRASH_RETENTION_MS) return@sessionLoop null
                 val messagesJson = item.optJSONArray("messages") ?: JSONArray()
                 val messages = (0 until messagesJson.length()).mapNotNull messageLoop@ { messageIndex ->
                     val message = messagesJson.optJSONObject(messageIndex) ?: return@messageLoop null
                     decodeChatMessage(message)
-                }.filter { it.text.isNotBlank() }
+                }.filter { it.text.isNotBlank() || it.attachments.isNotEmpty() }
                 ChatSession(
                     id = item.optString("id").takeIf { it.isNotBlank() } ?: "chat-$index",
                     title = item.optString("title").ifBlank { sessionTitle(messages) },
@@ -381,6 +382,7 @@ private fun restoreChatSessions(context: android.content.Context): List<ChatSess
         }.getOrNull()
         if (!restored.isNullOrEmpty()) return restored
     }
+    if (trash) return emptyList()
     // One-time migration: preserve the existing single chat as the first session.
     val legacyMessages = restoreChat(context)
     return listOf(ChatSession("legacy-${System.currentTimeMillis()}", sessionTitle(legacyMessages), System.currentTimeMillis(), legacyMessages))
@@ -680,6 +682,8 @@ private fun AssistantScreen(
     val chatListState = rememberLazyListState()
     var pendingChatJump by remember { mutableIntStateOf(-1) }
     var showChatDrawer by remember { mutableStateOf(false) }
+    var showChatTrash by remember { mutableStateOf(false) }
+    var chatTrash by remember { mutableStateOf(emptyList<ChatSession>()) }
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
     var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
     var useLocalResourceSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(modelParameterPrefs.getBoolean("use_resource_search", true)) }
@@ -798,7 +802,15 @@ private fun AssistantScreen(
         val nextActive = if (deletingActive) remaining.first().id else activeSession.id
         sessions = remaining
         activeSessionId = nextActive
-        persistChatSessions(context, remaining, nextActive)
+        val prefs = context.getSharedPreferences("assistant_chat", 0)
+        synchronized(chatTrashLock) {
+            val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
+            val entry = JSONArray(encodeChatSessions(saved.filter { it.id == session.id })).getJSONObject(0)
+            trash.put(entry.put("trashedAt", System.currentTimeMillis()))
+            prefs.edit().putString("sessions", encodeChatSessions(remaining))
+                .putString("active_session_id", nextActive).putString("trash_sessions", trash.toString())
+                .remove("messages").apply()
+        }
         pendingDeleteSession = null
     }
     // Only observe the large asset tables on pages that actually render them; chat/library stay light.
@@ -1479,6 +1491,7 @@ private fun AssistantScreen(
                             Text("开启新对话")
                         }
                         HorizontalDivider()
+                        TextButton(onClick = { chatTrash = restoreChatSessions(context, true); showChatTrash = true }) { Text("聊天回收站") }
                         if (sessions.isEmpty()) {
                             Text("还没有聊天记录", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
@@ -1530,11 +1543,41 @@ private fun AssistantScreen(
             }
         }
     }
+    if (showChatTrash) AlertDialog(
+        onDismissRequest = { showChatTrash = false },
+        title = { Text("聊天回收站 · 保留 30 天") },
+        text = {
+            if (chatTrash.isEmpty()) Text("回收站是空的")
+            else LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(chatTrash, key = { it.id }) { session ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(session.title, Modifier.weight(1f), maxLines = 2)
+                        TextButton(enabled = !sending, onClick = {
+                            synchronized(chatTrashLock) {
+                                val prefs = context.getSharedPreferences("assistant_chat", 0)
+                                if (restoreChatSessions(context, true).any { it.id == session.id }) {
+                                    val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
+                                    val retained = JSONArray((0 until trash.length()).map(trash::getJSONObject)
+                                        .filterNot { it.optString("id") == session.id })
+                                    val restored = snapshotActiveSession().filterNot { it.id == session.id } + session
+                                    prefs.edit().putString("sessions", encodeChatSessions(restored))
+                                        .putString("trash_sessions", retained.toString()).apply()
+                                    sessions = restored
+                                }
+                            }
+                            chatTrash = restoreChatSessions(context, true)
+                        }) { Text("恢复") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showChatTrash = false }) { Text("关闭") } },
+    )
     pendingDeleteSession?.let { session ->
         AlertDialog(
             onDismissRequest = { pendingDeleteSession = null },
             title = { Text("删除聊天？") },
-            text = { Text("将永久删除“${session.title}”及其中保存的聊天记录。此操作无法撤销。") },
+            text = { Text("删除后可在聊天回收站恢复，保留 30 天。") },
             confirmButton = { TextButton(onClick = { deleteChatSession(session) }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } },
         )
@@ -3703,3 +3746,14 @@ private enum class BrowseSort(val label: String) {
 private val densityNames = listOf("最小", "小", "中", "大", "最大")
 
 
+
+internal const val TRASH_RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+private val chatTrashLock = Any()
+
+internal fun cleanupExpiredChatTrash(context: android.content.Context) = synchronized(chatTrashLock) {
+    val prefs = context.getSharedPreferences("assistant_chat", 0)
+    val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
+    val cutoff = System.currentTimeMillis() - TRASH_RETENTION_MS
+    val retained = (0 until trash.length()).map(trash::getJSONObject).filter { it.optLong("trashedAt") > cutoff }
+    if (retained.size != trash.length()) prefs.edit().putString("trash_sessions", JSONArray(retained).toString()).apply()
+}

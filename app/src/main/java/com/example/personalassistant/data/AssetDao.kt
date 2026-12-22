@@ -54,7 +54,7 @@ interface AssetDao {
     @Query("SELECT * FROM assets WHERE uri = :uri LIMIT 1") suspend fun getByUri(uri: String): Asset?
     @Query("SELECT * FROM assets WHERE source = 'device' AND category IN ('IMAGE','VIDEO','AUDIO') AND inTrash = 0 AND uri LIKE 'content://media/%'") suspend fun getDeviceMediaAssets(): List<Asset>
     @Query("SELECT * FROM assets WHERE source = 'device' AND inTrash = 0 AND category = :category AND displayName = :name AND sizeBytes = :size AND uri LIKE 'content://media/%'") suspend fun findMovedMediaCandidates(category: String, name: String, size: Long): List<Asset>
-    @Query("DELETE FROM assets WHERE uri = :uri AND source = 'device'") suspend fun deleteDeviceMediaUri(uri: String): Int
+    @Query("DELETE FROM assets WHERE uri = :uri AND source = 'device' AND inTrash = 0") suspend fun deleteDeviceMediaUri(uri: String): Int
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(asset: Asset): Long
     @Query("UPDATE assets SET sourceFolder = :folder WHERE id = :id") suspend fun updateSourceFolder(id: Long, folder: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(asset: Asset)

@@ -123,7 +123,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     suspend fun moveToTrash(ids: List<Long>) = dao.moveToTrash(ids, System.currentTimeMillis())
     suspend fun restoreFromTrash(ids: List<Long>) = dao.restoreFromTrash(ids)
     suspend fun cleanupExpiredTrash(now: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
-        val cutoff = now - 30L * 24 * 60 * 60 * 1000
+        val cutoff = now - com.example.personalassistant.TRASH_RETENTION_MS
         val expired = dao.getExpiredTrash(cutoff)
         val removed = mutableListOf<Long>()
         expired.forEach { asset ->
@@ -364,8 +364,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val row = try { resolverQuery(uri, projection) } catch (_: Exception) { return@withContext false }
         if (row == null) {
             val old = dao.getByUri(uri.toString()) ?: return@withContext true
-            semanticDao.deleteChunksFor(old.id)
-            dao.deleteDeviceMediaUri(uri.toString())
+            if (!old.inTrash && dao.deleteDeviceMediaUri(uri.toString()) > 0) semanticDao.deleteChunksFor(old.id)
             return@withContext true
         }
         val name = row.name
@@ -394,7 +393,12 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long, val folder: String?)
 
     private fun resolverQuery(uri: Uri, projection: Array<String>): MediaStoreRow? {
-        val cursor = context.contentResolver.query(uri, projection, null, null, null)
+        val cursor = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val args = android.os.Bundle().apply {
+                putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+            }
+            context.contentResolver.query(uri, projection, args, null)
+        } else context.contentResolver.query(uri, projection, null, null, null))
             ?: throw IOException("媒体库暂时无法读取该文件记录")
         cursor.use {
             if (!it.moveToFirst()) return null
