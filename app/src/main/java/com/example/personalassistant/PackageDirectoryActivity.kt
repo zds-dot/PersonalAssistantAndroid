@@ -115,6 +115,13 @@ internal class PackageDirectory(private val context: Context) {
                     }
                 }
             }
+            fields.add(packageCanvasPreferences(context, project.id).getString("capture_text_index", "").orEmpty())
+            if (!textOnly) {
+                val indexed = runCatching {
+                    JSONArray(packageCanvasPreferences(context, project.id).getString("capture_media_index", "[]"))
+                }.getOrElse { JSONArray() }
+                for (index in 0 until indexed.length()) fields.add(indexed.optString(index))
+            }
             fields.distinct().flatMap { field ->
                 literalSearchExcerpts(field, query).map { PackageSearchHit(project, it) }
             }

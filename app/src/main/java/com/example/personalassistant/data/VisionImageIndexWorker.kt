@@ -41,7 +41,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 if (isStopped) break
                 setProgress(workDataOf(KEY_PROGRESS to completed, KEY_TOTAL to batch.size, KEY_REMAINING to dao.countPendingVisualIndexes()))
                 val frames = try {
-                    if (asset.category == AssetCategory.VIDEO.name) loadVideoFrames(Uri.parse(asset.uri)) else listOf(loadJpeg(Uri.parse(asset.uri)))
+                    if (asset.category == AssetCategory.VIDEO.name) loadIndexVideoFrames(applicationContext, Uri.parse(asset.uri)) else listOf(loadIndexJpeg(applicationContext, Uri.parse(asset.uri)))
                 } catch (e: Exception) {
                     throw IllegalStateException("读取媒体“${asset.displayName}”失败：源文件可能已移动，或系统读取授权已失效。请重新扫描媒体库后重试。", e)
                 }
@@ -61,48 +61,6 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         } finally { database.close() }
     }
 
-    private fun loadJpeg(uri: Uri): ByteArray {
-        val resolver = applicationContext.contentResolver
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsInput = resolver.openInputStream(uri) ?: error("无法读取图片")
-        boundsInput.use { BitmapFactory.decodeStream(it, null, bounds) }
-        require(bounds.outWidth > 0 && bounds.outHeight > 0) { "图片格式无法读取" }
-        var sample = 1
-        while (bounds.outWidth / sample > MAX_EDGE * 2 || bounds.outHeight / sample > MAX_EDGE * 2) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
-        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-            ?: error("无法解码图片")
-        val scaled = if (maxOf(decoded.width, decoded.height) > MAX_EDGE) {
-            val ratio = MAX_EDGE.toFloat() / maxOf(decoded.width, decoded.height)
-            Bitmap.createScaledBitmap(decoded, (decoded.width * ratio).toInt().coerceAtLeast(1), (decoded.height * ratio).toInt().coerceAtLeast(1), true)
-        } else decoded
-        return try {
-            ByteArrayOutputStream().use { out ->
-                check(scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) { "图片压缩失败" }
-                out.toByteArray()
-            }
-        } finally {
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
-        }
-    }
-
-    private fun loadVideoFrames(uri: Uri): List<ByteArray> {
-        val retriever = MediaMetadataRetriever()
-        try {
-            retriever.setDataSource(applicationContext, uri)
-            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(1L)
-                ?: error("无法读取视频时长")
-            val count = 5
-            return (0 until count).mapNotNull { index ->
-                val timeMs = duration * index / (count - 1)
-                val frame = retriever.getScaledFrameAtTime(timeMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MAX_EDGE, MAX_EDGE) ?: return@mapNotNull null
-                try { ByteArrayOutputStream().use { out -> if (frame.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) out.toByteArray() else null } }
-                finally { frame.recycle() }
-            }.also { check(it.isNotEmpty()) { "视频中没有可读取的关键帧" } }
-        } finally { runCatching { retriever.release() } }
-    }
-
     companion object {
         const val UNIQUE_WORK = "image-visual-caption-index"
         const val KEY_PROGRESS = "progress"
@@ -116,8 +74,6 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         const val KEY_CHANNEL_ID = "channelId"
         private const val BATCH_SIZE = 8
         const val MAX_SELECTED_IMAGES = 100
-        private const val MAX_EDGE = 1152
-        private const val JPEG_QUALITY = 78
         private const val MAX_DESCRIPTION_CHARS = 1200
 
         fun enqueue(context: Context, assetIds: List<Long>, channelId: String) {
@@ -146,4 +102,49 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
 
         fun cancel(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK)
     }
+}
+
+private const val MAX_EDGE = 1152
+private const val JPEG_QUALITY = 78
+
+internal fun loadIndexJpeg(context: Context, uri: Uri): ByteArray {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val boundsInput = resolver.openInputStream(uri) ?: error("无法读取图片")
+    boundsInput.use { BitmapFactory.decodeStream(it, null, bounds) }
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "图片格式无法读取" }
+    var sample = 1
+    while (bounds.outWidth / sample > MAX_EDGE * 2 || bounds.outHeight / sample > MAX_EDGE * 2) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample; inPreferredConfig = Bitmap.Config.RGB_565 }
+    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: error("无法解码图片")
+    val scaled = if (maxOf(decoded.width, decoded.height) > MAX_EDGE) {
+        val ratio = MAX_EDGE.toFloat() / maxOf(decoded.width, decoded.height)
+        Bitmap.createScaledBitmap(decoded, (decoded.width * ratio).toInt().coerceAtLeast(1), (decoded.height * ratio).toInt().coerceAtLeast(1), true)
+    } else decoded
+    return try {
+        ByteArrayOutputStream().use { out ->
+            check(scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) { "图片压缩失败" }
+            out.toByteArray()
+        }
+    } finally {
+        if (scaled !== decoded) scaled.recycle()
+        decoded.recycle()
+    }
+}
+
+internal fun loadIndexVideoFrames(context: Context, uri: Uri): List<ByteArray> {
+    val retriever = MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(context, uri)
+        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(1L)
+            ?: error("无法读取视频时长")
+        val count = 5
+        return (0 until count).mapNotNull { index ->
+            val timeMs = duration * index / (count - 1)
+            val frame = retriever.getScaledFrameAtTime(timeMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, MAX_EDGE, MAX_EDGE) ?: return@mapNotNull null
+            try { ByteArrayOutputStream().use { out -> if (frame.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)) out.toByteArray() else null } }
+            finally { frame.recycle() }
+        }.also { check(it.isNotEmpty()) { "视频中没有可读取的关键帧" } }
+    } finally { runCatching { retriever.release() } }
 }

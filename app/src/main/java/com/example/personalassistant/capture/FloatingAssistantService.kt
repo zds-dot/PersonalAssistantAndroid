@@ -435,7 +435,7 @@ class FloatingAssistantService : Service() {
                 try {
                     val result = saveCapturePackage(applicationContext, body, media)
                     val counts = result.counts
-                    showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]} · 链接 ${counts["link"]}")
+                    showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]} · 链接 ${counts["link"]} · 媒体索引 ${result.indexedMedia}")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -462,33 +462,26 @@ class FloatingAssistantService : Service() {
                 }
             }
 
-            val localAudio = urls.map(Uri::parse).filter { it.scheme == "file" }
-            if (localAudio.isNotEmpty()) scope.launch {
+            val downloads = urls.map { url ->
+                val category = publicPage?.media?.get(url) ?: mediaCategory(url)
+                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink)
+            }
+            if (downloads.isNotEmpty()) scope.launch {
+                showFeedback("正在转换并保存媒体…")
                 var saved = 0
-                for (uri in localAudio) {
+                var error: String? = null
+                for (item in downloads) {
                     try {
-                        downloadDerivedAudio(applicationContext, java.io.File(checkNotNull(uri.path)))
+                        downloadCapturedMedia(applicationContext, item)
                         saved++
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) {
-                        // Continue exporting the other selected tracks.
+                    } catch (failure: Exception) {
+                        error = failure.message
                     }
                 }
-                showFeedback("已保存 $saved / ${localAudio.size} 条视频音轨")
+                showFeedback("已保存 $saved / ${downloads.size} 项媒体" + (error?.let { "：$it" } ?: ""))
             }
-            val manager = getSystemService(android.app.DownloadManager::class.java)
-            val queued = urls.filter { Uri.parse(it).scheme != "file" }.count { url ->
-                runCatching {
-                    val uri = Uri.parse(url)
-                    val fileName = captureDownloadName(uri)
-                    manager.enqueue(android.app.DownloadManager.Request(uri)
-                        .setTitle(fileName)
-                        .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "个人AI助手/$fileName")
-                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED))
-                }.isSuccess
-            }
-            android.widget.Toast.makeText(this, if (urls.isEmpty() && body.isNotBlank()) "正在保存 TXT" else if (urls.isEmpty()) "请选择可下载的内容" else "已提交 $queued / ${urls.size} 项下载", android.widget.Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(-2, dp(54)))
         root.addView(bottom)
         panel = root
