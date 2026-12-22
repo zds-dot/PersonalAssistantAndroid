@@ -149,9 +149,11 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val videoIntent = listOf("视频", "录像", "短片").any(cleaned::contains)
         val imageIntent = !videoIntent && listOf("图片", "照片", "婚纱", "新娘", "截图", "相册", "自拍", "风景").any(cleaned::contains)
         val category = categoryOverride ?: if (inferCategory && imageIntent) AssetCategory.IMAGE.name else null
-        val stopWords = setOf("这个", "那个", "一些", "什么", "帮我", "找一", "找下", "一下", "里面", "之前", "记得", "好像", "内容", "文章", "资料")
-        val terms = if (cleaned.any { it.code in 0x3400..0x9FFF }) {
-            (if (cleaned.length == 1) listOf(cleaned) else cleaned.windowed(2, 1).distinct())
+        val subject = query.trim().replaceFirst(Regex("^(?:帮我|请)?(?:在本地|本地|在资源库)?(?:搜一下|搜索|搜|找一下|查找|找)(?:一张|一幅|一下|一条|一个|张)?\\s*"), "").trim().trim('。', '？', '?', '！', '!').ifBlank { query.trim() }
+        val core = subject.lowercase().filter { it.isLetterOrDigit() || it in "._-" }
+        val stopWords = setOf("图片", "照片", "视频", "音频", "这个", "那个", "一些", "什么", "帮我", "找一", "找下", "一下", "里面", "之前", "记得", "好像", "内容", "文章", "资料")
+        val terms = if (core.any { it.code in 0x3400..0x9FFF }) {
+            (if (core.length == 1) listOf(core) else core.windowed(2, 1).distinct())
                 .filterNot { it in stopWords }.take(20)
         } else Regex("[\\p{L}\\p{N}._-]{2,}").findAll(cleaned).map { it.value }.distinct().take(12).toList().ifEmpty { listOf(cleaned) }
         val visionTerms = buildList {
@@ -164,13 +166,16 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         }.distinct()
         val matches = linkedMapOf<Long, Asset>()
         dao.searchByMetadataTerm(query.trim(), category).forEach { matches[it.id] = it }
+        if (subject != query.trim()) dao.searchByMetadataTerm(subject, category).forEach { matches[it.id] = it }
         visionTerms.forEach { term -> dao.searchByMetadataTerm(term, category).forEach { matches[it.id] = it } }
         matches.values.map { asset ->
-            val metadata = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.category} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
+            val labels = listOf(asset.displayName, asset.userLabel.orEmpty(), asset.note, asset.sourceFolder.orEmpty(), asset.visionLabels, asset.imageDescription, asset.visualDescription, asset.searchableText)
+            val metadata = labels.joinToString(" ").lowercase()
+            val exactSubject = labels.any { it.contains(subject, ignoreCase = true) }
             val originalHits = terms.count { metadata.contains(it) }
             val visualHits = visionTerms.drop(terms.size).count { asset.imageDescription.contains(it, ignoreCase = true) || asset.visualDescription.contains(it, ignoreCase = true) }
             val bodyHits = terms.count { asset.searchableText.contains(it, ignoreCase = true) }
-            asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (asset.searchableText.contains(cleaned, ignoreCase = true)) 8 else 0)
+            asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (exactSubject) 32 else 0)
         }.filter { (_, score) -> score >= 4 }
             .sortedWith(compareByDescending<Pair<Asset, Int>> { it.second }.thenByDescending { it.first.modifiedAt })
             .take(10).map { it.first }

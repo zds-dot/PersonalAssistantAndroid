@@ -1234,7 +1234,7 @@ private fun AssistantScreen(
                 val semanticScoreById = semanticHits.associate { it.asset.id to it.score }
                 val rankedPrimary: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
                     .sortedByDescending { asset ->
-                        val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
+                        val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.sourceFolder.orEmpty()} ${asset.visionLabels} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
                         val lexical = retrievalQueries.flatMap(::historySearchTerms).distinct().count { searchable.contains(it.lowercase()) }
                         (semanticScoreById[asset.id] ?: 0f) * 2f + lexical.toFloat()
                     }
