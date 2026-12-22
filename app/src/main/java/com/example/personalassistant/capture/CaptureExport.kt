@@ -288,7 +288,7 @@ private fun canOpenCapture(file: File, format: CaptureFormat): Boolean {
                     if (format == CaptureFormat.AUDIO) mime == "audio/mpeg" else mime.startsWith("video/")
                 } ?: return@runCatching false
                 extractor.selectTrack(track)
-                if (extractor.sampleSize <= 0L) return@runCatching false
+                if (extractor.sampleTime < 0L) return@runCatching false
             } finally { extractor.release() }
             if (format != CaptureFormat.VIDEO) return@runCatching true
             val retriever = MediaMetadataRetriever()
@@ -310,8 +310,8 @@ private fun canOpenCapture(file: File, format: CaptureFormat): Boolean {
 private suspend fun convertCapture(source: File, target: File, format: CaptureFormat) {
     suspend fun encode(options: List<String>): Boolean {
         val encoded = suspendCancellableCoroutine<Boolean> { continuation ->
-        val args = listOf("-v", "error", "-xerror", "-y", "-i", source.absolutePath) + options + target.absolutePath
-        val session = FFmpegKit.executeWithArgumentsAsync(args.toTypedArray()) {
+            val args = listOf("-v", "error", "-xerror", "-y", "-i", source.absolutePath) + options + target.absolutePath
+            val session = FFmpegKit.executeWithArgumentsAsync(args.toTypedArray()) {
             continuation.resume(ReturnCode.isSuccess(it.returnCode) && target.length() > 0)
         }
             continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
