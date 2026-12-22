@@ -431,17 +431,22 @@ private fun clearHlsPlaylist(url: String, depth: Int = 0): String {
     check(lines.any { it == "#EXT-X-ENDLIST" } && lines.any { it.startsWith("#EXTINF:") }) {
         "未获得完整的视频分段列表"
     }
-    val uriAttribute = Regex("""URI="([^"]+)"""")
-    return lines.joinToString("\n", postfix = "\n") { line ->
+    val uriAttribute = Regex("""^#EXT-X-MAP:URI="([^"]+)"(,BYTERANGE="[0-9@]+")?$""")
+    val mediaTags = setOf("#EXTM3U", "#EXTINF", "#EXT-X-ENDLIST", "#EXT-X-VERSION",
+        "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE",
+        "#EXT-X-DISCONTINUITY", "#EXT-X-DISCONTINUITY-SEQUENCE", "#EXT-X-BYTERANGE",
+        "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-GAP")
+    return lines.mapNotNull { line ->
         when {
             !line.startsWith("#") -> resolve(line)
-            line.startsWith("#EXT-X-MAP:") -> uriAttribute.replace(line) { match ->
-                "URI=\"${resolve(match.groupValues[1])}\""
+            line.startsWith("#EXT-X-MAP:") -> {
+                val match = uriAttribute.matchEntire(line) ?: error("无法读取视频初始化片段")
+                "#EXT-X-MAP:URI=\"${resolve(match.groupValues[1])}\"${match.groupValues[2]}"
             }
-            line.startsWith("#EXT-X-KEY:") -> "#EXT-X-KEY:METHOD=NONE"
-            else -> line
+            line.substringBefore(':') in mediaTags -> line
+            else -> null
         }
-    }
+    }.joinToString("\n", postfix = "\n")
 }
 
 private suspend fun muxPublicHls(context: Context, url: String, output: File) {
