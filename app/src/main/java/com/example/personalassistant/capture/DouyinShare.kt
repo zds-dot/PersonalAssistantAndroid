@@ -79,6 +79,10 @@ internal fun readDouyinShare(input: String): PublicPage? {
         }
         shareVideoItem(html, id) ?: return null
     } finally { page.disconnect() }
+    return resolveShareItem(item)
+}
+
+internal fun resolveShareItem(item: JSONObject): PublicPage? {
     val video = item.optJSONObject("video") ?: return null
     val address = video.optJSONObject("play_addr") ?: return null
     val vid = address.optString("uri").takeIf { it.matches(Regex("[A-Za-z0-9_-]{8,96}")) } ?: return null

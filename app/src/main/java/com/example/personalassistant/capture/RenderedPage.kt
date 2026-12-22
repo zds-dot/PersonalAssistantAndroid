@@ -59,11 +59,22 @@ internal suspend fun inspectRenderedPage(
         val playback = linkedSetOf<String>()
         var appOnly = false
         var blobPlayerSeen = false
+        var checkedShare = false
         repeat(6) { attempt ->
             onProgress(attempt + 1, 6)
             delay(650)
             val result = withTimeoutOrNull(700) { evaluate(browser) }
             if (result != null) {
+                if (!checkedShare && isDouyinPage(address) && isDouyinPage(browser.url.orEmpty())) {
+                    val item = result.optJSONObject("shareItem")
+                    if (item != null) {
+                        checkedShare = true
+                        val source = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { resolveShareItem(item) }.getOrNull()
+                        }
+                        if (source != null) playback.addAll(source.playbackVideos)
+                    }
+                }
                 blobPlayerSeen = blobPlayerSeen || result.optBoolean("blobPlayer")
                 result.optJSONArray("links")?.let { array ->
                     for (i in 0 until array.length()) if (links.size < 100) links.add(array.optString(i))
@@ -119,6 +130,17 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
         """
         (() => {
           const media = [];
+          let shareItem = null;
+          if (/(^|\.)(iesdouyin|douyin)\.com$/i.test(location.hostname)) {
+            const id = location.pathname.match(/\/video\/([0-9]{15,22})/)?.[1];
+            for (const route of Object.values(window._ROUTER_DATA?.loaderData || {})) {
+              const item = route?.videoInfoRes?.item_list?.find(v => id && String(v.aweme_id) === id);
+              if (item?.video?.play_addr?.uri && !item.images?.length) {
+                shareItem = {video:{play_addr:item.video.play_addr},desc:item.desc};
+                break;
+              }
+            }
+          }
           let blobPlayer = false;
           for (const [selector, category] of [['video, video source','视频'],['audio, audio source','音频'],['img, picture source','图片']]) {
             for (const element of Array.from(document.querySelectorAll(selector)).slice(0, 20)) {
@@ -151,7 +173,7 @@ private suspend fun evaluate(browser: WebView): JSONObject? = suspendCancellable
           const article = document.querySelector('article, [role="article"], main');
           const visible = zhihuBody || article?.innerText?.trim() || document.body?.innerText || '';
           const captions = Array.from(document.querySelectorAll('meta[name="description"],meta[property="og:description"],meta[name="twitter:description"]')).map(m => m.content).filter(t => t && !visible.includes(t));
-          return JSON.stringify({media, blobPlayer, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
+          return JSON.stringify({media, shareItem, blobPlayer, links: [...new Set(pageLinks)].slice(0,100), body: [...new Set([visible,...captions])].join('\n').slice(0,60000)});
         })()
         """.trimIndent()
     ) { encoded ->
