@@ -7,6 +7,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import android.content.Context
 import android.net.Uri
+import android.media.MediaMetadataRetriever
+import java.util.Locale
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -280,6 +282,66 @@ private suspend fun convertCapture(source: File, target: File, format: CaptureFo
     check(ok) { "未能转换为 ${format.extension.uppercase()}，请检查来源是否可访问、内容是否完整" }
 }
 
+private suspend fun trimRecognizedDouyinOutro(video: File) {
+    if (Build.VERSION.SDK_INT < 27) return
+    val retriever = MediaMetadataRetriever()
+    val ocr = ImageTextRecognizer()
+    val trimmed = File.createTempFile("capture-outro-", ".mp4", video.parentFile)
+    try {
+        retriever.setDataSource(video.absolutePath)
+        val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return
+        if (duration < 4_000) return
+        var firstConfirmed = duration
+        var matches = 0
+        for (offset in listOf(250L, 650L, 1_050L, 1_450L, 1_850L, 2_250L, 2_650L, 3_050L)) {
+            val timestamp = duration - offset
+            val bitmap = retriever.getScaledFrameAtTime(
+                timestamp * 1_000, MediaMetadataRetriever.OPTION_CLOSEST, 480, 480,
+            ) ?: break
+            val confirmed = try {
+                var flat = 0
+                var total = 0
+                for (y in 0 until bitmap.height step 16) for (x in 0 until bitmap.width step 16) {
+                    val rgb = bitmap.getPixel(x, y)
+                    val red = rgb shr 16 and 255
+                    val green = rgb shr 8 and 255
+                    val blue = rgb and 255
+                    if (maxOf(red, green, blue) < 36) flat++
+                    total++
+                }
+                if (flat * 100 < total * 72) false else {
+                    val text = ocr.recognizeBitmap(bitmap).filter { it.isLetterOrDigit() }
+                    "抖音" in text && listOf("记录美好生活", "记录快乐生活", "抖音快乐生活").any { it in text }
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            if (!confirmed) break
+            firstConfirmed = timestamp
+            matches++
+        }
+        if (matches < 2 || firstConfirmed < 1_500) return
+        val cutoff = String.format(Locale.ROOT, "%.3f", firstConfirmed / 1_000.0)
+        val success = suspendCancellableCoroutine { continuation ->
+            val args = arrayOf("-v", "error", "-y", "-i", video.absolutePath, "-t", cutoff,
+                "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", trimmed.absolutePath)
+            val session = FFmpegKit.executeWithArgumentsAsync(args) {
+                continuation.resume(ReturnCode.isSuccess(it.returnCode) && trimmed.length() > 0)
+            }
+            continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+        }
+        if (success) java.nio.file.Files.move(trimmed.toPath(), video.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // If an end card cannot be confirmed or trimmed, keep the converted video.
+    } finally {
+        trimmed.delete()
+        runCatching { retriever.release() }
+        ocr.close()
+    }
+}
+
 private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, folder: File, prefix: String = ""): File {
     val format = media.format()
     val safeName = File(media.name).nameWithoutExtension.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(90).ifBlank { "媒体" }
@@ -291,6 +353,9 @@ private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, f
         else downloadCapture(media.url, input, media.referer)
         check(input.length() > 0) { "下载结果为空" }
         convertCapture(input, target, format)
+        if (format == CaptureFormat.VIDEO && listOfNotNull(media.url, media.referer).any { packagePlatformForUrl(it) == "抖音" }) {
+            trimRecognizedDouyinOutro(target)
+        }
         return target
     } catch (failure: Exception) {
         target.delete()
