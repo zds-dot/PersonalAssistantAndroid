@@ -243,7 +243,7 @@ class FloatingAssistantService : Service() {
                     } catch (_: Exception) {
                         null
                     }
-                    publicPage = initial
+                    publicPage = if (isDouyinPage(value)) initial?.copy(media = initial.media.filterValues { it != "视频" }) else initial
                     refreshResults?.invoke()
                     if (initial?.source != "x-syndication" && (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value)) {
                         showFeedback("正在读取网页播放器…")

@@ -105,6 +105,12 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
         }
         val media = linkedMapOf<String, String>()
         val playback = linkedSetOf<String>()
+        val douyin = isDouyinPage(connection.url.toString())
+        fun addPublicPlayerSource(raw: String) {
+            if (!douyin || raw.isBlank() || playback.size >= 20) return
+            val candidate = runCatching { URL(connection.url, Html.fromHtml(raw, 0).toString()).toString() }.getOrNull()
+            if (candidate != null && isPlayableCaptureUrl(candidate)) playback.add(candidate)
+        }
         fun addMedia(raw: String, category: String) {
             if (raw.isBlank() || media.size >= 50) return
             val resolved = runCatching { URL(connection.url, Html.fromHtml(raw, 0).toString()) }.getOrNull()
@@ -140,6 +146,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
                 else -> values["src"] ?: values["data-src"] ?: values["poster"].orEmpty()
             }
             if (category != null) addMedia(raw, category)
+            if (kind == "video") addPublicPlayerSource(values["src"].orEmpty())
             if (kind == "img" || kind == "source") {
                 val srcsetCategory = if (kind == "img") "图片" else mimeCategory(mime)
                 if (srcsetCategory != null) values["srcset"].orEmpty().split(',').map { it.trim().substringBefore(' ') }
@@ -157,7 +164,10 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
             sourceTags.findAll(player.groupValues[2]).forEach { source ->
                 val urlAttribute = attributes.findAll(source.value)
                     .firstOrNull { it.groupValues[1].equals("src", true) }
-                urlAttribute?.groupValues?.drop(2)?.firstOrNull(String::isNotEmpty)?.let { addMedia(it, category) }
+                urlAttribute?.groupValues?.drop(2)?.firstOrNull(String::isNotEmpty)?.let {
+                    addMedia(it, category)
+                    if (category == "视频") addPublicPlayerSource(it)
+                }
             }
         }
         val jsonScripts = Regex("""(?is)<script\b([^>]*)>(.*?)</script\s*>""")
@@ -178,10 +188,7 @@ internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispa
                 candidates.forEach { candidate ->
                     val data = runCatching { JSONTokener(candidate).nextValue() }.getOrNull()
                     readSchemaMedia(data, ::addMedia, descriptions)
-                    if (isDouyinPage(connection.url.toString())) readPlaybackUrls(data, { rawUrl ->
-                        val candidate = runCatching { URL(connection.url, rawUrl).toString() }.getOrNull()
-                        if (candidate != null && playback.size < 20 && isPlayableCaptureUrl(candidate)) playback.add(candidate)
-                    })
+                    if (douyin) readPlaybackUrls(data, ::addPublicPlayerSource)
                 }
             }
         }
@@ -293,6 +300,12 @@ private fun readXPost(postId: String): PublicPage? {
         val handle = user?.optString("screen_name").orEmpty()
         val media = linkedMapOf<String, String>()
         val playback = linkedSetOf<String>()
+        val douyin = isDouyinPage(connection.url.toString())
+        fun addPublicPlayerSource(raw: String) {
+            if (!douyin || raw.isBlank() || playback.size >= 20) return
+            val candidate = runCatching { URL(connection.url, Html.fromHtml(raw, 0).toString()).toString() }.getOrNull()
+            if (candidate != null && isPlayableCaptureUrl(candidate)) playback.add(candidate)
+        }
         val altText = mutableListOf<String>()
         fun addMedia(raw: String?, category: String) {
             if (raw.isNullOrBlank() || media.size >= 50) return
