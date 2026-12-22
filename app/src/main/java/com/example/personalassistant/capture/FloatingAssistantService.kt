@@ -245,7 +245,7 @@ class FloatingAssistantService : Service() {
                     }
                     publicPage = if (isDouyinPage(value)) initial?.copy(media = initial.media.filterValues { it != "视频" }) else initial
                     refreshResults?.invoke()
-                    if (initial?.source != "x-syndication" && (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value)) {
+                    if (initial?.source !in setOf("x-syndication", "douyin-share") && (initial == null || initial.text.isNotBlank() || initial.appOnly || initial.media.isEmpty() || initial.media.keys.singleOrNull() != value)) {
                         showFeedback("正在读取网页播放器…")
                         val rendered = try {
                             inspectRenderedPage(browserHost, value) { current, total ->
@@ -397,7 +397,7 @@ class FloatingAssistantService : Service() {
                         text = if (Uri.parse(url).scheme == "file") {
                             "视频音轨 · " + Uri.parse(url).path.orEmpty().substringAfterLast('.').uppercase()
                         } else if (category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty()) {
-                            "播放器原视频 · " + captureDisplayLabel(url, category)
+                            "视频播放源 · " + captureDisplayLabel(url, category)
                         } else captureDisplayLabel(url, category)
                         setTextColor(panelInk())
                         maxLines = 2

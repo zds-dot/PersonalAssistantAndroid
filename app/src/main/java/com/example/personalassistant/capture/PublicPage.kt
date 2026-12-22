@@ -69,6 +69,14 @@ internal fun mergePageText(primary: String, fallback: String): String {
 }
 
 internal suspend fun readPublicPage(url: String): PublicPage = withContext(Dispatchers.IO) {
+    if (isDouyinPage(url)) {
+        val share = try {
+            readDouyinShare(url)
+        } catch (_: java.net.SocketTimeoutException) {
+            runCatching { readDouyinShare(url) }.getOrNull()
+        } catch (_: Exception) { null }
+        if (share != null) return@withContext share
+    }
     // X's rendered post page is a JavaScript shell and commonly blocks unauthenticated WebViews.
     // Its public embed/syndication response can provide a single public post without scraping a timeline.
     val xPostId = xPostId(url)
