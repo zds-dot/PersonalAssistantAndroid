@@ -48,6 +48,21 @@ class ImageTextRecognizer {
         }
     }
 
+    /** Finds labeled account marks in the two supported corners, in normalized coordinates. */
+    suspend fun cornerAccountMarks(bitmap: Bitmap): List<android.graphics.RectF> = withContext(Dispatchers.IO) {
+        val width = bitmap.width.toFloat()
+        val height = bitmap.height.toFloat()
+        val account = Regex("@\\s*[\\p{L}\\p{N}_·.-]{2,}|(?:抖音号|快手号|小红书号|用户ID|作者ID|账号|UID|抖音|快手|小红书|TikTok)", RegexOption.IGNORE_CASE)
+        recognizer.process(InputImage.fromBitmap(bitmap, 0)).await().textBlocks
+            .flatMap { it.lines }.mapNotNull { line ->
+                val bounds = line.boundingBox ?: return@mapNotNull null
+                val topLeft = bounds.left < width * .20f && bounds.right < width * .56f && bounds.bottom < height * .25f
+                val bottomRight = bounds.right > width * .80f && bounds.left > width * .44f && bounds.top > height * .75f
+                if ((!topLeft && !bottomRight) || !account.containsMatchIn(line.text)) return@mapNotNull null
+                android.graphics.RectF(bounds.left / width, bounds.top / height, bounds.right / width, bounds.bottom / height)
+            }
+    }
+
     fun close() { recognizer.close() }
 
     /** Decode with a sample size that keeps the long edge <= maxDimension, to bound memory on 7000+ images. */

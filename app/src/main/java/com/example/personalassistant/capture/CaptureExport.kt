@@ -342,6 +342,73 @@ private suspend fun trimRecognizedDouyinOutro(video: File) {
     }
 }
 
+private suspend fun softenCornerAccountMarks(file: File, format: CaptureFormat) {
+    if (format == CaptureFormat.AUDIO) return
+    val ocr = ImageTextRecognizer()
+    val marks = mutableListOf<android.graphics.RectF>()
+    val output = File.createTempFile("capture-corners-", ".${format.extension}", file.parentFile)
+    try {
+        suspend fun inspect(bitmap: android.graphics.Bitmap?) {
+            if (bitmap == null) return
+            try {
+                ocr.cornerAccountMarks(bitmap).forEach { box ->
+                    val similar = marks.firstOrNull { android.graphics.RectF.intersects(it, box) }
+                    if (similar == null) marks.add(box) else similar.union(box)
+                }
+            } finally { bitmap.recycle() }
+        }
+        if (format == CaptureFormat.IMAGE) {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+            inspect(android.graphics.BitmapFactory.decodeFile(file.absolutePath,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }))
+        } else if (Build.VERSION.SDK_INT >= 27) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return
+                for (fraction in listOf(.05, .22, .40, .58, .76, .92)) {
+                    inspect(retriever.getScaledFrameAtTime((duration * fraction * 1000).toLong(),
+                        MediaMetadataRetriever.OPTION_CLOSEST, 960, 960))
+                }
+            } finally { runCatching { retriever.release() } }
+        }
+        if (marks.isEmpty()) return
+
+        val filters = marks.take(12).mapIndexed { i, rect ->
+            val x = ((rect.left - .012f).coerceAtLeast(0f) * 10_000).toInt()
+            val y = ((rect.top - .008f).coerceAtLeast(0f) * 10_000).toInt()
+            val w = ((rect.width() + .024f) * 10_000).toInt()
+            val h = ((rect.height() + .016f) * 10_000).toInt()
+            val input = if (i == 0) "0:v:0" else "v${i - 1}"
+            "[$input]split[base$i][copy$i];[copy$i]crop=w='min(iw-iw*$x/10000,iw*$w/10000)':h='min(ih-ih*$y/10000,ih*$h/10000)':x='iw*$x/10000':y='ih*$y/10000',boxblur=luma_radius='min(18,min(w,h)/3)':luma_power=3:chroma_radius='min(8,min(cw,ch)/3)':chroma_power=3[mask$i];[base$i][mask$i]overlay=x='main_w*$x/10000':y='main_h*$y/10000'[v$i]"
+        }
+        val args = mutableListOf("-v", "error", "-y", "-i", file.absolutePath, "-filter_complex",
+            filters.joinToString(";"), "-map", "[v${filters.lastIndex}]")
+        if (format == CaptureFormat.VIDEO) {
+            args += listOf("-map", "0:a:0?", "-c:v", "mpeg4", "-q:v", "3", "-c:a", "copy", "-movflags", "+faststart")
+        } else args += listOf("-frames:v", "1", "-c:v", "png")
+        args += output.absolutePath
+        val success = suspendCancellableCoroutine { continuation ->
+            val session = FFmpegKit.executeWithArgumentsAsync(args.toTypedArray()) {
+                continuation.resume(ReturnCode.isSuccess(it.returnCode) && output.length() > 0)
+            }
+            continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+        }
+        if (success) java.nio.file.Files.move(output.toPath(), file.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // Keep the converted media if OCR or local rendering fails.
+    } finally {
+        output.delete()
+        ocr.close()
+    }
+}
+
 private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, folder: File, prefix: String = ""): File {
     val format = media.format()
     val safeName = File(media.name).nameWithoutExtension.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(90).ifBlank { "媒体" }
@@ -356,6 +423,7 @@ private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, f
         if (format == CaptureFormat.VIDEO && listOfNotNull(media.url, media.referer).any { packagePlatformForUrl(it) == "抖音" }) {
             trimRecognizedDouyinOutro(target)
         }
+        softenCornerAccountMarks(target, format)
         return target
     } catch (failure: Exception) {
         target.delete()
