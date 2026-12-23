@@ -3,15 +3,19 @@ package cn.zds.pocketledger
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -28,13 +32,25 @@ internal val chartColors = listOf(
 @Composable
 internal fun CalendarWithTotals(
     month: YearMonth, entries: List<Entry>, selected: Int,
-    today: LocalDate, previewDay: LocalDate, total: Totals, select: (Int) -> Unit
+    today: LocalDate, previewDay: LocalDate, total: Totals, moveMonth: (Int) -> Unit,
+    select: (Int) -> Unit
 ) {
+    val move by rememberUpdatedState(moveMonth)
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${month.year} 年 ${month.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) {
+                Box(Modifier.weight(1f).pointerInput(Unit) {
+                    var distance = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onVerticalDrag = { _, pixels -> distance += pixels },
+                        onDragEnd = {
+                            if (distance <= -36.dp.toPx()) move(1)
+                            else if (distance >= 36.dp.toPx()) move(-1)
+                        },
+                    )
+                }) {
                     LedgerCalendar(month, entries, selected, today, select)
                 }
                 VerticalDivider(Modifier.height(128.dp))
@@ -58,7 +74,7 @@ internal fun CalendarWithTotals(
 private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, today: LocalDate, select: (Int) -> Unit) {
     val first = month.atDay(1).dayOfWeek.value - 1
     val count = (first + month.lengthOfMonth() + 6) / 7
-    val recorded = entries.mapTo(hashSetOf(), Entry::date)
+    val byDay = entries.groupBy(Entry::date).mapValues { totals(it.value) }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth()) {
             listOf("一", "二", "三", "四", "五", "六", "日").forEach {
@@ -75,11 +91,18 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, tod
                             val isToday = date == today
                             val future = date > today
                             val selected = day == n
-                            val hasEntries = date.toString() in recorded
+                            val daily = byDay[date.toString()]
+                            val hasEntries = daily != null
+                            val netBorder = when {
+                                daily == null -> null
+                                daily.income > daily.expense -> IncomeColor
+                                daily.income < daily.expense -> ExpenseColor
+                                else -> null
+                            }
                             val shape = RoundedCornerShape(12.dp)
                             val background = when {
-                                future -> Color(0xFF364253)
                                 selected -> MaterialTheme.colorScheme.secondaryContainer
+                                future -> Color(0xFFEBEDF0)
                                 else -> Color.Transparent
                             }
                             val status = when {
@@ -91,8 +114,8 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, tod
                                 Modifier.fillMaxSize().padding(horizontal = 1.dp, vertical = 2.dp)
                                     .clip(shape).background(background)
                                     .then(
-                                        if (isToday || (future && selected))
-                                            Modifier.border(2.dp, if (future) Color(0xFFA8C7ED) else MaterialTheme.colorScheme.primary, shape)
+                                        if (netBorder != null || isToday)
+                                            Modifier.border(2.dp, netBorder ?: MaterialTheme.colorScheme.primary, shape)
                                         else Modifier
                                     )
                                     .selectable(selected, role = Role.Button, onClick = { select(n) })
@@ -101,7 +124,7 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, tod
                             ) {
                                 Text(
                                     n.toString() + if (hasEntries) "·" else "",
-                                    color = if (future) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    color = if (future && !selected) Color(0xFF5D6671) else MaterialTheme.colorScheme.onSurface,
                                     fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,

@@ -26,7 +26,6 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.*
 import java.nio.ByteBuffer
-import java.time.LocalDate
 import kotlin.math.roundToInt
 
 class ScreenLedgerService : Service() {
@@ -124,10 +123,6 @@ class ScreenLedgerService : Service() {
 
     private fun requestFrame() {
         if (processing || display == null) return
-        if (!ledgerRecognition().canReadImages()) {
-            showCaptureError("请在助手里选择支持图片输入的 API 模型。")
-            return
-        }
         processing = true
         captureTicket++
         showProgress(5, "取得画面")
@@ -180,25 +175,29 @@ class ScreenLedgerService : Service() {
             showCaptureError("没有取得画面。页面可能限制截屏，请切到交易详情后重试。")
             return
         }
-        showProgress(25, "API 识别整页文字")
+        showProgress(15, "保存截图到流水")
         val ticket = captureTicket
         scope.launch {
-            val content = try {
-                ledgerRecognition().readImage(bitmap)
+            val id = try {
+                CaptureProcessor.enqueue(applicationContext, bitmap)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                null
+                processing = false
+                showCaptureError("没能保存截图，请重试。")
+                return@launch
             } finally {
                 bitmap.recycle()
             }
-            if (ticket != captureTicket || display == null) return@launch
-            if (content.isNullOrBlank()) {
-                processing = false
-                showCaptureError("API 没有返回可读文字，请检查连接和图片模型后重试。")
-            } else {
-                processCapturedText(content, ticket)
+            val outcome = CaptureProcessor.process(applicationContext, id) { percent, step ->
+                if (ticket == captureTicket && display != null) showProgress(percent, step)
             }
+            if (ticket != captureTicket || display == null) return@launch
+            processing = false
+            if (outcome.completed) {
+                showProgress(100, outcome.message)
+                main.postDelayed({ if (display != null && !processing && ticket == captureTicket) showButton() }, 1800)
+            } else showCaptureError(outcome.message + " 可在流水中查看。")
         }
     }
 
@@ -334,43 +333,6 @@ class ScreenLedgerService : Service() {
             addView(action("返回红点", ::showButton))
             addView(action("关闭悬浮") { stopSelf() })
         })
-    }
-
-    private fun processCapturedText(source: String, ticket: Int) {
-        showProgress(65, "整理账单")
-        scope.launch {
-            val result = withContext(Dispatchers.Default) { readScreen(source, LocalDate.now()) }
-            if (ticket != captureTicket || display == null) return@launch
-            val ready = (result as? ScreenRead.Ready)?.draft
-            val key = ready?.let(::captureKey)
-            val reason = when {
-                ready == null -> (result as ScreenRead.Uncertain).reason
-                ready.platform == null -> "没有识别到平台。"
-                ready.product == null && ready.entry.kind == Kind.EXPENSE -> "没有识别到商品或服务。"
-                key == null -> "缺少交易单号或完整时间，无法排除重复。"
-                else -> null
-            }
-            if (reason != null) {
-                processing = false
-                CaptureInbox.put(source, reason)
-                showCaptureError(if (source.isBlank()) reason else reason + "已放入青账待处理。")
-                return@launch
-            }
-            val entry = requireNotNull(ready).confirmed("其他").copy(id = requireNotNull(key))
-            showProgress(85, "写入流水")
-            try {
-                val saved = withContext(Dispatchers.IO) {
-                    LedgerDb.open(applicationContext).entries().insertNew(listOf(entry)).single() != -1L
-                }
-                processing = false
-                showProgress(100, if (saved) "已入账 " + money(entry.cents) else "这笔已经入账")
-                main.postDelayed({ if (display != null && !processing && ticket == captureTicket) showButton() }, 1800)
-            } catch (_: android.database.SQLException) {
-                processing = false
-                CaptureInbox.put(source, "写入失败。")
-                showCaptureError("写入失败，已放入青账待处理。")
-            }
-        }
     }
 
     private fun panel(vertical: Boolean, position: Int = Gravity.END or Gravity.CENTER_VERTICAL, content: LinearLayout.() -> Unit) {

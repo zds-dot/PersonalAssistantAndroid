@@ -1,20 +1,38 @@
 package cn.zds.pocketledger
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
 import java.util.UUID
 
-internal data class PendingCapture(val text: String, val reason: String)
+@Entity(tableName = "pending_captures")
+data class PendingCapture(
+    @PrimaryKey val id: String,
+    val createdAt: Long,
+    val text: String,
+    val reason: String,
+)
 
-internal object CaptureInbox {
-    private val latest = MutableStateFlow<List<PendingCapture>>(emptyList())
-    val items = latest.asStateFlow()
-    fun put(text: String, reason: String) {
-        if (text.isNotBlank()) latest.update { queue -> (queue + PendingCapture(text.take(20_000), reason)).distinct().takeLast(10) }
-    }
-    fun clear(item: PendingCapture?) { if (item != null) latest.update { it - item } }
+@Dao
+interface CaptureDao {
+    @Query("SELECT * FROM pending_captures ORDER BY createdAt DESC")
+    fun observe(): Flow<List<PendingCapture>>
+
+    @Query("SELECT * FROM pending_captures WHERE id = :id")
+    suspend fun find(id: String): PendingCapture?
+
+    @Insert
+    suspend fun add(capture: PendingCapture)
+
+    @Query("UPDATE pending_captures SET text = :text, reason = :reason WHERE id = :id")
+    suspend fun update(id: String, text: String, reason: String)
+
+    @Query("DELETE FROM pending_captures WHERE id = :id")
+    suspend fun remove(id: String)
 }
 
 internal fun captureKey(draft: ScreenDraft): String? {

@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
@@ -32,16 +34,22 @@ interface EntryDao {
     @Delete suspend fun delete(entry: Entry)
 }
 
-@Database(entities = [Entry::class], version = 1)
+@Database(entities = [Entry::class, PendingCapture::class], version = 2)
 abstract class LedgerDb : RoomDatabase() {
     abstract fun entries(): EntryDao
+    abstract fun captures(): CaptureDao
 
     companion object {
+        private val captureMigration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS pending_captures (id TEXT NOT NULL PRIMARY KEY, createdAt INTEGER NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL)")
+            }
+        }
         @Volatile private var instance: LedgerDb? = null
 
         fun open(context: Context): LedgerDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LedgerDb::class.java, "pocket-ledger.db")
-                .build().also { instance = it }
+                .addMigrations(captureMigration).build().also { instance = it }
         }
     }
 }
@@ -57,6 +65,22 @@ class LedgerViewModel(app: Application) : AndroidViewModel(app) {
     private val database = LedgerDb.open(app)
     private val repository = LedgerRepository(database.entries())
     val entries = repository.entries.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    internal val captures = database.captures().observe().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    internal fun retryCapture(id: String) {
+        viewModelScope.launch { CaptureProcessor.process(getApplication(), id) }
+    }
+    internal fun discardCapture(id: String) {
+        viewModelScope.launch { CaptureProcessor.discard(getApplication(), id) }
+    }
+    internal fun saveCapture(id: String, entries: List<Entry>, finished: (Int?) -> Unit) {
+        viewModelScope.launch {
+            try {
+                finished(CaptureProcessor.complete(getApplication(), id, entries))
+            } catch (_: android.database.SQLException) {
+                finished(null)
+            }
+        }
+    }
     fun save(entries: List<Entry>, finished: (Boolean) -> Unit) = write(finished) { repository.save(entries) }
     fun delete(entry: Entry, finished: (Boolean) -> Unit) = write(finished) { repository.delete(entry) }
     fun import(entries: List<Entry>, finished: (Int?) -> Unit) {

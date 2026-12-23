@@ -78,9 +78,10 @@ private fun LedgerScreen(model: LedgerViewModel) {
         selectedCategory = null
     }
     var creating by rememberSaveable { mutableStateOf(false) }
-    var usePending by rememberSaveable { mutableStateOf(false) }
-    val pendingItems by CaptureInbox.items.collectAsState()
-    val pendingCapture = pendingItems.firstOrNull()
+    var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingItems by model.captures.collectAsState()
+    val activeCaptures by CaptureProcessor.active.collectAsState()
+    val pendingCapture = pendingItems.firstOrNull { it.id == pendingId }
     var editorId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Entry?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -118,8 +119,12 @@ private fun LedgerScreen(model: LedgerViewModel) {
                 if (!settings) {
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { usePending = false; creating = true }) { Text("文字记账") }
-                            if (pendingCapture != null) TextButton(onClick = { usePending = true; creating = true }) { Text("待处理识屏 · " + pendingItems.size) }
+                            TextButton(onClick = { pendingId = null; creating = true }) { Text("文字记账") }
+                            pendingItems.firstOrNull()?.let { latest ->
+                                TextButton(onClick = { pendingId = latest.id; creating = true }) {
+                                    Text("待识别 · ${pendingItems.size}")
+                                }
+                            }
                         }
                         PeriodHeader(period, ::changePeriod)
                     }
@@ -129,7 +134,10 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                     if (expanded) {
                         item {
-                            CalendarWithTotals(month, calendarEntries, day, today, previewDay, previewTotals) { chosen ->
+                            CalendarWithTotals(month, calendarEntries, day, today, previewDay, previewTotals, moveMonth = { offset ->
+                                val next = month.plusMonths(offset.toLong())
+                                if (next.year in 1..9999) changePeriod(LedgerPeriod(next.year, next.monthValue, 0))
+                            }) { chosen ->
                                 changePeriod(LedgerPeriod(year, month.monthValue, chosen))
                             }
                             Text("分类净支出", style = MaterialTheme.typography.titleMedium)
@@ -188,7 +196,21 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             (filter == null || filter == entry.kind || (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)) &&
                             listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
                     }
-                    if (visible.isEmpty()) item { Text(if (periodEntries.isEmpty()) "该时段暂无流水。" else "没有符合条件的流水。") }
+                    if (pendingItems.isNotEmpty()) item {
+                        Text("待识别流水 · ${pendingItems.size}", style = MaterialTheme.typography.titleMedium)
+                    }
+                    items(pendingItems, key = { "capture-${it.id}" }) { capture ->
+                        Card(onClick = { pendingId = capture.id; creating = true }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(
+                                    if (capture.id in activeCaptures) "截图整理中…" else "待识别的截图",
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(capture.reason, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (visible.isEmpty() && pendingItems.isEmpty()) item { Text(if (periodEntries.isEmpty()) "该时段暂无流水。" else "没有符合条件的流水。") }
                     items(visible, key = Entry::id) { entry ->
                         EntryCard(entry) { editorId = entry.id }
                     }
@@ -205,11 +227,19 @@ private fun LedgerScreen(model: LedgerViewModel) {
             }
         }
     }
-    if (creating) {
-        key("create") {
-            val pending = pendingCapture.takeIf { usePending }
-            TextLedgerDialog(pending, previewDay, { creating = false }) { rows, done ->
-                model.import(rows) { count ->
+    if (creating && (pendingId == null || pendingCapture != null)) {
+        key(pendingId ?: "create") {
+            val pending = pendingCapture
+            val captureBusy = pending?.id in activeCaptures
+            val captureDate = pending?.let { java.time.Instant.ofEpochMilli(it.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+            TextLedgerDialog(
+                pending = pending, defaultDate = captureDate ?: previewDay,
+                close = { creating = false },
+                captureBusy = captureBusy,
+                retry = pending?.let { { model.retryCapture(it.id) } },
+                discard = pending?.let { { model.discardCapture(it.id); creating = false } },
+            ) { rows, done ->
+                val afterSave: (Int?) -> Unit = { count ->
                     val ok = count != null
                     done(ok)
                     if (ok) {
@@ -218,7 +248,6 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             val singleDay = rows.all { it.date == firstDate.toString() }
                             changePeriod(LedgerPeriod(firstDate.year, firstDate.monthValue, if (singleDay) firstDate.dayOfMonth else 0))
                         }
-                        CaptureInbox.clear(pending)
                         creating = false
                         notice("新增 " + count + " 笔")
                         settings = false
@@ -226,6 +255,8 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         query = ""
                     }
                 }
+                if (pending == null) model.import(rows, afterSave)
+                else model.saveCapture(pending.id, rows, afterSave)
             }
         }
     }
@@ -308,12 +339,13 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
 @Composable
 private fun TextLedgerDialog(
     pending: PendingCapture?, defaultDate: LocalDate, close: () -> Unit,
+    captureBusy: Boolean, retry: (() -> Unit)?, discard: (() -> Unit)?,
     save: (List<Entry>, (Boolean) -> Unit) -> Unit
 ) {
     val recognition = LocalContext.current.ledgerRecognition()
     val scope = rememberCoroutineScope()
-    var input by remember(pending) { mutableStateOf(pending?.text.orEmpty()) }
-    var preview by remember { mutableStateOf<List<Entry>?>(null) }
+    var input by remember(pending?.id, pending?.text) { mutableStateOf(pending?.text.orEmpty()) }
+    var preview by remember(pending?.text) { mutableStateOf<List<Entry>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     AlertDialog(
@@ -321,12 +353,18 @@ private fun TextLedgerDialog(
         title = { Text("文字记账") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                pending?.let { Text(it.reason, color = MaterialTheme.colorScheme.error) }
+                pending?.let {
+                    Text(if (captureBusy) "正在识别，请稍候…" else it.reason, color = MaterialTheme.colorScheme.primary)
+                    Row {
+                        retry?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("重试识别") } }
+                        discard?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("丢弃截图") } }
+                    }
+                }
                 Text("识别时将文字发送到助手当前选中的 API。", style = MaterialTheme.typography.bodySmall)
                 Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(input, { input = it; preview = null; error = "" }, Modifier.fillMaxWidth(),
                     label = { Text("输入或粘贴一笔、多笔账单") },
-                    placeholder = { Text("早餐 12 元\n打车 18 元") }, minLines = 3, maxLines = 9, enabled = !busy)
+                    placeholder = { Text("早餐 12 元\n打车 18 元") }, minLines = 3, maxLines = 9, enabled = !busy && !captureBusy)
                 preview?.let { rows ->
                     Text("识别到 ${rows.size} 笔")
                     rows.forEach { row -> Text("${row.date} · ${row.title} · ${row.kind.label} ${money(row.cents)}") }
@@ -335,7 +373,7 @@ private fun TextLedgerDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && input.isNotBlank(), onClick = {
+            TextButton(enabled = !busy && !captureBusy && input.isNotBlank(), onClick = {
                 val rows = preview
                 if (rows == null) {
                     busy = true
@@ -539,9 +577,7 @@ private fun ScreenLedgerButton() {
         }
     }
     OutlinedButton(onClick = {
-        if (!context.ledgerRecognition().canReadImages()) {
-            android.widget.Toast.makeText(context, "请在 AI 助手中选择支持图片输入的 API 模型。", android.widget.Toast.LENGTH_LONG).show()
-        } else if (Settings.canDrawOverlays(context)) {
+        if (Settings.canDrawOverlays(context)) {
             val manager = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
             val intent = if (android.os.Build.VERSION.SDK_INT >= 34) {
                 manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
