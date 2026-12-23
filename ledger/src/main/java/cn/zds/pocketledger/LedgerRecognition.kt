@@ -39,6 +39,7 @@ internal suspend fun organizeCapture(
         direction 只能是 expense 或 income，amount 单位元，退款到账归收入。time 使用付款/到账时间，格式尽量为 yyyy-MM-dd HH:mm:ss；只精确到分钟时不要补秒。可依据页面明确显示的年份；如果只显示月日，使用当前日期年份 ${today.year}，不根据截图文件时间猜日期。
         platform 填下单平台/商户来源，不确定时留空。paymentChannel 填实际支付方式，不确定时留空。product 填货物、服务或收款用途的可识别名称，保留原文。
         evidence 每项只从原文复制对应内容，保留实付、收款时间、交易单号等原文标签。
+        金额标签、货币符号和数字如果被 OCR 分成多行，连续抄出属于同一金额的几行。状态只抄当前订单顶部状态，例如「已签收」，不要抄「确认收货」按钮。时间证据连同字段名抄出，例如「下单时间：2026-12-15 15:59:59」。
         imageEvidence 可从截图直接抄录 OCR 漏掉的字段；截图是重要证据，可读页面的视觉层级和相邻关系。imageEvidence 中金额/时间必须保留截图里对应交易的标签，如「实付」「付款时间」；不要抄推荐项或其他订单。看不清留空。
         支出分类从 ${JSONArray(book.list(Kind.EXPENSE))} 选。收入分类从 ${JSONArray(book.list(Kind.INCOME))} 选。
         <截图原文>
@@ -56,12 +57,11 @@ internal suspend fun organizeCapture(
     val imageEvidence = json.takeIf { confirmed && screenshot != null }?.optJSONObject("imageEvidence")
     fun imageField(name: String) = imageEvidence?.optString(name)?.trim()
         ?.takeIf { it.isNotBlank() && it.length <= 240 }
+    fun evidenceField(name: String) =
+        evidence?.optString(name)?.trim()?.takeIf { it.length <= 240 && grounded(it) }
+            ?: imageField(name)
     val evidenceText = listOf("status", "amount", "time", "reference")
-        .mapNotNull { name ->
-            evidence?.optString(name)?.trim()?.takeIf { value -> value.length <= 240 && grounded(value) }
-                ?: imageField(name)
-        }
-        .joinToString("\n")
+        .mapNotNull(::evidenceField).joinToString("\n")
     fun field(name: String) = json.optString(name).trim().takeIf {
         confirmed && it.isNotBlank() && it.length <= 100 &&
             (grounded(it) || imageField(name)?.let { quote -> compact(it) in compact(quote) } == true)
@@ -81,8 +81,16 @@ internal suspend fun organizeCapture(
     val ocrDraft = (original as? ScreenRead.Ready)?.draft
     val parsedEvidence = (readScreen(cleaned, today) as? ScreenRead.Ready)?.draft
     val raw = parsedEvidence?.takeIf { it.transactionTime != null }
-        ?: ocrDraft?.takeIf { !confirmed && it.transactionTime != null }
-        ?: throw CaptureReview((original as? ScreenRead.Uncertain)?.reason ?: "未能从原文核对付款或收款时间。")
+        ?: ocrDraft?.takeIf {
+            it.transactionTime != null && (!confirmed ||
+                (evidenceField("time") != null && json.optString("time").trim().replace('T', ' ') == it.transactionTime))
+        }
+        ?: throw CaptureReview(when {
+            !confirmed -> "图片 API 已返回，但未确认这是一笔已完成的交易。请显示单笔付款详情。"
+            evidenceField("time") == null || parsedEvidence != null ->
+                "图片 API 已确认交易，但未核对到明确的付款或下单日期。"
+            else -> "图片 API 已确认交易，但本机未能核对实付金额或交易状态。请检查截图里的实付和订单状态。"
+        })
     if (ocrDraft != null && (ocrDraft.entry.cents != raw.entry.cents || ocrDraft.flow != raw.flow)) {
         throw CaptureReview("截图与 OCR 原文的金额、方向或日期不一致，请核对。")
     }
