@@ -974,7 +974,7 @@ private fun AssistantScreen(
     var pendingUndoMoves by remember { mutableStateOf<List<Pair<Asset, String>>>(emptyList()) }
     var chooseMove by remember { mutableStateOf(false) }
     var pendingMove by remember { mutableStateOf<List<Pair<Asset, String>>>(emptyList()) }
-    var galleryRequest by remember { mutableStateOf<String?>(null) }
+    val galleryTasks = remember { mutableStateMapOf<String, GalleryChatTask>() }
     var galleryMoveResult by remember { mutableStateOf<((Set<Long>) -> Unit)?>(null) }
     var movesAreUndo by remember { mutableStateOf(false) }
     val moveConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -1207,9 +1207,55 @@ private fun AssistantScreen(
             if (outgoingAttachments.isNotEmpty()) "请查看我附上的文件并总结主要内容。" else return
         }
         if (sending) return
-        if (outgoingAttachments.isEmpty() && isGalleryOrganizingRequest(message)) {
-            galleryRequest = message
+        val previousGallery = galleryTasks[activeSession.id]
+        val galleryFollowUp = previousGallery != null &&
+            Regex("上次|刚才|继续|这个方案|那个方案").containsMatchIn(message) &&
+            Regex("整理|分类|归类|改成|继续").containsMatchIn(message)
+        if (outgoingAttachments.isEmpty() && (isGalleryOrganizingRequest(message) || galleryFollowUp)) {
+            if (previousGallery?.moving == true) {
+                scope.launch { snackbarHostState.showSnackbar("正在移动本批图片，请稍候。") }
+                return
+            }
+            val instruction = if (galleryFollowUp) "上次整理要求：${previousGallery?.request.orEmpty().takeLast(800)}\n本次补充：$message" else message
+            chatMessages.add(ChatMessage(message, fromUser = true))
+            val task = GalleryChatTask(instruction, chatMessages.size)
+            galleryTasks[activeSession.id] = task
+            val channel = apiClient.activeChannel()
+            chatMessages.add(ChatMessage(
+                if (channel == null) "请先选择 API 模型，再发一条相册整理指令。"
+                else "正在读取相册并用 ${channel.model} 生成整理方案…",
+                fromUser = false
+            ))
             query = ""
+            if (channel == null) return
+            sending = true
+            activeSendJob = scope.launch {
+                try {
+                    val images = repository.gallerySnapshot(activeAssets.filter { it.category == AssetCategory.IMAGE.name })
+                    val folders = images.mapNotNull { it.sourceFolder }.distinct()
+                    val namedFolders = folders.filter { path ->
+                        val leaf = path.substringAfterLast('/')
+                        leaf.length >= 2 && listOf("只整理", "来源", "从", "整理「").any { cue ->
+                            message.contains(cue + leaf) || message.contains(cue + path)
+                        }
+                    }
+                    val result = proposeGalleryMoves(apiClient, instruction.take(1600), images, namedFolders.singleOrNull())
+                    task.plan = result
+                    chatMessages[task.replyIndex] = ChatMessage(
+                        if (result.moves.isEmpty()) "这次相册整理没有需要移动的图片。"
+                        else "相册整理方案已生成。确认后，助手会按下面的方案移动图片。",
+                        fromUser = false
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    chatMessages[task.replyIndex] = ChatMessage("已停止生成相册整理方案。", fromUser = false)
+                    throw e
+                } catch (e: Exception) {
+                    chatMessages[task.replyIndex] = ChatMessage(
+                        "相册整理暂未生成：${e.message.orEmpty().take(220)}", fromUser = false)
+                } finally {
+                    sending = false
+                }
+            }
             return
         }
         val previousConversation = chatMessages.toList()
@@ -1652,7 +1698,9 @@ private fun AssistantScreen(
                 ChatIconHint("打开资源库") {
                     IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
                 }
-                TextButton(onClick = { galleryRequest = "" }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                TextButton(onClick = {
+                    if (query.isBlank()) query = "整理相册图片："
+                }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                     Text("整理相册")
                 }
                 ChatIconHint("开启或关闭悬浮采集") {
@@ -1692,7 +1740,8 @@ private fun AssistantScreen(
                         }
                     } else {
                         LazyColumn(state = chatListState, modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                            items(chatMessages) { message ->
+                            items(chatMessages.size) { messageIndex ->
+                                val message = chatMessages[messageIndex]
                                 Card(
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isWarmVisualTheme()) {
@@ -1713,6 +1762,11 @@ private fun AssistantScreen(
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
+                                        galleryTasks[activeSession.id]?.takeIf { it.replyIndex == messageIndex }?.let { task ->
+                                            GalleryChatPlan(task) { moves, report ->
+                                                requestMove(moves, undoing = false, report = report)
+                                            }
+                                        }
                                         message.attachments.forEach { file ->
                                             ChatAttachmentTile(
                                                 file = file,
@@ -2227,13 +2281,6 @@ private fun AssistantScreen(
                     Text("${query.length} 字", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        }
-    }
-    galleryRequest?.let { request ->
-        GalleryAgentDialog(request, apiClient, load = {
-            repository.gallerySnapshot(activeAssets.filter { it.category == AssetCategory.IMAGE.name })
-        }, onClose = { galleryRequest = null }) { moves, report ->
-            requestMove(moves, undoing = false, report = report)
         }
     }
     if (showApiDialog) Dialog(

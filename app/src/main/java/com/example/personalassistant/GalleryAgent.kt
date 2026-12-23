@@ -12,9 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.example.personalassistant.data.Asset
 import com.example.personalassistant.data.AssetCategory
 import com.example.personalassistant.inference.CompatibleApiClient
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,7 +23,12 @@ internal fun isGalleryOrganizingRequest(text: String): Boolean =
         !Regex("怎么|如何|能不能.*[吗？?]").containsMatchIn(text)
 
 private data class GalleryGroup(val id: Int, val folder: String, val name: String, val images: List<Asset>)
-private data class GalleryPlan(val moves: List<Pair<Asset, String>>, val untouched: Int)
+internal data class GalleryPlan(val moves: List<Pair<Asset, String>>, val untouched: Int)
+internal class GalleryChatTask(val request: String, val replyIndex: Int) {
+    var plan by mutableStateOf<GalleryPlan?>(null)
+    var moving by mutableStateOf(false)
+    var message by mutableStateOf("")
+}
 private val namedSeries = Regex("^(.+?系列 \\d+) · \\d+\\.[^.]+$")
 private val namedFamily = Regex("^(.+?) \\d{3,4}\\.[^.]+$")
 
@@ -44,7 +47,7 @@ private fun galleryGroups(assets: List<Asset>, folder: String?): List<GalleryGro
     .entries.sortedWith(compareBy({ it.key.first }, { it.key.second }))
     .mapIndexed { i, (key, images) -> GalleryGroup(i + 1, key.first, key.second, images) }
 
-private suspend fun proposeGalleryMoves(
+internal suspend fun proposeGalleryMoves(
     api: CompatibleApiClient, request: String, assets: List<Asset>, folder: String?
 ): GalleryPlan {
     val groups = withContext(Dispatchers.Default) { galleryGroups(assets, folder) }
@@ -98,104 +101,31 @@ private suspend fun proposeGalleryMoves(
 }
 
 @Composable
-internal fun GalleryAgentDialog(
-    initialRequest: String, api: CompatibleApiClient, load: suspend () -> List<Asset>,
-    onClose: () -> Unit, apply: (List<Pair<Asset, String>>, (Set<Long>) -> Unit) -> Unit
+internal fun GalleryChatPlan(
+    task: GalleryChatTask, apply: (List<Pair<Asset, String>>, (Set<Long>) -> Unit) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var request by remember { mutableStateOf(initialRequest) }
-    var images by remember { mutableStateOf<List<Asset>>(emptyList()) }
-    val folders = remember(images) { images.mapNotNull { it.sourceFolder }.distinct().sorted() }
-    var folder by remember { mutableStateOf<String?>(null) }
-    var choosing by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var moving by remember { mutableStateOf(false) }
-    var plan by remember { mutableStateOf<GalleryPlan?>(null) }
-    var message by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) {
-        busy = true
-        try {
-            images = load()
-            if (images.isEmpty()) message = "未读取到图片。请在系统中授予相册访问权限。"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            message = e.message.orEmpty().ifBlank { "读取相册失败。" }
-        } finally { busy = false }
-    }
-    val preview = plan
-    AlertDialog(
-        onDismissRequest = { if (!moving) onClose() },
-        title = { Text("相册整理助手") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (preview == null) {
-                    Text("模型：${api.activeChannel()?.model ?: "请先在助手中选择 API 模型"}")
-                    OutlinedTextField(request, { request = it }, label = { Text("你想怎样整理？") },
-                        placeholder = { Text("例如把截图分成图文记录和文字资料，同一系列放在一起") },
-                        enabled = !busy, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
-                    Box {
-                        OutlinedButton(onClick = { choosing = true }, enabled = !busy) {
-                            Text(folder?.substringAfterLast('/') ?: "来源：全部图片", maxLines = 1)
-                        }
-                        DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false }) {
-                            DropdownMenuItem(text = { Text("全部图片") }, onClick = { folder = null; choosing = false })
-                            folders.forEach { value ->
-                                DropdownMenuItem(text = { Text(value) }, onClick = { folder = value; choosing = false })
-                            }
-                        }
-                    }
-                    Text("模型只接收文件夹名称、分组和文字量统计。", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    Text("待移动 ${preview.moves.size} 张 · 原位保留 ${preview.untouched} 张")
-                    Text("目标位置：Pictures / AI整理", style = MaterialTheme.typography.bodySmall)
-                    val destinations = remember(preview) { preview.moves.groupBy { it.second } }
-                    LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                        items(destinations.entries.toList(), key = { it.key }) { (destination, files) ->
-                            Column(Modifier.padding(vertical = 5.dp)) {
-                                Text("${destination.substringAfterLast('/')} · ${files.size} 张",
-                                    style = MaterialTheme.typography.titleSmall)
-                                Text(files.mapNotNull { it.first.sourceFolder?.substringAfterLast('/') }
-                                    .distinct().take(4).joinToString("、"), style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
+    val preview = task.plan ?: return
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (preview.moves.isNotEmpty()) {
+            Text("待移动 ${preview.moves.size} 张 · 原位保留 ${preview.untouched} 张")
+            Text("目标位置：Pictures / AI整理", style = MaterialTheme.typography.bodySmall)
+            val destinations = remember(preview) { preview.moves.groupingBy { it.second }.eachCount() }
+            LazyColumn(Modifier.heightIn(max = 160.dp)) {
+                items(destinations.entries.toList(), key = { it.key }) { (destination, count) ->
+                    Text("${destination.substringAfterLast('/')} · $count 张", Modifier.padding(vertical = 3.dp))
                 }
-                if (busy || moving) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
             }
-        },
-        confirmButton = {
-            if (preview == null) {
-                TextButton(enabled = !busy && images.isNotEmpty() && request.isNotBlank() && api.activeChannel() != null, onClick = {
-                    busy = true
-                    message = ""
-                    scope.launch {
-                        try {
-                            plan = proposeGalleryMoves(api, request.trim().take(1200), images, folder)
-                            if (plan?.moves?.isEmpty() == true) message = "当前方案没有需要移动的图片。"
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            message = e.message.orEmpty().take(240).ifBlank { "生成方案失败，请重试。" }
-                        } finally { busy = false }
-                    }
-                }) { Text("生成方案") }
-            } else if (preview.moves.isNotEmpty()) {
-                TextButton(enabled = !moving, onClick = {
-                    val batch = preview.moves.take(500)
-                    if (batch.isNotEmpty()) {
-                        moving = true
-                        apply(batch) { moved ->
-                            moving = false
-                            plan = preview.copy(moves = preview.moves.filterNot { it.first.id in moved })
-                            message = if (moved.isEmpty()) "没有移动文件。请检查系统授权或文件位置。"
-                            else "本批已移动 ${moved.size} 张。"
-                        }
-                    }
-                }) { Text("移动本批（最多 500 张）") }
-            }
-        },
-        dismissButton = { TextButton(onClick = onClose, enabled = !moving) { Text("关闭") } }
-    )
+            TextButton(enabled = !task.moving, onClick = {
+                task.moving = true
+                apply(preview.moves.take(500)) { moved ->
+                    task.moving = false
+                    task.plan = preview.copy(moves = preview.moves.filterNot { it.first.id in moved })
+                    task.message = if (moved.isEmpty()) "没有移动文件。请检查系统授权或源位置。"
+                    else "本批已移动 ${moved.size} 张。"
+                }
+            }) { Text(if (preview.moves.size > 500) "移动本批（最多 500 张）" else "确认移动 ${preview.moves.size} 张") }
+        }
+        if (task.moving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (task.message.isNotBlank()) Text(task.message, style = MaterialTheme.typography.bodySmall)
+    }
 }
