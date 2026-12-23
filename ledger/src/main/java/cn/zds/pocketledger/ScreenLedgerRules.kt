@@ -87,9 +87,18 @@ private class ScreenFields(private val lines: List<String>) {
         })
     }
 
-    fun labeledAmounts(labels: List<String>): List<SourcedAmount> = values(labels).mapNotNull { value ->
-        exactAmount.matchEntire(value)?.let { sourced(it, it.groupValues[2]) }
-    }
+    fun labeledAmounts(labels: List<String>): List<SourcedAmount> = lines.mapIndexedNotNull { index, line ->
+        val label = labelOf(line)?.takeIf { it in labels } ?: return@mapIndexedNotNull null
+        var value = line.removePrefix(label).trimStart(' ', '\t', ':')
+        var next = index + 1
+        while (next <= index + 2 && (value.isBlank() || value.trim() in setOf("¥", "￥"))) {
+            val continuation = lines.getOrNull(next++) ?: break
+            if (labelOf(continuation) != null) break
+            value += continuation
+        }
+        val amount = value.replace(Regex("\\s*\\(免运费\\)\\s*$"), "").trim()
+        exactAmount.matchEntire(amount)?.let { sourced(it, it.groupValues[2]) }
+    }.distinct()
 
     fun mainAmounts(): List<SourcedAmount> = lines.mapIndexedNotNull { index, line ->
         if (index > 0 && labelOf(lines[index - 1]) in excludedLabels) return@mapIndexedNotNull null
@@ -241,7 +250,8 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val signed = fallback.mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
     val postedDebit = detail && fields.values(payTimeLabels).any { dateTime.containsMatchIn(it) } &&
         income.isEmpty() && refunds.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
-    val fulfilledPurchase = detail && has(listOf("已签收", "已发货", "待收货")) &&
+    val fulfilledPurchase = detail && (has(listOf("已签收", "已发货", "待收货")) ||
+        compact.any { it == "包裹已签收" || it.startsWith("包裹已签收!") || it.startsWith("已签收,") }) &&
         paid.any { it.cents > 0 } && income.isEmpty() && refunds.isEmpty() &&
         compact.none { "先用后付" in it } &&
         fields.values(listOf("下单时间", "订单时间")).any { dateTime.containsMatchIn(it) }
