@@ -1698,11 +1698,6 @@ private fun AssistantScreen(
                 ChatIconHint("打开资源库") {
                     IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
                 }
-                TextButton(onClick = {
-                    if (query.isBlank()) query = "整理相册图片："
-                }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("整理相册")
-                }
                 ChatIconHint("开启或关闭悬浮采集") {
                     IconButton(onClick = {
                         val service = Intent(context, com.example.personalassistant.capture.FloatingAssistantService::class.java)
