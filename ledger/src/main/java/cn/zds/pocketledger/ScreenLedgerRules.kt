@@ -16,7 +16,9 @@ internal data class ScreenDraft(
     val product: String?,
     val transactionTime: String?,
     val hasReference: Boolean,
-    val hasPreciseTime: Boolean
+    val hasPreciseTime: Boolean,
+    val orderPlatform: String? = null,
+    val paymentChannel: String? = null,
 ) {
     fun confirmed(category: String): Entry = entry.copy(category = category)
 }
@@ -29,9 +31,9 @@ internal sealed interface ScreenRead {
 private val refundStates = listOf("退款成功", "退款到账", "已退款")
 private val transferStates = listOf("转账成功", "转账已收款", "转账已到账")
 private val incomeStates = listOf("收款成功", "收款到账", "实收款")
-private val paidStates = listOf("支付成功", "付款成功", "支付完成", "已支付", "已付款", "付款完成")
+private val paidStates = listOf("支付成功", "付款成功", "支付完成", "已支付", "已付款", "付款完成", "微信支付成功", "已完成支付")
 private val neutralStates = listOf("交易成功", "交易完成", "已完成", "订单已完成")
-private val pendingStates = listOf("待收款", "待支付", "支付失败", "转账失败", "付款失败", "已取消", "已退回", "等待付款", "请输入支付密码")
+private val pendingStates = listOf("待收款", "待支付", "待付款", "未支付", "未付款", "支付中", "支付失败", "转账失败", "付款失败", "已取消", "已退回", "等待付款", "请输入支付密码")
 private val amountNumber = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{1,2})?"
 private val exactAmount = Regex("^([+−-])?\\s*¥?\\s*($amountNumber)\\s*元?$")
 private val shownAmount = Regex("^([+−-])?\\s*(?:¥\\s*($amountNumber)|([0-9]+\\.[0-9]{2})|([0-9]+)\\s*元)\\s*元?$")
@@ -43,6 +45,7 @@ private val merchantLabels = listOf("商家名称", "商户全称", "商户简�
 private val payTimeLabels = listOf("支付时间", "付款时间", "转账时间", "到账时间", "退款时间", "收款时间")
 private val generalTimeLabels = listOf("交易时间", "完成时间", "下单时间", "订单时间")
 private val channelLabels = listOf("支付机构", "支付渠道", "支付平台")
+private val orderPlatformLabels = listOf("购物平台", "订单平台", "订单来源", "来源APP", "下单平台")
 private val methodLabels = listOf("支付方式", "付款方式", "扣款账户", "付款账户")
 private val statusLabels = listOf("交易状态", "支付状态", "当前状态", "订单状态", "退款状态", "账单状态")
 private val payLabels = listOf("实付金额", "实付", "实际支付", "实际付款", "支付金额", "付款金额", "实付款", "实付款项", "合计实付")
@@ -52,7 +55,7 @@ private val transferLabels = listOf("转账金额", "转出金额", "转入金�
 private val genericAmountLabels = listOf("交易金额", "金额")
 private val excludedLabels = listOf("订单金额", "订单原价", "商品金额", "商品总价", "原价", "小计", "合计", "优惠", "平台优惠", "红包",
     "服务费", "配送费", "打包费", "手续费", "余额", "商户订单号", "订单编号")
-private val allLabels = (refLabels + goodsLabels + merchantLabels + payTimeLabels + generalTimeLabels + channelLabels + methodLabels +
+private val allLabels = (refLabels + goodsLabels + merchantLabels + payTimeLabels + generalTimeLabels + channelLabels + orderPlatformLabels + methodLabels +
     statusLabels + payLabels + incomeLabels + refundLabels + transferLabels + genericAmountLabels + excludedLabels).sortedByDescending(String::length)
 private val attachedLabels = allLabels.filter { it.length >= 3 && it !in merchantLabels + excludedLabels }.toSet()
 
@@ -153,6 +156,10 @@ private fun explicitGoodsValues(lines: List<String>): List<String> = lines.mapIn
 private data class PlatformMatch(val name: String, val lineIndex: Int, val alias: String)
 
 private fun findPlatform(lines: List<String>): PlatformMatch? {
+    val explicit = ScreenFields(lines).values(orderPlatformLabels).mapNotNull { value ->
+        platformNames.entries.singleOrNull { (_, aliases) -> value in aliases }?.key
+    }.distinct()
+    if (explicit.size > 1) return null
     val matches = lines.flatMapIndexed { index, line ->
         platformNames.mapNotNull { (name, aliases) ->
             aliases.firstOrNull { alias ->
@@ -162,7 +169,9 @@ private fun findPlatform(lines: List<String>): PlatformMatch? {
             }?.let { PlatformMatch(name, index, it) }
         }
     }
-    return matches.distinctBy(PlatformMatch::name).singleOrNull()
+    val selected = explicit.singleOrNull()
+    return if (selected == null) matches.distinctBy(PlatformMatch::name).singleOrNull()
+    else matches.firstOrNull { it.name == selected } ?: PlatformMatch(selected, -1, selected)
 }
 
 private fun productFromLayout(lines: List<String>, platform: PlatformMatch?, detail: Boolean, merchant: String?): List<String> {
@@ -178,7 +187,7 @@ private fun productFromLayout(lines: List<String>, platform: PlatformMatch?, det
         }
     }
 
-    val inline = platform?.let { match ->
+    val inline = platform?.takeIf { it.lineIndex >= 0 }?.let { match ->
         val remainder = lines[match.lineIndex].removePrefix(match.alias).trim()
         if (remainder.isBlank()) null else possible(titleSeparator.replaceFirst(remainder, ""))
     }
@@ -191,7 +200,7 @@ private fun productFromLayout(lines: List<String>, platform: PlatformMatch?, det
 
     // Plain titles near a platform heading are often rendered without a field label.
     // Require a payment/detail page and an adjacent order heading to avoid guessing from unrelated text.
-    if (platform != null && detail) {
+    if (platform != null && platform.lineIndex >= 0 && detail) {
         val nearby = lines.drop(platform.lineIndex + 1).take(4)
         val candidates = nearby.mapNotNull(::possible).distinct()
         if (nearby.any { it in pageHeaders || it.startsWith("订单状态") } && candidates.size == 1) return candidates
@@ -215,6 +224,9 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     if (has(pendingStates) || explicitStatus.any { value -> pendingStates.any(value::contains) }) {
         return ScreenRead.Uncertain("页面显示交易待确认、失败或已退回，暂不生成流水。", blocked = true)
     }
+    if (refLabels.any { fields.values(listOf(it)).count { value -> value.matches(Regex("[0-9A-Za-z_-]{8,64}")) } > 1 }) {
+        return ScreenRead.Uncertain("页面出现多个不同的交易单号，请打开单笔支付详情。", blocked = true)
+    }
     val platformMatch = findPlatform(lines)
     val orderPlatform = platformMatch?.name
     val detail = explicitStatus.isNotEmpty() || compact.any {
@@ -227,6 +239,9 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val income = fields.labeledAmounts(incomeLabels)
     val refunds = fields.labeledAmounts(refundLabels)
     val signed = fallback.mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
+    val postedDebit = detail && fields.one(listOf("微信支付单号", "支付宝交易号"))?.matches(Regex("[0-9A-Za-z_-]{8,64}")) == true &&
+        fields.values(payTimeLabels).any { dateTime.find(it)?.groupValues?.get(4)?.isNotBlank() == true } &&
+        income.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
     val kind = when {
         has(refundStates) -> Kind.REFUND
         has(transferStates) || receivedTransfer || (transferPage && has(paidStates + neutralStates)) -> Kind.TRANSFER
@@ -234,6 +249,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         has(paidStates) -> Kind.EXPENSE
         has(neutralStates) && (detail || orderPlatform != null) && paid.isNotEmpty() -> Kind.EXPENSE
         has(neutralStates) && detail && signed != null -> signed
+        postedDebit -> Kind.EXPENSE
         else -> return ScreenRead.Uncertain("已经读到文字，但没判定是已完成的付款、收款还是退款。请显示交易状态。")
     }
     val primary = when (kind) {
@@ -249,7 +265,8 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val amounts = candidates.map(SourcedAmount::cents).distinct()
     val amount = amounts.singleOrNull() ?: return ScreenRead.Uncertain(
         if (amounts.isEmpty()) "已识别为${kind.label}，但没找到金额。请让实付、实收或转账金额完整显示。"
-        else "读到了多个候选金额，无法确认哪一个应入账。请打开有「实付／实收金额」的详情。"
+        else "读到了多个候选金额，无法确认哪一个应入账。请打开有「实付／实收金额」的详情。",
+        blocked = amounts.size > 1,
     )
 
     val flow = when (kind) {
@@ -277,7 +294,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         alipay && !wechat -> ALIPAY
         else -> null
     }
-    val paymentChannel = institution ?: when (channel) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> null }
+    val paymentChannel = when (channel) { WECHAT -> "微信支付"; ALIPAY -> "支付宝"; else -> institution }
     val merchant = fields.one(merchantLabels)
     val product = explicitGoodsValues(lines)
         .ifEmpty { productFromLayout(lines, platformMatch, detail, merchant) }
@@ -307,9 +324,11 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         date = (date ?: today).toString(),
         note = listOfNotNull(
             transactionTime?.let { "交易时间 $it" },
-            flow.label.takeIf { kind == Kind.TRANSFER }
+            flow.label.takeIf { kind == Kind.TRANSFER },
+            paymentChannel?.let { "支付渠道 $it" },
         ).joinToString(" · "))
     val ref = fields.one(refLabels)?.filterNot(Char::isWhitespace)?.takeIf { it.matches(Regex("[0-9A-Za-z_-]{8,64}")) }
     val unique = if (channel != null && ref != null) entry.copy(id = paymentId(channel, kind, ref)) else entry
-    return ScreenRead.Ready(ScreenDraft(unique, flow, platform, product, transactionTime, channel != null && ref != null, hasPreciseTime))
+    return ScreenRead.Ready(ScreenDraft(unique, flow, platform, product, transactionTime,
+        channel != null && ref != null, hasPreciseTime, orderPlatform, paymentChannel))
 }
