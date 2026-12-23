@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.LocalDate
 import java.util.UUID
 
 internal data class CaptureOutcome(val message: String, val completed: Boolean = false)
@@ -23,7 +22,7 @@ internal object CaptureProcessor {
 
     suspend fun enqueueText(context: Context, text: String): String {
         val id = UUID.randomUUID().toString()
-        LedgerDb.open(context).captures().add(PendingCapture(id, System.currentTimeMillis(), text, "原文已入库，等待本地整理。"))
+        LedgerDb.open(context).captures().add(PendingCapture(id, System.currentTimeMillis(), text, "原文已入库，等待 AI 整理。"))
         return id
     }
 
@@ -41,7 +40,7 @@ internal object CaptureProcessor {
         try {
             val capture = dao.find(id) ?: return CaptureOutcome("这条记录已处理。", true)
             source = correctedText?.trim()?.takeIf { it.isNotEmpty() } ?: capture.text
-            if (source != capture.text) dao.update(id, source, "原文已更正，等待本地整理。")
+            if (source != capture.text) dao.update(id, source, "原文已更正，等待 AI 整理。")
             if (source.isBlank()) {
                 progress(25, "识别整页文字")
                 val bitmap = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(photo(context, id).path) }
@@ -54,9 +53,9 @@ internal object CaptureProcessor {
                 check(source.isNotBlank()) { "没有读到文字，请检查支付详情是否允许截屏。" }
                 dao.update(id, source, "整页文字已保存，等待整理。")
             }
-            progress(65, "本地模型整理时间、平台、商品和收支")
+            progress(65, "AI 整理时间、平台、商品和收支")
             val entry = organizeCapture(source, CategoryBook(context)) { prompt ->
-                LocalLedgerModel.complete(context, prompt)
+                context.ledgerRecognition().readText(prompt)
             }
             progress(85, "写入流水")
             val count = complete(context, id, listOf(entry))
@@ -65,11 +64,7 @@ internal object CaptureProcessor {
             throw e
         } catch (e: Exception) {
             val reason = if (e is CaptureReview) e.message.orEmpty() else if (source.isBlank())
-                "整页识别未完成，请重试。" else "本地整理未完成，原文已保留。"
-            dao.update(id, source, reason)
-            return CaptureOutcome(reason)
-        } catch (_: LinkageError) {
-            val reason = "本地模型引擎无法启动，原文已保留。"
+                "整页识别未完成，请重试。" else "AI 整理未完成。检查助手的 API 配置或网络，再点「AI 整理」。原文已保留。"
             dao.update(id, source, reason)
             return CaptureOutcome(reason)
         } finally {

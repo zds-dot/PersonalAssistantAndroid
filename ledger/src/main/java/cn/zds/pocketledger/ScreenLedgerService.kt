@@ -211,10 +211,16 @@ class ScreenLedgerService : Service() {
                 setPadding(dp(12), dp(4), dp(12), dp(8))
             })
         }, LinearLayout.LayoutParams(dp(310), dp(210)))
+        addView(TextView(context).apply {
+            setText("确认后仅发送文字给助手当前的 API 整理")
+            textSize = 12f
+            setTextColor(0xff38516f.toInt())
+            setPadding(dp(12), dp(4), dp(12), 0)
+        })
         addView(LinearLayout(context).apply {
             gravity = Gravity.END
             addView(action("取消") { processing = false; showButton() })
-            addView(action("确认入库") { confirmCapture(text, ticket) })
+            addView(action("确认并整理") { confirmCapture(text, ticket) })
         })
     }
 
@@ -232,15 +238,25 @@ class ScreenLedgerService : Service() {
                 }
                 return@launch
             }
-            val outcome = CaptureProcessor.process(applicationContext, id) { percent, step ->
-                if (ticket == captureTicket && display != null) showProgress(percent, step)
+            organizeCapture(id, ticket)
+        }
+    }
+
+    private suspend fun organizeCapture(id: String, ticket: Int) {
+        val outcome = CaptureProcessor.process(applicationContext, id) { percent, step ->
+            if (ticket == captureTicket && display != null) showProgress(percent, step)
+        }
+        if (ticket != captureTicket || display == null) return
+        processing = false
+        if (outcome.completed) {
+            showProgress(100, outcome.message)
+            main.postDelayed({ if (display != null && !processing && ticket == captureTicket) showButton() }, 1800)
+        } else {
+            showCaptureError(outcome.message + " 可在流水中查看。", "AI 整理") {
+                if (processing) return@showCaptureError
+                processing = true
+                scope.launch { organizeCapture(id, ticket) }
             }
-            if (ticket != captureTicket || display == null) return@launch
-            processing = false
-            if (outcome.completed) {
-                showProgress(100, outcome.message)
-                main.postDelayed({ if (display != null && !processing && ticket == captureTicket) showButton() }, 1800)
-            } else showCaptureError(outcome.message + " 可在流水中查看。")
         }
     }
 
@@ -260,7 +276,7 @@ class ScreenLedgerService : Service() {
         })
     }
 
-    private fun showCaptureError(message: String) = panel(true) {
+    private fun showCaptureError(message: String, retryLabel: String = "重试", retry: () -> Unit = ::requestFrame) = panel(true) {
         val context = this@ScreenLedgerService
         addView(TextView(context).apply {
             text = message
@@ -271,7 +287,7 @@ class ScreenLedgerService : Service() {
         })
         addView(LinearLayout(context).apply {
             addView(action("收起", ::showButton))
-            addView(action("重试", ::requestFrame))
+            addView(action(retryLabel, retry))
         })
     }
 

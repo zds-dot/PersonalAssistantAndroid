@@ -2,6 +2,14 @@ package com.example.personalassistant
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -10,14 +18,20 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 
 internal enum class AssistantTab { Ledger, Assistant, More }
 
@@ -38,13 +52,18 @@ internal fun AssistantTabs(
     BackHandler(selected != AssistantTab.Assistant) { open(AssistantTab.Assistant) }
     Scaffold(
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(selected == AssistantTab.Ledger, { open(AssistantTab.Ledger) },
-                    icon = { Icon(Icons.Outlined.AccountBalanceWallet, null) }, label = { Text("记账") })
-                NavigationBarItem(selected == AssistantTab.Assistant, { open(AssistantTab.Assistant) },
-                    icon = { Icon(Icons.Outlined.AutoAwesome, null) }, label = { Text("AI 助手") })
-                NavigationBarItem(selected == AssistantTab.More, { open(AssistantTab.More) },
-                    icon = { Icon(Icons.Outlined.MoreHoriz, null) }, label = { Text("更多") })
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().height(54.dp).selectableGroup()) {
+                    CompactTab("记账", Icons.Outlined.AccountBalanceWallet, selected == AssistantTab.Ledger, Modifier.weight(1f)) {
+                        open(AssistantTab.Ledger)
+                    }
+                    CompactTab("AI 助手", Icons.Outlined.AutoAwesome, selected == AssistantTab.Assistant, Modifier.weight(1f)) {
+                        open(AssistantTab.Assistant)
+                    }
+                    CompactTab("更多", Icons.Outlined.MoreHoriz, selected == AssistantTab.More, Modifier.weight(1f)) {
+                        open(AssistantTab.More)
+                    }
+                }
             }
         },
     ) { insets ->
@@ -57,5 +76,18 @@ internal fun AssistantTabs(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactTab(label: String, icon: ImageVector, selected: Boolean, modifier: Modifier, open: () -> Unit) {
+    val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier.fillMaxHeight().selectable(selected, role = Role.Tab, onClick = open),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Icon(icon, null, Modifier.size(21.dp), tint = color)
+        Text(label, color = color, style = MaterialTheme.typography.labelSmall)
     }
 }

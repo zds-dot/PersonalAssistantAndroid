@@ -23,7 +23,7 @@ internal data class ScreenDraft(
 
 internal sealed interface ScreenRead {
     data class Ready(val draft: ScreenDraft) : ScreenRead
-    data class Uncertain(val reason: String) : ScreenRead
+    data class Uncertain(val reason: String, val blocked: Boolean = false) : ScreenRead
 }
 
 private val refundStates = listOf("退款成功", "退款到账", "已退款")
@@ -213,7 +213,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
             (line.startsWith(state) && line.drop(state.length).firstOrNull() in listOf('¥', '+', '-', '−')) }
     }
     if (has(pendingStates) || explicitStatus.any { value -> pendingStates.any(value::contains) }) {
-        return ScreenRead.Uncertain("页面显示交易待确认、失败或已退回，暂不生成流水。")
+        return ScreenRead.Uncertain("页面显示交易待确认、失败或已退回，暂不生成流水。", blocked = true)
     }
     val platformMatch = findPlatform(lines)
     val orderPlatform = platformMatch?.name

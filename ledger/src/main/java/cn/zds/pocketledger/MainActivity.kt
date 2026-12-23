@@ -122,7 +122,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             TextButton(onClick = { pendingId = null; creating = true }) { Text("文字记账") }
                             pendingItems.firstOrNull()?.let { latest ->
                                 TextButton(onClick = { pendingId = latest.id; creating = true }) {
-                                    Text("待识别 · ${pendingItems.size}")
+                                    Text("待整理 · ${pendingItems.size}")
                                 }
                             }
                         }
@@ -197,15 +197,22 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
                     }
                     if (pendingItems.isNotEmpty()) item {
-                        Text("待识别流水 · ${pendingItems.size}", style = MaterialTheme.typography.titleMedium)
+                        Text("待整理流水 · ${pendingItems.size}", style = MaterialTheme.typography.titleMedium)
                     }
                     items(pendingItems, key = { "capture-${it.id}" }) { capture ->
                         Card(onClick = { pendingId = capture.id; creating = true }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp)) {
-                                Text(
-                                    if (capture.id in activeCaptures) "截图整理中…" else "待识别的截图",
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (capture.id in activeCaptures) "AI 整理中…" else "待整理的截图",
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        enabled = capture.id !in activeCaptures,
+                                        onClick = { model.retryCapture(capture.id, capture.text) },
+                                    ) { Text("AI 整理") }
+                                }
                                 Text(capture.reason, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -218,9 +225,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         Text("青账 0.2.16", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
-                        Text("账本数据保存在本机。悬浮识屏和整理在本机运行。")
-                        Spacer(Modifier.height(8.dp))
-                        LocalLedgerModelSettings()
+                        Text("账本和截图的 OCR 原文保存在本机。确认后，仅发送识别出的文字给助手当前的 API 整理。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
                         HistoricalBillImport(model)
@@ -350,19 +355,19 @@ private fun TextLedgerDialog(
     var error by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
-        title = { Text("文字记账") },
+        title = { Text(if (pending == null) "文字记账" else "待整理的 OCR 原文") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending?.let {
-                    Text(if (captureBusy) "正在识别，请稍候…" else it.reason, color = MaterialTheme.colorScheme.primary)
+                    Text(if (captureBusy) "正在调用助手的 API 整理…" else it.reason, color = MaterialTheme.colorScheme.primary)
                     Row {
-                        retry?.let { action -> TextButton(onClick = { action(input) }, enabled = !captureBusy && !busy) { Text("重试识别") } }
+                        retry?.let { action -> TextButton(onClick = { action(input) }, enabled = !captureBusy && !busy) { Text("AI 整理") } }
                         discard?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("丢弃截图") } }
                     }
                 }
                 Text(
                     if (pending == null) "识别时将文字发送到助手当前选中的 API。"
-                    else "点「重试识别」可在设备本地重新整理原文。",
+                    else "「AI 整理」仅发送这里的文字给助手当前的 API。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (pending == null) Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
@@ -594,38 +599,6 @@ private fun ScreenLedgerButton() {
             android.widget.Toast.makeText(context, "允许青账显示在其他应用上层后，返回再点一次。", android.widget.Toast.LENGTH_LONG).show()
         }
     }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("悬浮记账") }
-}
-
-@Composable
-private fun LocalLedgerModelSettings() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var installed by remember { mutableStateOf(LocalLedgerModel.isInstalled(context)) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            busy = true
-            message = ""
-            try {
-                LocalLedgerModel.install(context, uri)
-                installed = true
-                message = "本地模型已安装。"
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                message = "导入失败，请确认是 Qwen2.5 Instruct GGUF 文件并检查可用空间。"
-            } finally {
-                busy = false
-            }
-        }
-    }
-    Text(if (installed) "悬浮记账本地模型已安装" else "悬浮记账本地模型尚未安装")
-    OutlinedButton(
-        onClick = { picker.launch(arrayOf("*/*")) },
-        enabled = !busy && LocalLedgerModel.supported(),
-    ) { Text(if (busy) "正在导入…" else "导入本地模型") }
-    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
