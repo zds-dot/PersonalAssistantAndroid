@@ -67,6 +67,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
     var day by rememberSaveable { mutableIntStateOf(0) }
     val period = LedgerPeriod(year, monthNumber, day)
     val periodEntries = remember(entries, period) { entries.filter { period.matches(it.date) } }
+    var summaryDetail by rememberSaveable { mutableStateOf<SummaryDetail?>(null) }
     val month = YearMonth.of(year, if (monthNumber == 0) today.monthValue else monthNumber)
     val previewDay = when {
         day != 0 -> month.atDay(day)
@@ -130,7 +131,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         }
                         PeriodHeader(period, ::changePeriod)
                     }
-                    item { Summary(totals(periodEntries)) }
+                    item { Summary(totals(periodEntries)) { summaryDetail = it } }
                     item {
                         TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起日历和分类统计" else "展开日历和分类统计") }
                     }
@@ -271,6 +272,29 @@ private fun LedgerScreen(model: LedgerViewModel) {
             }
         }
     }
+    summaryDetail?.let { detail ->
+        val matching = remember(periodEntries, detail) { periodEntries.filter { detail.includes(it.kind) } }
+        AlertDialog(
+            onDismissRequest = { summaryDetail = null },
+            title = { Text("${detail.label}明细") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${period.label} · ${matching.size} 笔")
+                    if (matching.isEmpty()) Text("该时段没有对应的流水")
+                    else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(matching, key = { it.id }) { entry ->
+                            EntryCard(entry) {
+                                summaryDetail = null
+                                editorId = entry.id
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { summaryDetail = null }) { Text("关闭") } }
+        )
+    }
     val editing = entries.firstOrNull { it.id == editorId }
     if (editing != null && deleting == null) key(editing.id) {
         EntryDialog(editing, categoryBook, { editorId = null }, { rows, done ->
@@ -309,23 +333,33 @@ private fun LedgerScreen(model: LedgerViewModel) {
     }
 }
 
+private enum class SummaryDetail(val label: String) {
+    INCOME("收入"), EXPENSE("净支出"), BALANCE("结余");
+
+    fun includes(kind: Kind): Boolean = when (this) {
+        INCOME -> kind == Kind.INCOME
+        EXPENSE -> kind == Kind.EXPENSE || kind == Kind.REFUND
+        BALANCE -> kind != Kind.TRANSFER
+    }
+}
+
 @Composable
-private fun Summary(total: Totals) {
+private fun Summary(total: Totals, showDetail: (SummaryDetail) -> Unit) {
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SummaryValue("收入", money(total.income), IncomeColor, Modifier.weight(1f))
-            SummaryValue("净支出", money(total.expense), ExpenseColor, Modifier.weight(1f))
-            SummaryValue("结余", money(total.balance), Ink, Modifier.weight(1f))
+            SummaryValue(SummaryDetail.INCOME.label, money(total.income), IncomeColor, Modifier.weight(1f)) { showDetail(SummaryDetail.INCOME) }
+            SummaryValue(SummaryDetail.EXPENSE.label, money(total.expense), ExpenseColor, Modifier.weight(1f)) { showDetail(SummaryDetail.EXPENSE) }
+            SummaryValue(SummaryDetail.BALANCE.label, money(total.balance), Ink, Modifier.weight(1f)) { showDetail(SummaryDetail.BALANCE) }
         }
     }
 }
 
 @Composable
-private fun SummaryValue(label: String, value: String, color: Color, modifier: Modifier) {
-    Surface(modifier = modifier, shape = MaterialTheme.shapes.medium,
+private fun SummaryValue(label: String, value: String, color: Color, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, modifier = modifier, shape = MaterialTheme.shapes.medium,
         color = color.copy(alpha = 0.08f), border = BorderStroke(1.dp, color.copy(alpha = 0.32f))) {
     Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = color)
