@@ -193,10 +193,10 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     if (selectedCategory != null) item {
                         FilterChip(true, { selectedCategory = null }, { Text("${selectedCategory} ×") })
                     }
-                    if (!expanded) item {
+                    item {
                         Text("全部流水", style = MaterialTheme.typography.titleMedium)
                     }
-                    val visible = (if (expanded) periodEntries else entries).filter { entry ->
+                    val visible = entries.filter { entry ->
                             (selectedCategory == null || entry.category == selectedCategory) &&
                             (filter == null || filter == entry.kind || (filter == Kind.EXPENSE && entry.kind == Kind.REFUND)) &&
                             listOf(entry.title, entry.category, entry.note).any { it.contains(query.trim(), ignoreCase = true) }
