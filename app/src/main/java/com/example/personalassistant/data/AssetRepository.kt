@@ -212,6 +212,29 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         dao.updateRenamedAsset(asset.id, renamed.toString(), newName)
     }
 
+    suspend fun gallerySnapshot(indexed: List<Asset>): List<Asset> = withContext(Dispatchers.IO) {
+        check(Build.VERSION.SDK_INT >= 30) { "相册整理需要 Android 11 或更新版本" }
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val known = indexed.associateBy { Uri.parse(it.uri).lastPathSegment }
+        val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.RELATIVE_PATH)
+        context.contentResolver.query(collection, columns, null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val mediaId = cursor.getLong(0)
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: continue
+                    val folder = cursor.getString(3)?.trimEnd('/') ?: continue
+                    val uri = ContentUris.withAppendedId(collection, mediaId).toString()
+                    val existing = known[mediaId.toString()]
+                    add(existing?.copy(uri = uri, displayName = name, mimeType = mime, sourceFolder = folder)
+                        ?: Asset(id = -mediaId, uri = uri, displayName = name, mimeType = mime,
+                            category = AssetCategory.IMAGE.name, sizeBytes = 0, modifiedAt = 0, sourceFolder = folder))
+                }
+            }
+        }.orEmpty()
+    }
+
     fun requestMediaMove(files: List<Asset>): android.app.PendingIntent {
         require(Build.VERSION.SDK_INT >= 30)
         require(files.isNotEmpty() && files.all { Uri.parse(it.uri).authority == MediaStore.AUTHORITY && it.sourceFolder != null })
@@ -222,6 +245,13 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         check(Build.VERSION.SDK_INT >= 30)
         val uri = Uri.parse(file.uri)
         require(uri.authority == MediaStore.AUTHORITY)
+        val sourcePath = context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+            null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.trimEnd('/') else null
+        }
+        if (sourcePath == null || sourcePath != file.sourceFolder?.trimEnd('/')) {
+            throw IOException("文件夹位置已变化，请刷新资源库后重试")
+        }
         val values = ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, destination.trimEnd('/') + "/") }
         if (context.contentResolver.update(uri, values, null, null) != 1) throw IOException("系统未能移动文件")
         dao.updateSourceFolder(file.id, destination)

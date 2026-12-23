@@ -974,10 +974,14 @@ private fun AssistantScreen(
     var pendingUndoMoves by remember { mutableStateOf<List<Pair<Asset, String>>>(emptyList()) }
     var chooseMove by remember { mutableStateOf(false) }
     var pendingMove by remember { mutableStateOf<List<Pair<Asset, String>>>(emptyList()) }
+    var galleryRequest by remember { mutableStateOf<String?>(null) }
+    var galleryMoveResult by remember { mutableStateOf<((Set<Long>) -> Unit)?>(null) }
     var movesAreUndo by remember { mutableStateOf(false) }
     val moveConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val moves = pendingMove
         val undoing = movesAreUndo
+        val report = galleryMoveResult
+        galleryMoveResult = null
         pendingMove = emptyList()
         if (result.resultCode == android.app.Activity.RESULT_OK && moves.isNotEmpty()) scope.launch {
             val completed = mutableListOf<Pair<Asset, String>>()
@@ -992,20 +996,28 @@ private fun AssistantScreen(
                 }
             }
             selectedIds = emptySet()
+            report?.invoke(completed.map { it.first.id }.toSet())
             if (completed.isNotEmpty() && !undoing) {
                 val undo = snackbarHostState.showSnackbar("已移动 ${completed.size}/${moves.size} 项", actionLabel = "撤销", withDismissAction = true)
                 if (undo == SnackbarResult.ActionPerformed) pendingUndoMoves = completed
             } else snackbarHostState.showSnackbar("已${if (undoing) "恢复" else "移动"} ${completed.size}/${moves.size} 项")
-        }
+        } else report?.invoke(emptySet())
     }
-    fun requestMove(moves: List<Pair<Asset, String>>, undoing: Boolean) {
+    fun requestMove(moves: List<Pair<Asset, String>>, undoing: Boolean, report: ((Set<Long>) -> Unit)? = null) {
+        if (pendingMove.isNotEmpty()) {
+            report?.invoke(emptySet())
+            return
+        }
         try {
             val consent = repository.requestMediaMove(moves.map { it.first })
             pendingMove = moves
             movesAreUndo = undoing
+            galleryMoveResult = report
             moveConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(consent.intentSender).build())
         } catch (_: Exception) {
             pendingMove = emptyList()
+            galleryMoveResult = null
+            report?.invoke(emptySet())
             scope.launch { snackbarHostState.showSnackbar("系统无法授权移动这些文件") }
         }
     }
@@ -1195,6 +1207,11 @@ private fun AssistantScreen(
             if (outgoingAttachments.isNotEmpty()) "请查看我附上的文件并总结主要内容。" else return
         }
         if (sending) return
+        if (outgoingAttachments.isEmpty() && isGalleryOrganizingRequest(message)) {
+            galleryRequest = message
+            query = ""
+            return
+        }
         val previousConversation = chatMessages.toList()
 
         chatMessages.add(ChatMessage(message, fromUser = true, attachments = outgoingAttachments))
@@ -1634,6 +1651,9 @@ private fun AssistantScreen(
                 }
                 ChatIconHint("打开资源库") {
                     IconButton(onClick = { navigateTo("library") }) { Icon(Icons.Default.FolderOpen, "打开资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
+                }
+                TextButton(onClick = { galleryRequest = "" }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    Text("整理相册")
                 }
                 ChatIconHint("开启或关闭悬浮采集") {
                     IconButton(onClick = {
@@ -2207,6 +2227,13 @@ private fun AssistantScreen(
                     Text("${query.length} 字", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+        }
+    }
+    galleryRequest?.let { request ->
+        GalleryAgentDialog(request, apiClient, load = {
+            repository.gallerySnapshot(activeAssets.filter { it.category == AssetCategory.IMAGE.name })
+        }, onClose = { galleryRequest = null }) { moves, report ->
+            requestMove(moves, undoing = false, report = report)
         }
     }
     if (showApiDialog) Dialog(
