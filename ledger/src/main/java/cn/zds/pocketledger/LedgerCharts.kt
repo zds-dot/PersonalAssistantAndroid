@@ -1,18 +1,15 @@
 package cn.zds.pocketledger
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import kotlinx.coroutines.flow.drop
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
@@ -24,8 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlin.math.abs
 
 internal val chartColors = listOf(
     Color(0xFF11664E), Color(0xFF4678A1), Color(0xFFBF6A36), Color(0xFF8067A2),
@@ -47,46 +41,31 @@ internal fun SwipeCalendar(
     select: (Int) -> Unit
 ) {
     val move by rememberUpdatedState(moveMonth)
+    val monthIndex = (month.year - 1) * 12 + month.monthValue - 1
+    val selectedMonthIndex by rememberUpdatedState(monthIndex)
+    val pager = rememberPagerState(initialPage = monthIndex) { 9999 * 12 }
+    LaunchedEffect(monthIndex) {
+        if (pager.settledPage != monthIndex) pager.scrollToPage(monthIndex)
+    }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.drop(1).collect { page ->
+            if (page != selectedMonthIndex) move(page - selectedMonthIndex)
+        }
+    }
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.fillMaxWidth().clipToBounds().pointerInput(Unit) {
-                    awaitEachGesture {
-                        val start = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        var vertical = false
-                        while (true) {
-                            val pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == start.id }
-                                ?: break
-                            val delta = pointer.position - start.position
-                            if (!pointer.pressed) {
-                                if (vertical && abs(delta.y) >= 36.dp.toPx()) {
-                                    pointer.consume()
-                                    move(if (delta.y < 0) 1 else -1)
-                                }
-                                break
-                            }
-                            if (!vertical && abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) > abs(delta.y)) break
-                            if (abs(delta.y) > viewConfiguration.touchSlop) vertical = true
-                            if (vertical) pointer.consume()
-                        }
-                    }
-                }) {
-                    AnimatedContent(targetState = month, transitionSpec = {
-                        val direction = if (targetState > initialState) 1 else -1
-                        slideInVertically(tween(240)) { it * direction } togetherWith
-                            slideOutVertically(tween(240)) { -it * direction }
-                    }, label = "月份切换") { shown ->
-                        val monthEntries = remember(entries, shown) {
-                            val prefix = "$shown-"
-                            entries.filter { it.date.startsWith(prefix) }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${shown.year} 年 ${shown.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
-                            LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today) {
-                                if (shown == month) select(it)
-                            }
-                        }
-                    }
+        VerticalPager(state = pager, modifier = Modifier.fillMaxWidth().height(304.dp),
+            beyondViewportPageCount = 1) { page ->
+            val shown = YearMonth.of(page / 12 + 1, page % 12 + 1)
+            val monthEntries = remember(entries, shown) {
+                val prefix = "$shown-"
+                entries.filter { it.date.startsWith(prefix) }
+            }
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${shown.year} 年 ${shown.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
+                LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today) {
+                    if (shown == month) select(it)
                 }
+            }
         }
     }
 }
