@@ -23,7 +23,7 @@ enum class ApiProvider(
     val defaultModel: String,
 ) {
     DEEPSEEK("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash"),
-    GEMINI("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite");
+    GEMINI("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite");
 
     companion object {
         fun fromId(value: String?): ApiProvider = entries.firstOrNull { it.id == value } ?: DEEPSEEK
@@ -31,6 +31,17 @@ enum class ApiProvider(
 }
 
 enum class ApiProtocol(val label: String) { OPENAI("OpenAI"), ANTHROPIC("Anthropic") }
+
+private const val GOOGLE_API_HOST = "generativelanguage.googleapis.com"
+private const val GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+private fun isGeminiEndpoint(url: String): Boolean = runCatching {
+    val parsed = URL(url)
+    parsed.protocol == "https" && parsed.host.equals(GOOGLE_API_HOST, ignoreCase = true)
+}.getOrDefault(false)
+
+private fun openAiBase(url: String) =
+    if (isGeminiEndpoint(url)) GEMINI_OPENAI_BASE else url.trimEnd('/')
 
 data class ApiChannel(
     val id: String,
@@ -130,7 +141,8 @@ class CompatibleApiClient(context: Context) {
         val secret = decrypt(Base64.decode(stored, Base64.NO_WRAP))
         val base = channel.baseUrl.trimEnd('/')
         val endpoint = when (channel.protocol) {
-            ApiProtocol.OPENAI -> if (base.endsWith("/v1", ignoreCase = true)) "$base/chat/completions" else "$base/v1/chat/completions"
+            ApiProtocol.OPENAI -> if (isGeminiEndpoint(base) || base.endsWith("/v1", ignoreCase = true))
+                "${openAiBase(base)}/chat/completions" else "$base/v1/chat/completions"
             ApiProtocol.ANTHROPIC -> if (base.endsWith("/v1", ignoreCase = true)) "$base/messages" else "$base/v1/messages"
         }
         val prompt = if (isVideo) """
@@ -360,12 +372,17 @@ class CompatibleApiClient(context: Context) {
         val root = baseUrl.trim().trimEnd('/')
         require(root.startsWith("https://", ignoreCase = true)) { "Base URL 必须使用 HTTPS" }
         require(key.isNotBlank()) { "请先填写 API Key" }
-        val endpoint = if (protocol == ApiProtocol.ANTHROPIC) {
+        val gemini = protocol == ApiProtocol.OPENAI && isGeminiEndpoint(root)
+        val endpoint = if (gemini) {
+            "https://$GOOGLE_API_HOST/v1beta/models?pageSize=1000"
+        } else if (protocol == ApiProtocol.ANTHROPIC) {
             if (root.endsWith("/v1")) "$root/models" else "$root/v1/models"
         } else "$root/models"
         val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"; connectTimeout = 15_000; readTimeout = 30_000
-            if (protocol == ApiProtocol.ANTHROPIC) {
+            if (gemini) {
+                setRequestProperty("x-goog-api-key", key.trim())
+            } else if (protocol == ApiProtocol.ANTHROPIC) {
                 setRequestProperty("x-api-key", key.trim())
                 setRequestProperty("anthropic-version", "2023-06-01")
             } else setRequestProperty("Authorization", "Bearer ${key.trim()}")
@@ -380,7 +397,14 @@ class CompatibleApiClient(context: Context) {
             val data = json.optJSONArray("data") ?: json.optJSONArray("models") ?: org.json.JSONArray()
             val models = (0 until data.length()).mapNotNull { i ->
                 val item = data.optJSONObject(i) ?: return@mapNotNull null
-                val id = item.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val id = if (gemini) {
+                    val methods = item.optJSONArray("supportedGenerationMethods")
+                    if (methods == null || (0 until methods.length()).none { methods.optString(it) == "generateContent" }) {
+                        return@mapNotNull null
+                    }
+                    item.optString("name").removePrefix("models/").takeIf(String::isNotBlank)
+                } else item.optString("id").takeIf(String::isNotBlank)
+                if (id == null) return@mapNotNull null
                 fun strings(vararg keys: String): Set<String> {
                     val values = linkedSetOf<String>()
                     keys.forEach { field ->
@@ -484,7 +508,7 @@ class CompatibleApiClient(context: Context) {
             ?: error("渠道“${channel.name}”还没有 API Key")
         val secret = decrypt(Base64.decode(encryptedKey, Base64.NO_WRAP))
         val endpoint = when (channel.protocol) {
-            ApiProtocol.OPENAI -> "${channel.baseUrl}/chat/completions"
+            ApiProtocol.OPENAI -> "${openAiBase(channel.baseUrl)}/chat/completions"
             ApiProtocol.ANTHROPIC -> "${if (channel.baseUrl.endsWith("/v1")) channel.baseUrl else "${channel.baseUrl}/v1"}/messages"
         }
         val messages = org.json.JSONArray()
