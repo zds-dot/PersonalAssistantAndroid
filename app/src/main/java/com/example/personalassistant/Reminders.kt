@@ -74,6 +74,8 @@ private object ReminderStore {
     private const val FIRE = "com.example.personalassistant.REMINDER_FIRE"
     private const val STOP = "com.example.personalassistant.REMINDER_STOP"
     private fun prefs(context: Context) = context.getSharedPreferences("daily_reminders", Context.MODE_PRIVATE)
+    fun torchEnabled(context: Context) = prefs(context).getBoolean("torch", false)
+    fun setTorch(context: Context, enabled: Boolean) = prefs(context).edit().putBoolean("torch", enabled).apply()
 
     fun read(context: Context): List<Reminder> {
         val rows = JSONArray(prefs(context).getString("items", "[]"))
@@ -139,7 +141,9 @@ private object ReminderStore {
                         enableVibration(true)
                     })
                 }
-                val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+                val open = PendingIntent.getActivity(context, 0, Intent(context, ReminderAlarmActivity::class.java)
+                    .setData(Uri.Builder().scheme("assistant-reminder").authority("alarm").appendPath(row.id).build())
+                    .putExtra("title", row.title),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 val alert = NotificationCompat.Builder(context, CHANNEL)
                     .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
@@ -148,7 +152,7 @@ private object ReminderStore {
                     .setStyle(NotificationCompat.BigTextStyle().bigText(row.title))
                     .setCategory(NotificationCompat.CATEGORY_ALARM)
                     .setSound(sound, android.media.AudioManager.STREAM_ALARM)
-                    .setContentIntent(open).setAutoCancel(true)
+                    .setContentIntent(open).setFullScreenIntent(open, true)
                     .setTimeoutAfter(60_000)
                     .addAction(0, "停止铃声", pending(context, row.id, STOP))
                     .build().apply { flags = flags or Notification.FLAG_INSISTENT }
@@ -166,6 +170,11 @@ class ReminderReceiver : BroadcastReceiver() {
 @Composable
 internal fun ReminderPage() {
     val context = LocalContext.current
+    var torch by remember { mutableStateOf(ReminderStore.torchEnabled(context)) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        torch = granted
+        ReminderStore.setTorch(context, granted)
+    }
     var rows by remember { mutableStateOf(ReminderStore.read(context)) }
     var editing by remember { mutableStateOf<Reminder?>(null) }
     var deleting by remember { mutableStateOf<Reminder?>(null) }
@@ -195,6 +204,26 @@ internal fun ReminderPage() {
             OutlinedButton(onClick = {
                 exactSettings.launch(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
             }) { Text("开启准时提醒权限") }
+        }
+        if (Build.VERSION.SDK_INT >= 34 &&
+            !context.getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) {
+            OutlinedButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:${context.packageName}")))
+            }) { Text("允许锁屏显示闹铃") }
+        }
+        if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_FLASH)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text("闹铃时点亮手电筒")
+                Switch(checked = torch, onCheckedChange = { enabled ->
+                    if (enabled && context.checkSelfPermission(Manifest.permission.CAMERA) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED) camera.launch(Manifest.permission.CAMERA)
+                    else {
+                        torch = enabled
+                        ReminderStore.setTorch(context, enabled)
+                    }
+                })
+            }
         }
         if (rows.isEmpty()) Text("还没有提醒")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -233,6 +262,74 @@ internal fun ReminderPage() {
                     deleting = null
                 }) { Text("删除") }
             }, dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } })
+    }
+}
+
+class ReminderAlarmActivity : androidx.activity.ComponentActivity() {
+    private var torchId: String? = null
+    private val timeout = android.os.Handler(android.os.Looper.getMainLooper())
+    private fun stop() {
+        intent.data?.lastPathSegment?.let { getSystemService(NotificationManager::class.java).cancel(it, 1) }
+        finish()
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        window.attributes = window.attributes.apply { screenBrightness = 0.9f }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val title = intent.getStringExtra("title").orEmpty()
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(32, 32, 32, 32)
+            setBackgroundColor(android.graphics.Color.rgb(38, 29, 82))
+            addView(android.widget.TextView(context).apply {
+                text = title
+                textSize = 32f
+                gravity = android.view.Gravity.CENTER
+                setTextColor(android.graphics.Color.WHITE)
+            })
+            addView(android.widget.Button(context).apply {
+                text = "停止铃声"
+                setOnClickListener { stop() }
+            })
+        }
+        setContentView(layout)
+        timeout.postDelayed({ stop() }, 60_000)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!ReminderStore.torchEnabled(this)) return
+        val cameras = getSystemService(android.hardware.camera2.CameraManager::class.java)
+        runCatching {
+            val id = cameras.cameraIdList.firstOrNull {
+                cameras.getCameraCharacteristics(it)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return@runCatching
+            cameras.setTorchMode(id, true)
+            torchId = id
+        }
+    }
+
+    override fun onStop() {
+        torchId?.let { id -> runCatching {
+            getSystemService(android.hardware.camera2.CameraManager::class.java).setTorchMode(id, false)
+        } }
+        torchId = null
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        timeout.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 }
 

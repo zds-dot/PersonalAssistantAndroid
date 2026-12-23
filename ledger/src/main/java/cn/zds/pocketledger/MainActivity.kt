@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -49,6 +51,7 @@ fun LedgerPage(model: LedgerViewModel) {
 
 @Composable
 private fun LedgerScreen(model: LedgerViewModel) {
+    val context = LocalContext.current
     val entries by model.entries.collectAsState()
     val categoryContext = LocalContext.current
     val categoryBook = remember(categoryContext) { CategoryBook(categoryContext) }
@@ -218,6 +221,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                                     ) { Text("AI 整理") }
                                 }
                                 Text(capture.reason, style = MaterialTheme.typography.bodySmall)
+                                CapturePicture(capture.id)
                             }
                         }
                     }
@@ -292,6 +296,10 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             scope.launch {
                                 if (snackbar.showSnackbar("流水已删除", "撤销", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
                                     model.save(listOf(target)) { restored -> notice(if (restored) "已恢复流水" else "恢复失败") }
+                                } else {
+                                    target.captureId?.let { id ->
+                                        withContext(Dispatchers.IO) { CaptureProcessor.photo(context, id).delete() }
+                                    }
                                 }
                             }
                         } else notice("删除失败")
@@ -336,11 +344,38 @@ private fun Entry.contentTitle(): String {
 }
 
 @Composable
+private fun CapturePicture(id: String) {
+    val context = LocalContext.current
+    var open by remember(id) { mutableStateOf(false) }
+    val bitmap by produceState<android.graphics.Bitmap?>(null, id, open) {
+        value = withContext(Dispatchers.IO) {
+            val path = CaptureProcessor.photo(context, id).path
+            android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = if (open) 1 else 8
+            })
+        }
+    }
+    val picture = bitmap ?: return
+    OutlinedButton(onClick = { open = true }) {
+        Image(picture.asImageBitmap(), null, Modifier.size(32.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("查看截图")
+    }
+    if (open) AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("记账原图") },
+        text = { Image(picture.asImageBitmap(), "记账原图", Modifier.fillMaxWidth().heightIn(max = 620.dp)) },
+        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } }
+    )
+}
+
+@Composable
 private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
     val edge = if (entry.kind == Kind.EXPENSE) ExpenseColor else if (entry.kind == Kind.TRANSFER) Teal else IncomeColor
     OutlinedCard(onClick = onEdit, modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, edge.copy(alpha = 0.35f))) {
+        Column {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(entry.contentTitle(), fontWeight = FontWeight.SemiBold)
@@ -353,6 +388,8 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
                 Kind.TRANSFER -> Ink
             }
             Text(sign + money(entry.cents), color = color, fontWeight = FontWeight.SemiBold)
+        }
+        entry.captureId?.let { id -> Box(Modifier.padding(horizontal = 16.dp)) { CapturePicture(id) } }
         }
     }
 }
@@ -375,6 +412,7 @@ private fun TextLedgerDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending?.let {
+                    CapturePicture(it.id)
                     Text(if (captureBusy) "正在调用助手的 API 整理…" else it.reason, color = MaterialTheme.colorScheme.primary)
                     Row {
                         retry?.let { action -> TextButton(onClick = { action(input) }, enabled = !captureBusy && !busy) { Text("AI 整理") } }
@@ -454,6 +492,7 @@ private fun EntryDialog(
         title = { Text("编辑流水") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                entry.captureId?.let { CapturePicture(it) }
                 OutlinedTextField(title, { title = it }, label = { Text("账目内容") }, maxLines = 3)
                 OutlinedTextField(amount, { amount = it }, label = { Text("金额（元）") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
@@ -484,7 +523,7 @@ private fun EntryDialog(
                 } else {
                     val row = Entry(title = title.trim(), cents = value, kind = kind,
                         category = selectedCategory ?: book.suggest(title, kind), date = day.toString())
-                    submit(listOf(row.copy(id = entry.id, zone = entry.zone)))
+                    submit(listOf(row.copy(id = entry.id, zone = entry.zone, captureId = entry.captureId)))
                 }
             }) { Text("保存") }
         },

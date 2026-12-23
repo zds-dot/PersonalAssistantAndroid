@@ -21,7 +21,8 @@ data class Entry(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val title: String, val cents: Long, val kind: Kind, val category: String,
     val date: String = LocalDate.now().toString(), val note: String = "",
-    val currency: String = "CNY", val zone: String = ZoneId.systemDefault().id
+    val currency: String = "CNY", val zone: String = ZoneId.systemDefault().id,
+    val captureId: String? = null
 )
 
 @Dao
@@ -34,12 +35,17 @@ interface EntryDao {
     @Delete suspend fun delete(entry: Entry)
 }
 
-@Database(entities = [Entry::class, PendingCapture::class], version = 2)
+@Database(entities = [Entry::class, PendingCapture::class], version = 3)
 abstract class LedgerDb : RoomDatabase() {
     abstract fun entries(): EntryDao
     abstract fun captures(): CaptureDao
 
     companion object {
+        private val pictureMigration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entries ADD COLUMN captureId TEXT")
+            }
+        }
         private val captureMigration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS pending_captures (id TEXT NOT NULL PRIMARY KEY, createdAt INTEGER NOT NULL, text TEXT NOT NULL, reason TEXT NOT NULL)")
@@ -49,7 +55,7 @@ abstract class LedgerDb : RoomDatabase() {
 
         fun open(context: Context): LedgerDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LedgerDb::class.java, "pocket-ledger.db")
-                .addMigrations(captureMigration).build().also { instance = it }
+                .addMigrations(captureMigration, pictureMigration).build().also { instance = it }
         }
     }
 }

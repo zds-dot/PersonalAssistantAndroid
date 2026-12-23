@@ -19,7 +19,7 @@ internal object CaptureProcessor {
     private val running = MutableStateFlow<Set<String>>(emptySet())
     val active = running.asStateFlow()
 
-    private fun photo(context: Context, id: String) = File(context.filesDir, "ledger-capture-$id.jpg")
+    internal fun photo(context: Context, id: String) = File(context.filesDir, "ledger-capture-$id.jpg")
 
     suspend fun enqueueCapture(context: Context, text: String, screenshot: ByteArray): String = withContext(Dispatchers.IO + NonCancellable) {
         require(screenshot.isNotEmpty())
@@ -79,7 +79,7 @@ internal object CaptureProcessor {
                     ?: throw CaptureReview("请在助手里选择支持图片输入的 API 模型，再点「AI 整理」。截图和原文已保留。")
             }
             progress(85, "写入流水")
-            val count = complete(context, id, listOf(entry))
+            val count = complete(context, id, listOf(entry.copy(captureId = id.takeIf { image != null })))
             return CaptureOutcome(if (count > 0) "已入账 ${money(entry.cents)}" else "这笔已经入账", true)
         } catch (e: CancellationException) {
             throw e
@@ -102,7 +102,9 @@ internal object CaptureProcessor {
             db.captures().remove(id)
             inserted
         }
-        withContext(Dispatchers.IO) { photo(context, id).delete() }
+        if (count == 0 || entries.none { it.captureId == id }) {
+            withContext(Dispatchers.IO) { photo(context, id).delete() }
+        }
         return count
     }
 
