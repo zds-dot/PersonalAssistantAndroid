@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -30,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
@@ -50,10 +54,16 @@ internal fun AssistantTabs(
         select(tab)
     }
     BackHandler(selected != AssistantTab.Assistant) { open(AssistantTab.Assistant) }
+    val imeShown = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
+        modifier = Modifier.fillMaxSize().imePadding(),
         bottomBar = {
             Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().height(54.dp).selectableGroup()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .then(if (imeShown) Modifier else Modifier.navigationBarsPadding())
+                        .height(54.dp).selectableGroup()
+                ) {
                     CompactTab("记账", Icons.Outlined.AccountBalanceWallet, selected == AssistantTab.Ledger, Modifier.weight(1f)) {
                         open(AssistantTab.Ledger)
                     }
