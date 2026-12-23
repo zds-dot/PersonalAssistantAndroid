@@ -82,7 +82,7 @@ internal fun AssistantTabs(
                 when (selected) {
                     AssistantTab.Ledger -> ledger()
                     AssistantTab.Assistant -> assistant()
-                    AssistantTab.More -> Unit
+                    AssistantTab.More -> ReminderPage()
                 }
             }
         }

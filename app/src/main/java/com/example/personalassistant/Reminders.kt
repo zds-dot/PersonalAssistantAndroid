@@ -1,0 +1,274 @@
+package com.example.personalassistant
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.DatePickerDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.TimePickerDialog
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+private enum class Repeat(val label: String) {
+    ONCE("仅一次"), DAILY("每天"), WEEKLY("每周"), MONTHLY("每月"), YEARLY("每年")
+}
+
+private data class Reminder(
+    val id: String, val title: String, val date: LocalDate, val time: LocalTime, val repeat: Repeat
+) {
+    fun next(after: Long = System.currentTimeMillis()): Long? {
+        val zone = ZoneId.systemDefault()
+        var candidate = maxOf(date, java.time.Instant.ofEpochMilli(after).atZone(zone).toLocalDate())
+        while (true) {
+            val matches = when (repeat) {
+                Repeat.ONCE -> candidate == date
+                Repeat.DAILY -> true
+                Repeat.WEEKLY -> candidate.dayOfWeek == date.dayOfWeek
+                Repeat.MONTHLY -> candidate.dayOfMonth == date.dayOfMonth
+                Repeat.YEARLY -> candidate.month == date.month && candidate.dayOfMonth == date.dayOfMonth
+            }
+            val instant = candidate.atTime(time).atZone(zone).toInstant().toEpochMilli()
+            if (matches && instant > after) return instant
+            if (repeat == Repeat.ONCE) return null
+            candidate = candidate.plusDays(1)
+        }
+    }
+
+    val label: String get() = when (repeat) {
+        Repeat.ONCE -> date.toString()
+        Repeat.DAILY -> "每天"
+        Repeat.WEEKLY -> "每周" + "一二三四五六日"[date.dayOfWeek.value - 1]
+        Repeat.MONTHLY -> "每月 ${date.dayOfMonth} 日"
+        Repeat.YEARLY -> "每年 ${date.monthValue} 月 ${date.dayOfMonth} 日"
+    }
+}
+
+private object ReminderStore {
+    private const val CHANNEL = "daily-reminders-alarm"
+    private const val FIRE = "com.example.personalassistant.REMINDER_FIRE"
+    private const val STOP = "com.example.personalassistant.REMINDER_STOP"
+    private fun prefs(context: Context) = context.getSharedPreferences("daily_reminders", Context.MODE_PRIVATE)
+
+    fun read(context: Context): List<Reminder> {
+        val rows = JSONArray(prefs(context).getString("items", "[]"))
+        return (0 until rows.length()).mapNotNull { i ->
+            runCatching {
+                val row = rows.getJSONObject(i)
+                Reminder(row.getString("id"), row.getString("title"), LocalDate.parse(row.getString("date")),
+                    LocalTime.parse(row.getString("time")), Repeat.valueOf(row.getString("repeat")))
+            }.getOrNull()
+        }
+    }
+
+    fun write(context: Context, rows: List<Reminder>) {
+        val array = JSONArray()
+        rows.forEach { row ->
+            array.put(JSONObject().put("id", row.id).put("title", row.title).put("date", row.date.toString())
+                .put("time", row.time.toString()).put("repeat", row.repeat.name))
+        }
+        prefs(context).edit().putString("items", array.toString()).apply()
+    }
+
+    fun exactAllowed(context: Context): Boolean = Build.VERSION.SDK_INT < 31 ||
+        context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+    private fun pending(context: Context, id: String, action: String) = PendingIntent.getBroadcast(
+        context, 0, Intent(context, ReminderReceiver::class.java).setAction(action)
+            .setData(Uri.Builder().scheme("assistant-reminder").authority("local").appendPath(id).build()),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    fun cancel(context: Context, id: String) {
+        context.getSystemService(AlarmManager::class.java).cancel(pending(context, id, FIRE))
+        context.getSystemService(NotificationManager::class.java).cancel(id, 1)
+    }
+
+    fun schedule(context: Context, row: Reminder) {
+        val at = row.next() ?: return
+        val manager = context.getSystemService(AlarmManager::class.java)
+        val target = pending(context, row.id, FIRE)
+        if (exactAllowed(context)) {
+            try {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, target)
+                return
+            } catch (_: SecurityException) { /* Permission can change between check and scheduling. */ }
+        }
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, target)
+    }
+
+    fun receive(context: Context, intent: Intent) {
+        val id = intent.data?.lastPathSegment
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        when (intent.action) {
+            STOP -> if (id != null) notifications.cancel(id, 1)
+            FIRE -> {
+                val row = read(context).firstOrNull { it.id == id } ?: return
+                if (row.repeat != Repeat.ONCE) schedule(context, row)
+                val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+                if (Build.VERSION.SDK_INT >= 26) {
+                    notifications.createNotificationChannel(NotificationChannel(CHANNEL, "日常事务闹铃",
+                        NotificationManager.IMPORTANCE_HIGH).apply {
+                        setSound(sound, attributes)
+                        enableVibration(true)
+                    })
+                }
+                val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val alert = NotificationCompat.Builder(context, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle("日常提醒")
+                    .setContentText(row.title)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(row.title))
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setSound(sound, android.media.AudioManager.STREAM_ALARM)
+                    .setContentIntent(open).setAutoCancel(true)
+                    .setTimeoutAfter(60_000)
+                    .addAction(0, "停止铃声", pending(context, row.id, STOP))
+                    .build().apply { flags = flags or Notification.FLAG_INSISTENT }
+                notifications.notify(row.id, 1, alert)
+            }
+            else -> read(context).forEach { schedule(context, it) }
+        }
+    }
+}
+
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) = ReminderStore.receive(context, intent)
+}
+
+@Composable
+internal fun ReminderPage() {
+    val context = LocalContext.current
+    var rows by remember { mutableStateOf(ReminderStore.read(context)) }
+    var editing by remember { mutableStateOf<Reminder?>(null) }
+    var deleting by remember { mutableStateOf<Reminder?>(null) }
+    var notifications by remember {
+        mutableStateOf(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+    }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifications = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    }
+    var exact by remember { mutableStateOf(ReminderStore.exactAllowed(context)) }
+    val exactSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        exact = ReminderStore.exactAllowed(context)
+        rows.forEach { ReminderStore.schedule(context, it) }
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("日常提醒", style = MaterialTheme.typography.headlineSmall)
+            Button(onClick = {
+                val soon = java.time.LocalDateTime.now().plusMinutes(5).withSecond(0).withNano(0)
+                editing = Reminder(UUID.randomUUID().toString(), "", soon.toLocalDate(), soon.toLocalTime(), Repeat.ONCE)
+            }) { Text("添加提醒") }
+        }
+        if (!notifications && Build.VERSION.SDK_INT >= 33) {
+            OutlinedButton(onClick = { request.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("开启提醒通知") }
+        }
+        if (!exact && Build.VERSION.SDK_INT >= 31) {
+            OutlinedButton(onClick = {
+                exactSettings.launch(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")))
+            }) { Text("开启准时提醒权限") }
+        }
+        if (rows.isEmpty()) Text("还没有提醒")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(rows, key = { it.id }) { row ->
+                OutlinedCard(onClick = { editing = row }, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text(row.title, style = MaterialTheme.typography.titleMedium)
+                            Text("${row.label} · ${row.time.format(DateTimeFormatter.ofPattern("HH:mm"))}" +
+                                if (row.next() == null) " · 已结束" else "")
+                        }
+                        TextButton(onClick = { deleting = row }) { Text("删除") }
+                    }
+                }
+            }
+        }
+    }
+    editing?.let { row ->
+        ReminderEditor(row, { editing = null }) { updated ->
+            rows = (rows.filterNot { it.id == updated.id } + updated).sortedBy { it.next() ?: Long.MAX_VALUE }
+            ReminderStore.write(context, rows)
+            ReminderStore.cancel(context, updated.id)
+            ReminderStore.schedule(context, updated)
+            editing = null
+            exact = ReminderStore.exactAllowed(context)
+            if (!notifications && Build.VERSION.SDK_INT >= 33) request.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    deleting?.let { row ->
+        AlertDialog(onDismissRequest = { deleting = null }, title = { Text("删除这条提醒？") },
+            text = { Text(row.title) }, confirmButton = {
+                TextButton(onClick = {
+                    rows = rows.filterNot { it.id == row.id }
+                    ReminderStore.write(context, rows)
+                    ReminderStore.cancel(context, row.id)
+                    deleting = null
+                }) { Text("删除") }
+            }, dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun ReminderEditor(row: Reminder, close: () -> Unit, save: (Reminder) -> Unit) {
+    val context = LocalContext.current
+    var title by remember(row.id) { mutableStateOf(row.title) }
+    var date by remember(row.id) { mutableStateOf(row.date) }
+    var time by remember(row.id) { mutableStateOf(row.time) }
+    var repeat by remember(row.id) { mutableStateOf(row.repeat) }
+    var menu by remember { mutableStateOf(false) }
+    val draft = row.copy(title = title.trim(), date = date, time = time, repeat = repeat)
+    AlertDialog(onDismissRequest = close, title = { Text("设置提醒") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(title, { title = it }, label = { Text("要做什么") }, maxLines = 3)
+            OutlinedButton(onClick = {
+                DatePickerDialog(context, { _, y, m, d -> date = LocalDate.of(y, m + 1, d) },
+                    date.year, date.monthValue - 1, date.dayOfMonth).show()
+            }) { Text("${if (repeat == Repeat.ONCE) "日期" else "开始日期"}  $date") }
+            OutlinedButton(onClick = {
+                TimePickerDialog(context, { _, hour, minute -> time = LocalTime.of(hour, minute) },
+                    time.hour, time.minute, true).show()
+            }) { Text("时间  ${time.format(DateTimeFormatter.ofPattern("HH:mm"))}") }
+            Box {
+                OutlinedButton(onClick = { menu = true }) { Text("重复  ${repeat.label}") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    Repeat.entries.forEach { item ->
+                        DropdownMenuItem(text = { Text(item.label) }, onClick = { repeat = item; menu = false })
+                    }
+                }
+            }
+            if (repeat != Repeat.ONCE) Text(draft.label)
+            if (repeat == Repeat.MONTHLY && date.dayOfMonth > 28) Text("没有这一天的月份会跳过")
+            if (draft.next() == null) Text("请选择将来的提醒时间")
+        }
+    }, confirmButton = {
+        TextButton(enabled = draft.title.isNotBlank() && draft.next() != null, onClick = { save(draft) }) { Text("保存") }
+    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+}
