@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,15 +32,18 @@ import java.time.YearMonth
 
 internal val IncomeColor = Color(0xFF176842)
 internal val ExpenseColor = Color(0xFFB3262E)
-private val Accent = Color(0xFF385C82)
+private val Accent = Color(0xFF4C4197)
+private val Teal = Color(0xFF14666C)
 private val Ink = Color(0xFF222A34)
-private val Paper = Color(0xFFF7F8FA)
+private val Paper = Color(0xFFF6F5FB)
 
 @Composable
 fun LedgerPage(model: LedgerViewModel) {
     MaterialTheme(colorScheme = lightColorScheme(
         primary = Accent, background = Paper, surface = Color.White,
-        onSurface = Ink, onBackground = Ink, secondaryContainer = Color(0xFFE0EAF5)
+        onSurface = Ink, onBackground = Ink, secondary = Teal,
+        secondaryContainer = Color(0xFFE4F4F3), tertiary = Color(0xFF865421),
+        outline = Color(0xFF8276A5)
     )) { LedgerScreen(model) }
 }
 
@@ -315,15 +319,21 @@ private fun Summary(total: Totals) {
 
 @Composable
 private fun SummaryValue(label: String, value: String, color: Color, modifier: Modifier) {
-    Column(modifier) {
+    Surface(modifier = modifier, shape = MaterialTheme.shapes.medium,
+        color = color.copy(alpha = 0.08f), border = BorderStroke(1.dp, color.copy(alpha = 0.32f))) {
+    Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp)) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = color)
         Text(value, style = MaterialTheme.typography.titleMedium, color = color, fontWeight = FontWeight.SemiBold)
+    }
     }
 }
 
 @Composable
 private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
-    Card(onClick = onEdit, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    val edge = if (entry.kind == Kind.EXPENSE) ExpenseColor else if (entry.kind == Kind.TRANSFER) Teal else IncomeColor
+    OutlinedCard(onClick = onEdit, modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(containerColor = Color.White),
+        border = BorderStroke(1.dp, edge.copy(alpha = 0.35f))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(entry.title, fontWeight = FontWeight.SemiBold)
@@ -506,7 +516,7 @@ private fun QuickPad(
             else -> amount + key
         }
     }
-    Surface(color = Color.White, tonalElevation = 2.dp) {
+    Surface(color = Color(0xFFFAF8FF), border = BorderStroke(1.dp, Accent.copy(alpha = 0.22f))) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Column(
                 Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
@@ -540,9 +550,18 @@ private fun QuickPad(
                             listOf("7", "8", "9"), listOf(".", "0", "⌫")).forEach { keys ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 keys.forEach { key ->
-                                    FilledTonalButton(
+                                    val keyColor = when (key) {
+                                        "⌫" -> ExpenseColor
+                                        "." -> Teal
+                                        else -> Accent
+                                    }
+                                    OutlinedButton(
                                         { press(key) }, Modifier.weight(1f).height(46.dp),
-                                        enabled = !busy, contentPadding = PaddingValues(0.dp)
+                                        enabled = !busy, contentPadding = PaddingValues(0.dp),
+                                        border = BorderStroke(1.dp, keyColor.copy(alpha = 0.48f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = keyColor.copy(alpha = 0.08f), contentColor = keyColor
+                                        )
                                     ) { Text(key, style = MaterialTheme.typography.titleLarge) }
                                 }
                             }
@@ -566,6 +585,7 @@ private fun QuickPad(
                         },
                         modifier = Modifier.weight(1f).height(196.dp),
                         enabled = value != null && !busy,
+                        border = BorderStroke(1.dp, Accent.copy(alpha = 0.45f)),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) { Text("确认", style = MaterialTheme.typography.titleMedium) }
                 }

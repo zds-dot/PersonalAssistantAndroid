@@ -239,9 +239,8 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val income = fields.labeledAmounts(incomeLabels)
     val refunds = fields.labeledAmounts(refundLabels)
     val signed = fallback.mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
-    val postedDebit = detail && fields.one(listOf("微信支付单号", "支付宝交易号"))?.matches(Regex("[0-9A-Za-z_-]{8,64}")) == true &&
-        fields.values(payTimeLabels).any { dateTime.find(it)?.groupValues?.get(4)?.isNotBlank() == true } &&
-        income.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
+    val postedDebit = detail && fields.values(payTimeLabels).any { dateTime.containsMatchIn(it) } &&
+        income.isEmpty() && refunds.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
     val kind = when {
         has(refundStates) -> Kind.REFUND
         has(transferStates) || receivedTransfer || (transferPage && has(paidStates + neutralStates)) -> Kind.TRANSFER
