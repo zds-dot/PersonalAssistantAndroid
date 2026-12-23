@@ -1,12 +1,21 @@
 package cn.zds.pocketledger
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
@@ -19,14 +28,14 @@ internal val chartColors = listOf(
 @Composable
 internal fun CalendarWithTotals(
     month: YearMonth, entries: List<Entry>, selected: Int,
-    previewDay: LocalDate, total: Totals, select: (Int) -> Unit
+    today: LocalDate, previewDay: LocalDate, total: Totals, select: (Int) -> Unit
 ) {
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("${month.year} 年 ${month.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f)) {
-                    LedgerCalendar(month, entries, selected, select)
+                    LedgerCalendar(month, entries, selected, today, select)
                 }
                 VerticalDivider(Modifier.height(128.dp))
                 Column(Modifier.widthIn(min = 76.dp, max = 148.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -46,7 +55,7 @@ internal fun CalendarWithTotals(
 }
 
 @Composable
-private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, select: (Int) -> Unit) {
+private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, today: LocalDate, select: (Int) -> Unit) {
     val first = month.atDay(1).dayOfWeek.value - 1
     val count = (first + month.lengthOfMonth() + 6) / 7
     val recorded = entries.mapTo(hashSetOf(), Entry::date)
@@ -62,15 +71,41 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, sel
                     val n = week * 7 + weekday - first + 1
                     Box(Modifier.weight(1f).height(38.dp), contentAlignment = Alignment.Center) {
                         if (n in 1..month.lengthOfMonth()) {
-                            val date = month.atDay(n).toString()
-                            val colors = if (day == n) ButtonDefaults.textButtonColors(
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer
-                            ) else ButtonDefaults.textButtonColors()
-                            TextButton(
-                                onClick = { select(if (day == n) 0 else n) },
-                                colors = colors, contentPadding = PaddingValues(0.dp)
+                            val date = month.atDay(n)
+                            val isToday = date == today
+                            val future = date > today
+                            val selected = day == n
+                            val hasEntries = date.toString() in recorded
+                            val shape = RoundedCornerShape(12.dp)
+                            val background = when {
+                                future -> Color(0xFF364253)
+                                selected -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> Color.Transparent
+                            }
+                            val status = when {
+                                isToday -> "今天"
+                                future -> "未来"
+                                else -> "过去"
+                            }
+                            Box(
+                                Modifier.fillMaxSize().padding(horizontal = 1.dp, vertical = 2.dp)
+                                    .clip(shape).background(background)
+                                    .then(
+                                        if (isToday || (future && selected))
+                                            Modifier.border(2.dp, if (future) Color(0xFFA8C7ED) else MaterialTheme.colorScheme.primary, shape)
+                                        else Modifier
+                                    )
+                                    .selectable(selected, role = Role.Button, onClick = { select(n) })
+                                    .semantics { contentDescription = "$date，$status" + if (hasEntries) "，有流水" else "" },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(n.toString() + if (date in recorded) "·" else "")
+                                Text(
+                                    n.toString() + if (hasEntries) "·" else "",
+                                    color = if (future) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
                             }
                         }
                     }

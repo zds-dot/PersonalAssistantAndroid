@@ -91,8 +91,8 @@ private fun LedgerScreen(model: LedgerViewModel) {
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (!settings) Column(Modifier.imePadding().navigationBarsPadding()) {
-                QuickPad(model, categoryBook, saved = {
-                    notice("已记入今天")
+                QuickPad(model, categoryBook, previewDay, saved = { date ->
+                    notice("已记入 ${date.monthValue} 月 ${date.dayOfMonth} 日")
                 }, failed = { notice("保存失败") })
             }
         }
@@ -106,7 +106,13 @@ private fun LedgerScreen(model: LedgerViewModel) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回账本" else "设置") }
+                        Row {
+                            if (!settings) TextButton(onClick = {
+                                val current = LocalDate.now()
+                                changePeriod(LedgerPeriod(current.year, current.monthValue, current.dayOfMonth))
+                            }) { Text("回到今天") }
+                            TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回账本" else "设置") }
+                        }
                     }
                 }
                 if (!settings) {
@@ -123,7 +129,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                     if (expanded) {
                         item {
-                            CalendarWithTotals(month, calendarEntries, day, previewDay, previewTotals) { chosen ->
+                            CalendarWithTotals(month, calendarEntries, day, today, previewDay, previewTotals) { chosen ->
                                 changePeriod(LedgerPeriod(year, month.monthValue, chosen))
                             }
                             Text("分类净支出", style = MaterialTheme.typography.titleMedium)
@@ -202,13 +208,16 @@ private fun LedgerScreen(model: LedgerViewModel) {
     if (creating) {
         key("create") {
             val pending = pendingCapture.takeIf { usePending }
-            TextLedgerDialog(pending, { creating = false }) { rows, done ->
+            TextLedgerDialog(pending, previewDay, { creating = false }) { rows, done ->
                 model.import(rows) { count ->
                     val ok = count != null
                     done(ok)
                     if (ok) {
                         val firstDate = LocalDate.parse(rows.first().date)
-                        changePeriod(LedgerPeriod(firstDate.year, firstDate.monthValue, 0))
+                        if (rows.none { period.matches(it.date) }) {
+                            val singleDay = rows.all { it.date == firstDate.toString() }
+                            changePeriod(LedgerPeriod(firstDate.year, firstDate.monthValue, if (singleDay) firstDate.dayOfMonth else 0))
+                        }
                         CaptureInbox.clear(pending)
                         creating = false
                         notice("新增 " + count + " 笔")
@@ -298,7 +307,8 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
 
 @Composable
 private fun TextLedgerDialog(
-    pending: PendingCapture?, close: () -> Unit, save: (List<Entry>, (Boolean) -> Unit) -> Unit
+    pending: PendingCapture?, defaultDate: LocalDate, close: () -> Unit,
+    save: (List<Entry>, (Boolean) -> Unit) -> Unit
 ) {
     val recognition = LocalContext.current.ledgerRecognition()
     val scope = rememberCoroutineScope()
@@ -313,12 +323,13 @@ private fun TextLedgerDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending?.let { Text(it.reason, color = MaterialTheme.colorScheme.error) }
                 Text("识别时将文字发送到助手当前选中的 API。", style = MaterialTheme.typography.bodySmall)
+                Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(input, { input = it; preview = null; error = "" }, Modifier.fillMaxWidth(),
                     label = { Text("输入或粘贴一笔、多笔账单") },
                     placeholder = { Text("早餐 12 元\n打车 18 元") }, minLines = 3, maxLines = 9, enabled = !busy)
                 preview?.let { rows ->
                     Text("识别到 ${rows.size} 笔")
-                    rows.forEach { row -> Text("${row.title} · ${row.kind.label} ${money(row.cents)}") }
+                    rows.forEach { row -> Text("${row.date} · ${row.title} · ${row.kind.label} ${money(row.cents)}") }
                 }
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
@@ -331,7 +342,7 @@ private fun TextLedgerDialog(
                     error = ""
                     scope.launch {
                         try {
-                            preview = recognition.parseText(input)
+                            preview = recognition.parseText(input, defaultDate)
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -426,7 +437,9 @@ private fun EntryDialog(
 }
 
 @Composable
-private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Unit, failed: () -> Unit) {
+private fun QuickPad(
+    model: LedgerViewModel, book: CategoryBook, date: LocalDate, saved: (LocalDate) -> Unit, failed: () -> Unit
+) {
     var note by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(Kind.EXPENSE) }
@@ -452,6 +465,7 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
                 Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                Text("记账日期 $date", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
                         FilterChip(kind == choice, { if (kind != choice) assigned = null; kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
@@ -493,13 +507,13 @@ private fun QuickPad(model: LedgerViewModel, book: CategoryBook, saved: () -> Un
                             busy = true
                             val title = note.trim().ifBlank { if (kind == Kind.INCOME) "日常收入" else "日常支出" }
                             model.save(listOf(Entry(title = title, cents = confirmed, kind = kind,
-                                category = assigned ?: suggested))) { ok ->
+                                category = assigned ?: suggested, date = date.toString()))) { ok ->
                                 busy = false
                                 if (ok) {
                                     note = ""
                                     amount = ""
                                     assigned = null
-                                    saved()
+                                    saved(date)
                                 } else failed()
                             }
                         },
