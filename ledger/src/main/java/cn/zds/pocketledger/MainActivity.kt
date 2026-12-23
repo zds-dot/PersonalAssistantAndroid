@@ -104,37 +104,32 @@ private fun LedgerScreen(model: LedgerViewModel) {
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 Modifier.widthIn(max = 780.dp).fillMaxWidth(),
-                contentPadding = PaddingValues(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Row {
-                            if (!settings) TextButton(onClick = {
+                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            if (!settings) {
+                                TextButton(onClick = { pendingId = null; creating = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("文字记账") }
+                                pendingItems.firstOrNull()?.let { latest ->
+                                    TextButton(onClick = { pendingId = latest.id; creating = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                        Text("待整理 ${pendingItems.size}")
+                                    }
+                                }
+                                TextButton(onClick = {
                                 val current = LocalDate.now()
                                 changePeriod(LedgerPeriod(current.year, current.monthValue, current.dayOfMonth))
-                            }) { Text("回到今天") }
-                            TextButton(onClick = { settings = !settings }) { Text(if (settings) "返回账本" else "设置") }
+                                }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("今天") }
+                            }
+                            TextButton(onClick = { settings = !settings }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(if (settings) "返回账本" else "设置") }
                         }
                     }
                 }
                 if (!settings) {
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { pendingId = null; creating = true }) { Text("文字记账") }
-                            pendingItems.firstOrNull()?.let { latest ->
-                                TextButton(onClick = { pendingId = latest.id; creating = true }) {
-                                    Text("待整理 · ${pendingItems.size}")
-                                }
-                            }
-                        }
-                        PeriodHeader(period, ::changePeriod)
-                    }
+                    item { PeriodHeader(period, expanded, { expanded = !expanded }, ::changePeriod) }
                     item { Summary(totals(periodEntries)) { summaryDetail = it } }
-                    item {
-                        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起日历和分类统计" else "展开日历和分类统计") }
-                    }
                     if (expanded) {
                         item {
                             SwipeCalendar(month, entries, day, today, moveMonth = { offset ->
@@ -153,7 +148,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         if (groups.isEmpty()) item { Text("该时段暂无支出。") } else item { ExpensePie(groups) }
                         items(groups, key = { "category:" + it.key }) { group ->
                             Card(onClick = { selectedCategory = group.key; filter = null; expanded = false }, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                     val chartIndex = groups.filter { it.value > 0 }.indexOf(group)
                                     Text(group.key, color = if (chartIndex >= 0) chartColors[chartIndex % chartColors.size] else Ink)
                                     Text(money(group.value))
@@ -165,8 +160,8 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(query, { query = it }, Modifier.weight(1f),
-                                label = { Text("搜索当前流水") }, singleLine = true)
+                            OutlinedTextField(query, { query = it }, Modifier.weight(1f).height(50.dp),
+                                placeholder = { Text("搜索流水") }, singleLine = true)
                             val searchKinds = filter?.let { listOf(it) } ?: listOf(Kind.EXPENSE, Kind.INCOME, Kind.TRANSFER)
                             val used = entries.filter { entry ->
                                 filter == null || filter == entry.kind ||
@@ -207,7 +202,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                     items(pendingItems, key = { "capture-${it.id}" }) { capture ->
                         Card(onClick = { pendingId = capture.id; creating = true }, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(14.dp)) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         if (capture.id in activeCaptures) "AI 整理中…" else "待整理的截图",
@@ -347,8 +342,8 @@ private enum class SummaryDetail(val label: String) {
 private fun Summary(total: Totals, showDetail: (SummaryDetail) -> Unit) {
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             SummaryValue(SummaryDetail.INCOME.label, money(total.income), IncomeColor, Modifier.weight(1f)) { showDetail(SummaryDetail.INCOME) }
             SummaryValue(SummaryDetail.EXPENSE.label, money(total.expense), ExpenseColor, Modifier.weight(1f)) { showDetail(SummaryDetail.EXPENSE) }
@@ -408,7 +403,7 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
         colors = CardDefaults.outlinedCardColors(containerColor = Color.White),
         border = BorderStroke(1.dp, edge.copy(alpha = 0.35f))) {
         Column {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(entry.contentTitle(), fontWeight = FontWeight.SemiBold)
                 Text("${entry.date} · ${entry.category} · ${entry.kind.label}", style = MaterialTheme.typography.bodySmall)
@@ -594,19 +589,20 @@ private fun QuickPad(
     Surface(color = Color(0xFFFAF8FF), border = BorderStroke(1.dp, Accent.copy(alpha = 0.22f))) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                Modifier.widthIn(max = 780.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Text("记账日期 $date", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(Kind.EXPENSE, Kind.INCOME).forEach { choice ->
                         FilterChip(kind == choice, { if (kind != choice) assigned = null; kind = choice }, { Text(choice.label, color = if (choice == Kind.INCOME) IncomeColor else ExpenseColor) })
                     }
                     ScreenLedgerButton()
+                    Spacer(Modifier.weight(1f))
+                    Text(date.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        content, { content = it }, Modifier.weight(1f),
+                        content, { content = it }, Modifier.weight(1f).height(50.dp),
                         placeholder = { Text("账目内容") },
                         singleLine = true, enabled = !busy
                     )
@@ -620,7 +616,7 @@ private fun QuickPad(
                     Text("¥" + amount.ifEmpty { "0" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         listOf(listOf("1", "2", "3"), listOf("4", "5", "6"),
                             listOf("7", "8", "9"), listOf(".", "0", "⌫")).forEach { keys ->
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -631,7 +627,7 @@ private fun QuickPad(
                                         else -> Accent
                                     }
                                     OutlinedButton(
-                                        { press(key) }, Modifier.weight(1f).height(46.dp),
+                                        { press(key) }, Modifier.weight(1f).height(42.dp),
                                         enabled = !busy, contentPadding = PaddingValues(0.dp),
                                         border = BorderStroke(1.dp, keyColor.copy(alpha = 0.48f)),
                                         colors = ButtonDefaults.outlinedButtonColors(
@@ -658,7 +654,7 @@ private fun QuickPad(
                                 } else failed()
                             }
                         },
-                        modifier = Modifier.weight(1f).height(196.dp),
+                        modifier = Modifier.weight(1f).height(177.dp),
                         enabled = value != null && !busy,
                         border = BorderStroke(1.dp, Accent.copy(alpha = 0.45f)),
                         contentPadding = PaddingValues(horizontal = 8.dp)

@@ -38,26 +38,20 @@ internal data class LedgerPeriod(val year: Int, val month: Int, val day: Int) {
 }
 
 @Composable
-internal fun PeriodHeader(period: LedgerPeriod, change: (LedgerPeriod) -> Unit) {
+internal fun PeriodHeader(period: LedgerPeriod, expanded: Boolean, toggle: () -> Unit, change: (LedgerPeriod) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val today = LocalDate.now()
-    Column {
-        Row(
+    Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton({ open = true }, Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text("${period.year} 年", maxLines = 1)
+                Text("${period.label}  ▾", maxLines = 1)
             }
-            OutlinedButton({ open = true }, Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text(if (period.month == 0) "全部月份" else "${period.month} 月", maxLines = 1)
+            TextButton(onClick = toggle, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(if (expanded) "收起统计" else "日历与统计")
             }
-            OutlinedButton({ open = true }, Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) {
-                Text(if (period.day == 0) "全部日期" else "${period.day} 日", maxLines = 1)
-            }
-        }
-        Text("查看 ${period.label}", style = MaterialTheme.typography.labelLarge)
     }
     if (open) {
         var draft by remember { mutableStateOf(period) }

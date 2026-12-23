@@ -53,14 +53,14 @@ internal fun SwipeCalendar(
         }
     }
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-        VerticalPager(state = pager, modifier = Modifier.fillMaxWidth().height(304.dp),
+        VerticalPager(state = pager, modifier = Modifier.fillMaxWidth().height(266.dp),
             beyondViewportPageCount = 1) { page ->
             val shown = YearMonth.of(page / 12 + 1, page % 12 + 1)
             val monthEntries = remember(entries, shown) {
                 val prefix = "$shown-"
                 entries.filter { it.date.startsWith(prefix) }
             }
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${shown.year} 年 ${shown.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
                 LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today) {
                     if (shown == month) select(it)
@@ -85,7 +85,7 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, tod
             Row(Modifier.fillMaxWidth()) {
                 repeat(7) { weekday ->
                     val n = week * 7 + weekday - first + 1
-                    Box(Modifier.weight(1f).height(38.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).height(34.dp), contentAlignment = Alignment.Center) {
                         if (n in 1..month.lengthOfMonth()) {
                             val date = month.atDay(n)
                             val isToday = date == today
