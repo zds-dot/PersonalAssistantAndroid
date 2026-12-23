@@ -241,6 +241,10 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val signed = fallback.mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
     val postedDebit = detail && fields.values(payTimeLabels).any { dateTime.containsMatchIn(it) } &&
         income.isEmpty() && refunds.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
+    val fulfilledPurchase = detail && has(listOf("已签收", "已发货", "待收货")) &&
+        paid.any { it.cents > 0 } && income.isEmpty() && refunds.isEmpty() &&
+        compact.none { "先用后付" in it } &&
+        fields.values(listOf("下单时间", "订单时间")).any { dateTime.containsMatchIn(it) }
     val kind = when {
         has(refundStates) -> Kind.REFUND
         has(transferStates) || receivedTransfer || (transferPage && has(paidStates + neutralStates)) -> Kind.TRANSFER
@@ -248,7 +252,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         has(paidStates) -> Kind.EXPENSE
         has(neutralStates) && (detail || orderPlatform != null) && paid.isNotEmpty() -> Kind.EXPENSE
         has(neutralStates) && detail && signed != null -> signed
-        postedDebit -> Kind.EXPENSE
+        postedDebit || fulfilledPurchase -> Kind.EXPENSE
         else -> return ScreenRead.Uncertain("已经读到文字，但没判定是已完成的付款、收款还是退款。请显示交易状态。")
     }
     val primary = when (kind) {
