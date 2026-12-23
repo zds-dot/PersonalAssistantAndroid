@@ -1241,11 +1241,7 @@ private fun AssistantScreen(
                     }
                     val result = proposeGalleryMoves(apiClient, instruction.take(1600), images, namedFolders.singleOrNull())
                     task.plan = result
-                    chatMessages[task.replyIndex] = ChatMessage(
-                        if (result.moves.isEmpty()) "这次相册整理没有需要移动的图片。"
-                        else "相册整理方案已生成。确认后，助手会按下面的方案移动图片。",
-                        fromUser = false
-                    )
+                    chatMessages[task.replyIndex] = ChatMessage(result.summary, fromUser = false)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     chatMessages[task.replyIndex] = ChatMessage("已停止生成相册整理方案。", fromUser = false)
                     throw e
