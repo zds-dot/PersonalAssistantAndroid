@@ -328,6 +328,13 @@ private fun SummaryValue(label: String, value: String, color: Color, modifier: M
     }
 }
 
+private fun Entry.contentTitle(): String {
+    val content = title.trim()
+    val details = note.trim()
+    return if (details.isBlank() || content.contains(details)) content
+    else listOf(content, details).filter(String::isNotBlank).joinToString(" · ")
+}
+
 @Composable
 private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
     val edge = if (entry.kind == Kind.EXPENSE) ExpenseColor else if (entry.kind == Kind.TRANSFER) Teal else IncomeColor
@@ -336,9 +343,8 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
         border = BorderStroke(1.dp, edge.copy(alpha = 0.35f))) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(entry.title, fontWeight = FontWeight.SemiBold)
+                Text(entry.contentTitle(), fontWeight = FontWeight.SemiBold)
                 Text("${entry.date} · ${entry.category} · ${entry.kind.label}", style = MaterialTheme.typography.bodySmall)
-                if (entry.note.isNotBlank()) Text(entry.note, style = MaterialTheme.typography.bodySmall)
             }
             val sign = when (entry.kind) { Kind.EXPENSE -> "−"; Kind.INCOME, Kind.REFUND -> "+"; Kind.TRANSFER -> "" }
             val color = when (entry.kind) {
@@ -427,10 +433,9 @@ private fun EntryDialog(
     entry: Entry, book: CategoryBook, close: () -> Unit,
     save: (List<Entry>, (Boolean) -> Unit) -> Unit, remove: (() -> Unit)? = null
 ) {
-    var title by rememberSaveable { mutableStateOf(entry.title) }
+    var title by rememberSaveable { mutableStateOf(entry.contentTitle()) }
     var amount by rememberSaveable { mutableStateOf(BigDecimal.valueOf(entry.cents, 2).toPlainString()) }
     var date by rememberSaveable { mutableStateOf(entry.date) }
-    var note by rememberSaveable { mutableStateOf(entry.note) }
     var kind by rememberSaveable { mutableStateOf(entry.kind) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(entry.category) }
     var categoryMenu by remember { mutableStateOf(false) }
@@ -449,7 +454,7 @@ private fun EntryDialog(
         title = { Text("编辑流水") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(title, { title = it }, label = { Text("消费内容") }, singleLine = true)
+                OutlinedTextField(title, { title = it }, label = { Text("账目内容") }, maxLines = 3)
                 OutlinedTextField(amount, { amount = it }, label = { Text("金额（元）") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -466,7 +471,6 @@ private fun EntryDialog(
                     }
                 }
                 OutlinedTextField(date, { date = it }, label = { Text("日期（YYYY-MM-DD）") }, singleLine = true)
-                OutlinedTextField(note, { note = it }, label = { Text("备注") }, maxLines = 3)
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
@@ -479,7 +483,7 @@ private fun EntryDialog(
                     error = "请输入内容、有效日期和大于零的金额，金额最多两位小数。"
                 } else {
                     val row = Entry(title = title.trim(), cents = value, kind = kind,
-                        category = selectedCategory ?: book.suggest(title, kind), date = day.toString(), note = note.trim())
+                        category = selectedCategory ?: book.suggest(title, kind), date = day.toString())
                     submit(listOf(row.copy(id = entry.id, zone = entry.zone)))
                 }
             }) { Text("保存") }
@@ -497,13 +501,13 @@ private fun EntryDialog(
 private fun QuickPad(
     model: LedgerViewModel, book: CategoryBook, date: LocalDate, saved: (LocalDate) -> Unit, failed: () -> Unit
 ) {
-    var note by rememberSaveable { mutableStateOf("") }
+    var content by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(Kind.EXPENSE) }
     var busy by remember { mutableStateOf(false) }
     var assigned by rememberSaveable { mutableStateOf<String?>(null) }
     var choosing by remember { mutableStateOf(false) }
-    val suggested = book.suggest(note, kind)
+    val suggested = book.suggest(content, kind)
     val value = cents(amount)
     fun press(key: String) {
         amount = when {
@@ -531,8 +535,8 @@ private fun QuickPad(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        note, { note = it }, Modifier.weight(1f),
-                        placeholder = { Text("买了什么？可填备注") },
+                        content, { content = it }, Modifier.weight(1f),
+                        placeholder = { Text("账目内容") },
                         singleLine = true, enabled = !busy
                     )
                     Box {
@@ -571,12 +575,12 @@ private fun QuickPad(
                         onClick = {
                             val confirmed = cents(amount) ?: return@Button
                             busy = true
-                            val title = note.trim().ifBlank { if (kind == Kind.INCOME) "日常收入" else "日常支出" }
+                            val title = content.trim().ifBlank { if (kind == Kind.INCOME) "日常收入" else "日常支出" }
                             model.save(listOf(Entry(title = title, cents = confirmed, kind = kind,
                                 category = assigned ?: suggested, date = date.toString()))) { ok ->
                                 busy = false
                                 if (ok) {
-                                    note = ""
+                                    content = ""
                                     amount = ""
                                     assigned = null
                                     saved(date)
