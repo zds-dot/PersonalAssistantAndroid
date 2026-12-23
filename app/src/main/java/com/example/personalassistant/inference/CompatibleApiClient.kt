@@ -507,6 +507,9 @@ class CompatibleApiClient(context: Context) {
         val encryptedKey = prefs.getString("channel_secret_${channel.id}", null)
             ?: error("渠道“${channel.name}”还没有 API Key")
         val secret = decrypt(Base64.decode(encryptedKey, Base64.NO_WRAP))
+        if (channel.protocol == ApiProtocol.OPENAI && isGeminiEndpoint(channel.baseUrl)) {
+            return@withContext completeGemini(channel.model, secret, prompt, maxTokens, history, attachments)
+        }
         val endpoint = when (channel.protocol) {
             ApiProtocol.OPENAI -> "${openAiBase(channel.baseUrl)}/chat/completions"
             ApiProtocol.ANTHROPIC -> "${if (channel.baseUrl.endsWith("/v1")) channel.baseUrl else "${channel.baseUrl}/v1"}/messages"
@@ -615,6 +618,70 @@ class CompatibleApiClient(context: Context) {
                     else -> error("接口已响应，但没有可显示的正文。请核对所选协议和模型。")
                 }
             }
+        } finally {
+            if (activeConnection === connection) activeConnection = null
+            connection.disconnect()
+        }
+    }
+
+    private fun completeGemini(
+        model: String, secret: String, prompt: String, maxTokens: Int,
+        history: List<Pair<String, String>>, attachments: List<ApiAttachmentPart>
+    ): String {
+        val modelId = model.trim().removePrefix("models/")
+        require(modelId.matches(Regex("[A-Za-z0-9._-]+"))) { "Gemini 模型名称无效" }
+        val system = history.filter { it.first == "system" }.joinToString("\n") { it.second }
+        val contents = org.json.JSONArray()
+        history.forEach { (role, text) ->
+            if (role == "user" || role == "assistant") {
+                contents.put(JSONObject().put("role", if (role == "assistant") "model" else "user")
+                    .put("parts", org.json.JSONArray().put(JSONObject().put("text", text))))
+            }
+        }
+        val parts = org.json.JSONArray().put(JSONObject().put("text", prompt))
+        attachments.forEach { file ->
+            if (file.caption.isNotBlank()) parts.put(JSONObject().put("text", file.caption))
+            require(file.kind == "image" || file.kind == "audio") { "Gemini 不支持此附件类型" }
+            parts.put(JSONObject().put("inlineData", JSONObject()
+                .put("mimeType", file.mimeType).put("data", file.base64Data)))
+        }
+        contents.put(JSONObject().put("role", "user").put("parts", parts))
+        val body = JSONObject().put("contents", contents)
+        if (system.isNotBlank()) body.put("systemInstruction",
+            JSONObject().put("parts", org.json.JSONArray().put(JSONObject().put("text", system))))
+        if (maxTokens > 0) body.put("generationConfig", JSONObject().put("maxOutputTokens", maxTokens))
+        val connection = (URL("https://$GOOGLE_API_HOST/v1beta/models/$modelId:generateContent")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 90_000
+            doOutput = true
+            setRequestProperty("x-goog-api-key", secret.trim())
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        activeConnection = connection
+        try {
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val result = runCatching { JSONObject(text) }.getOrNull()
+            if (code !in 200..299) {
+                val message = result?.optJSONObject("error")?.optString("message").orEmpty()
+                if (message.contains("User location is not supported", ignoreCase = true)) {
+                    error("Gemini 官方接口已响应（HTTP $code），Google 判定当前网络出口所在地区不受支持。")
+                }
+                error("Gemini 请求失败（HTTP $code）：${message.take(240)}")
+            }
+            val candidate = result?.optJSONArray("candidates")?.optJSONObject(0)
+            val output = candidate?.optJSONObject("content")?.optJSONArray("parts") ?: org.json.JSONArray()
+            val answer = (0 until output.length()).mapNotNull { index ->
+                output.optJSONObject(index)?.takeUnless { it.optBoolean("thought") }
+                    ?.optString("text")?.takeIf(String::isNotBlank)
+            }.joinToString("\n")
+            val finish = candidate?.optString("finishReason").orEmpty()
+            check(answer.isNotBlank()) { "Gemini 已响应，但没有返回正文${if (finish.isBlank()) "" else "（$finish）"}。" }
+            return if (finish == "MAX_TOKENS") "$answer\n\n（服务商已达到输出上限，回复未完。）" else answer
         } finally {
             if (activeConnection === connection) activeConnection = null
             connection.disconnect()
