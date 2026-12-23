@@ -4,6 +4,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
@@ -20,6 +22,7 @@
     </queries>
     <application android:name=".AssistantApplication" android:theme="@style/AppTheme" android:label="个人 AI 助手" android:icon="@drawable/ic_assistant" android:allowBackup="false">
         <activity android:name=".ReminderAlarmActivity" android:exported="false" android:excludeFromRecents="true" />
+        <service android:name=".ReminderAlarmService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
         <receiver android:name=".ReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

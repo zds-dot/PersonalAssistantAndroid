@@ -109,6 +109,11 @@ private object ReminderStore {
     fun cancel(context: Context, id: String) {
         context.getSystemService(AlarmManager::class.java).cancel(pending(context, id, FIRE))
         context.getSystemService(NotificationManager::class.java).cancel(id, 1)
+        stopSound(context, id)
+    }
+
+    fun stopSound(context: Context, id: String) {
+        if (ReminderAlarmService.activeId == id) context.stopService(Intent(context, ReminderAlarmService::class.java))
     }
 
     fun schedule(context: Context, row: Reminder) {
@@ -117,7 +122,9 @@ private object ReminderStore {
         val target = pending(context, row.id, FIRE)
         if (exactAllowed(context)) {
             try {
-                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, target)
+                val show = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+                    PendingIntent.FLAG_IMMUTABLE)
+                manager.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), target)
                 return
             } catch (_: SecurityException) { /* Permission can change between check and scheduling. */ }
         }
@@ -128,7 +135,10 @@ private object ReminderStore {
         val id = intent.data?.lastPathSegment
         val notifications = context.getSystemService(NotificationManager::class.java)
         when (intent.action) {
-            STOP -> if (id != null) notifications.cancel(id, 1)
+            STOP -> if (id != null) {
+                stopSound(context, id)
+                notifications.cancel(id, 1)
+            }
             FIRE -> {
                 val row = read(context).firstOrNull { it.id == id } ?: return
                 if (row.repeat != Repeat.ONCE) schedule(context, row)
@@ -157,9 +167,78 @@ private object ReminderStore {
                     .addAction(0, "停止铃声", pending(context, row.id, STOP))
                     .build().apply { flags = flags or Notification.FLAG_INSISTENT }
                 notifications.notify(row.id, 1, alert)
+                runCatching { context.startForegroundService(Intent(context, ReminderAlarmService::class.java)
+                    .putExtra("id", row.id).putExtra("alert", alert)) }
             }
             else -> read(context).forEach { schedule(context, it) }
         }
+    }
+}
+
+class ReminderAlarmService : android.app.Service() {
+    companion object {
+        internal var activeId: String? = null
+            private set
+    }
+    private var player: android.media.MediaPlayer? = null
+    private var light: String? = null
+    private val timer = android.os.Handler(android.os.Looper.getMainLooper())
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        @Suppress("DEPRECATION")
+        val alert = intent?.getParcelableExtra<Notification>("alert")
+        if (alert == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        alert.flags = alert.flags and Notification.FLAG_INSISTENT.inv()
+        startForeground(8791, alert)
+        getSystemService(NotificationManager::class.java).cancel(intent?.getStringExtra("id"), 1)
+        releaseOutputs()
+        activeId = intent?.getStringExtra("id")
+        val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        val source = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
+            ?: Settings.System.DEFAULT_RINGTONE_URI
+        runCatching {
+            player = android.media.MediaPlayer().also {
+                it.setAudioAttributes(audio)
+                it.setDataSource(this, source)
+                it.isLooping = true
+                it.setOnPreparedListener { prepared -> prepared.start() }
+                it.prepareAsync()
+            }
+        }
+        if (ReminderStore.torchEnabled(this)) runCatching {
+            val camera = getSystemService(android.hardware.camera2.CameraManager::class.java)
+            val id = camera.cameraIdList.firstOrNull {
+                camera.getCameraCharacteristics(it)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return@runCatching
+            camera.setTorchMode(id, true)
+            light = id
+        }
+        timer.removeCallbacksAndMessages(null)
+        timer.postDelayed({ stopSelf(startId) }, 60_000)
+        return START_NOT_STICKY
+    }
+
+    private fun releaseOutputs() {
+        player?.release()
+        player = null
+        light?.let { id -> runCatching {
+            getSystemService(android.hardware.camera2.CameraManager::class.java).setTorchMode(id, false)
+        } }
+        light = null
+    }
+
+    override fun onDestroy() {
+        timer.removeCallbacksAndMessages(null)
+        releaseOutputs()
+        activeId = null
+        super.onDestroy()
     }
 }
 
@@ -167,6 +246,7 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) = ReminderStore.receive(context, intent)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReminderPage() {
     val context = LocalContext.current
@@ -228,6 +308,18 @@ internal fun ReminderPage() {
         if (rows.isEmpty()) Text("还没有提醒")
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(rows, key = { it.id }) { row ->
+                val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { value ->
+                    if (value == SwipeToDismissBoxValue.EndToStart && row.repeat == Repeat.ONCE) {
+                        rows = rows.filterNot { it.id == row.id }
+                        ReminderStore.write(context, rows)
+                        ReminderStore.cancel(context, row.id)
+                        true
+                    } else false
+                })
+                SwipeToDismissBox(state = swipe, enableDismissFromStartToEnd = false,
+                    enableDismissFromEndToStart = row.repeat == Repeat.ONCE,
+                    backgroundContent = { Box(Modifier.fillMaxSize().padding(12.dp),
+                        contentAlignment = androidx.compose.ui.Alignment.CenterEnd) { Text("完成") } }) {
                 OutlinedCard(onClick = { editing = row }, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
@@ -237,6 +329,7 @@ internal fun ReminderPage() {
                         }
                         TextButton(onClick = { deleting = row }) { Text("删除") }
                     }
+                }
                 }
             }
         }
@@ -266,10 +359,12 @@ internal fun ReminderPage() {
 }
 
 class ReminderAlarmActivity : androidx.activity.ComponentActivity() {
-    private var torchId: String? = null
     private val timeout = android.os.Handler(android.os.Looper.getMainLooper())
     private fun stop() {
-        intent.data?.lastPathSegment?.let { getSystemService(NotificationManager::class.java).cancel(it, 1) }
+        intent.data?.lastPathSegment?.let {
+            ReminderStore.stopSound(this, it)
+            getSystemService(NotificationManager::class.java).cancel(it, 1)
+        }
         finish()
     }
 
@@ -302,29 +397,16 @@ class ReminderAlarmActivity : androidx.activity.ComponentActivity() {
             })
         }
         setContentView(layout)
-        timeout.postDelayed({ stop() }, 60_000)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (!ReminderStore.torchEnabled(this)) return
-        val cameras = getSystemService(android.hardware.camera2.CameraManager::class.java)
-        runCatching {
-            val id = cameras.cameraIdList.firstOrNull {
-                cameras.getCameraCharacteristics(it)
-                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return@runCatching
-            cameras.setTorchMode(id, true)
-            torchId = id
+        val pulse = object : Runnable {
+            var bright = true
+            override fun run() {
+                bright = !bright
+                layout.setBackgroundColor(if (bright) 0xFF5946A6.toInt() else 0xFF261D52.toInt())
+                timeout.postDelayed(this, 1600)
+            }
         }
-    }
-
-    override fun onStop() {
-        torchId?.let { id -> runCatching {
-            getSystemService(android.hardware.camera2.CameraManager::class.java).setTorchMode(id, false)
-        } }
-        torchId = null
-        super.onStop()
+        timeout.postDelayed(pulse, 1600)
+        timeout.postDelayed({ stop() }, 60_000)
     }
 
     override fun onDestroy() {

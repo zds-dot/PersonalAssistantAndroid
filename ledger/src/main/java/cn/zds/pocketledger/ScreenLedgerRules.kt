@@ -96,7 +96,8 @@ private class ScreenFields(private val lines: List<String>) {
             if (labelOf(continuation) != null) break
             value += continuation
         }
-        val amount = value.replace(Regex("\\s*\\(免运费\\)\\s*$"), "").trim()
+        val amount = value.replace(Regex("\\s*\\(免运费\\)\\s*$"), "")
+            .replace(Regex("(?<=\\d)\\s*\\.\\s*(?=\\d)"), ".").trim()
         exactAmount.matchEntire(amount)?.let { sourced(it, it.groupValues[2]) }
     }.distinct()
 
@@ -250,7 +251,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val signed = fallback.mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
     val postedDebit = detail && fields.values(payTimeLabels).any { dateTime.containsMatchIn(it) } &&
         income.isEmpty() && refunds.isEmpty() && (paid.isNotEmpty() || signed == Kind.EXPENSE)
-    val fulfilledPurchase = detail && (has(listOf("已签收", "已发货", "待收货")) ||
+    val fulfilledPurchase = (detail || fields.values(refLabels).isNotEmpty()) && (has(listOf("已签收", "已发货", "待收货")) ||
         compact.any { it == "包裹已签收" || it.startsWith("包裹已签收!") || it.startsWith("已签收,") }) &&
         paid.any { it.cents > 0 } && income.isEmpty() && refunds.isEmpty() &&
         compact.none { "先用后付" in it } &&
@@ -312,7 +313,9 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
     val product = explicitGoodsValues(lines)
         .ifEmpty { productFromLayout(lines, platformMatch, detail, merchant) }
         .distinct().take(4).joinToString("、").take(100).ifBlank { null }
-    val times = fields.values(payTimeLabels).ifEmpty { fields.values(generalTimeLabels) }.ifEmpty { lines }
+    val times = fields.values(payTimeLabels)
+        .ifEmpty { if (fulfilledPurchase) fields.values(listOf("下单时间", "订单时间")) else emptyList() }
+        .ifEmpty { fields.values(generalTimeLabels) }.ifEmpty { lines }
     val matches = times.flatMap { dateTime.findAll(it).toList() }
     val parsed = matches.mapNotNull { match ->
         runCatching {
