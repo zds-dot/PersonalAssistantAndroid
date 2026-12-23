@@ -2020,14 +2020,20 @@ private fun AssistantScreen(
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     items(folders) { (folder, files) ->
+                        val cover = remember(files) {
+                            files.firstOrNull { it.category == AssetCategory.IMAGE.name }
+                                ?: files.firstOrNull()
+                        }
                         Card(onClick = { openedFolder = folder; navigateTo("folder") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (cover != null) AssetThumbnail(cover, Modifier.size(if (listView) 68.dp else 44.dp).clip(RoundedCornerShape(8.dp)))
                             Column(Modifier.padding((4 + densityLevel * 2).dp), verticalArrangement = Arrangement.spacedBy(densityLevel.dp)) {
-                                Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size((14 + densityLevel * 3).dp))
                                 Text(folderLabel(folder).substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
                                 if (folder?.contains('/') == true) {
                                     Text(folder.substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                 }
                                 Text("${files.size} 项", style = MaterialTheme.typography.bodySmall)
+                            }
                             }
                         }
                     }
@@ -2672,7 +2678,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             modifier = tileModifier
         ) {
             Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
-                AssetThumbnail(asset, Modifier.size((24 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
+                AssetThumbnail(asset, Modifier.size((48 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = (4 + densityLevel * 2).dp)) {
                     Text(asset.userLabel ?: asset.displayName, maxLines = if (compact) 1 else 2)
                     if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
@@ -2781,8 +2787,10 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val isImage = asset.category == AssetCategory.IMAGE.name
     val isVideo = asset.category == AssetCategory.VIDEO.name
-    val isText = asset.category == AssetCategory.TEXT.name || asset.displayName.endsWith(".txt", ignoreCase = true)
-    val thumbKey = if (isImage || isVideo) asset.uri + "@" + asset.modifiedAt else ""
+    val isPdf = asset.category == AssetCategory.PDF.name
+    val isAudio = asset.category == AssetCategory.AUDIO.name
+    val isText = asset.category in setOf("TEXT", "WORD", "EXCEL", "PPT")
+    val thumbKey = "${asset.uri}@${asset.modifiedAt}:${asset.category}"
     val bitmap by produceState<Bitmap?>(initialValue = if (thumbKey.isEmpty()) null else ThumbnailCache.get(thumbKey), thumbKey, isImage, isVideo) {
         if (thumbKey.isEmpty()) { value = null; return@produceState }
         value = ThumbnailCache.get(thumbKey) ?: withContext(Dispatchers.IO) {
@@ -2800,15 +2808,37 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
                         inSampleSize = (maxOf(bounds.outWidth, bounds.outHeight) / 384).coerceAtLeast(1)
                     }
                     context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-                } else {
+                } else if (isPdf) {
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                        android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                            if (renderer.pageCount == 0) null else renderer.openPage(0).use { page ->
+                                val scale = 640f / maxOf(page.width, page.height)
+                                Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1),
+                                    (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).apply {
+                                    eraseColor(android.graphics.Color.WHITE)
+                                    page.render(this, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                }
+                            }
+                        }
+                    }
+                } else if (isVideo || isAudio) {
                     val retriever = android.media.MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(context, uri)
-                        if (Build.VERSION.SDK_INT >= 27) {
+                        if (isAudio) {
+                            retriever.embeddedPicture?.let { bytes ->
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                val options = BitmapFactory.Options().apply {
+                                    inSampleSize = (maxOf(bounds.outWidth, bounds.outHeight) / 384).coerceAtLeast(1)
+                                }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+                            }
+                        } else if (Build.VERSION.SDK_INT >= 27) {
                             retriever.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 384, 384)
                         } else retriever.getFrameAtTime(0)
                     } finally { retriever.release() }
-                }
+                } else null
             }.getOrNull()
             if (loaded != null) ThumbnailCache.put(thumbKey, loaded)
             loaded
@@ -2819,7 +2849,11 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
         value = storedExcerpt.ifBlank {
             if (!isText) "" else withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(asset.uri))?.bufferedReader()?.use { reader ->
+                    if (asset.category != "TEXT") {
+                        com.example.personalassistant.data.AssetTextExtractor.extract(
+                            context.contentResolver, Uri.parse(asset.uri), asset.displayName
+                        ).trimStart().take(220)
+                    } else context.contentResolver.openInputStream(Uri.parse(asset.uri))?.bufferedReader()?.use { reader ->
                         val buffer = CharArray(220)
                         val count = reader.read(buffer)
                         if (count > 0) String(buffer, 0, count).trim() else ""
@@ -2833,7 +2867,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
         when {
             preview != null -> androidx.compose.foundation.Image(
                 preview.asImageBitmap(), asset.userLabel ?: asset.displayName,
-                modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(), contentScale = if (isPdf) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
             )
             excerpt.isNotBlank() -> Text(
                 excerpt, modifier = Modifier.fillMaxSize().padding(5.dp), fontSize = 8.sp, lineHeight = 10.sp,
@@ -3189,8 +3223,11 @@ private fun AssetPreviewDialog(asset: Asset, onDismiss: () -> Unit, onEdit: () -
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     isVideo -> VideoPreview(asset.uri)
-                    isAudio -> AudioPreview(asset.uri)
-                    else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.align(Alignment.CenterHorizontally).size(56.dp))
+                    isAudio -> {
+                        AssetThumbnail(asset, Modifier.align(Alignment.CenterHorizontally).size(136.dp).clip(RoundedCornerShape(12.dp)))
+                        AudioPreview(asset.uri)
+                    }
+                    else -> AssetThumbnail(asset, Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)))
                 }
                 Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
                 if (asset.note.isNotBlank()) Text(asset.note, style = MaterialTheme.typography.bodyMedium)
