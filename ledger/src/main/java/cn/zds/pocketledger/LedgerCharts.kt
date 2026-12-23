@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -44,6 +45,9 @@ internal fun SwipeCalendar(
     val monthIndex = (month.year - 1) * 12 + month.monthValue - 1
     val selectedMonthIndex by rememberUpdatedState(monthIndex)
     val pager = rememberPagerState(initialPage = monthIndex) { 9999 * 12 }
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val dayHeight = 34.dp + 18.dp * (fontScale - 1f)
+    val calendarHeight = dayHeight * 6 + 62.dp + 44.dp * (fontScale - 1f)
     LaunchedEffect(monthIndex) {
         if (pager.settledPage != monthIndex) pager.scrollToPage(monthIndex)
     }
@@ -53,7 +57,7 @@ internal fun SwipeCalendar(
         }
     }
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-        VerticalPager(state = pager, modifier = Modifier.fillMaxWidth().height(266.dp),
+        VerticalPager(state = pager, modifier = Modifier.fillMaxWidth().height(calendarHeight),
             beyondViewportPageCount = 1) { page ->
             val shown = YearMonth.of(page / 12 + 1, page % 12 + 1)
             val monthEntries = remember(entries, shown) {
@@ -62,7 +66,7 @@ internal fun SwipeCalendar(
             }
             Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${shown.year} 年 ${shown.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
-                LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today) {
+                LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today, dayHeight) {
                     if (shown == month) select(it)
                 }
             }
@@ -71,7 +75,8 @@ internal fun SwipeCalendar(
 }
 
 @Composable
-private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, today: LocalDate, select: (Int) -> Unit) {
+private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, today: LocalDate,
+                           dayHeight: androidx.compose.ui.unit.Dp, select: (Int) -> Unit) {
     val first = month.atDay(1).dayOfWeek.value - 1
     val count = (first + month.lengthOfMonth() + 6) / 7
     val byDay = entries.groupBy(Entry::date).mapValues { totals(it.value) }
@@ -85,7 +90,7 @@ private fun LedgerCalendar(month: YearMonth, entries: List<Entry>, day: Int, tod
             Row(Modifier.fillMaxWidth()) {
                 repeat(7) { weekday ->
                     val n = week * 7 + weekday - first + 1
-                    Box(Modifier.weight(1f).height(34.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.weight(1f).height(dayHeight), contentAlignment = Alignment.Center) {
                         if (n in 1..month.lengthOfMonth()) {
                             val date = month.atDay(n)
                             val isToday = date == today

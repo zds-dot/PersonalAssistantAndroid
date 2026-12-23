@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -109,7 +110,9 @@ private fun LedgerScreen(model: LedgerViewModel) {
             ) {
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(if (settings) "设置" else "青账", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(end = 6.dp), maxLines = 1, softWrap = false)
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                         Row(Modifier.horizontalScroll(rememberScrollState())) {
                             if (!settings) {
                                 TextButton(onClick = { pendingId = null; creating = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("文字记账") }
@@ -124,6 +127,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                                 }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("今天") }
                             }
                             TextButton(onClick = { settings = !settings }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(if (settings) "返回账本" else "设置") }
+                        }
                         }
                     }
                 }
@@ -160,7 +164,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(query, { query = it }, Modifier.weight(1f).height(50.dp),
+                            OutlinedTextField(query, { query = it }, Modifier.weight(1f),
                                 placeholder = { Text("搜索流水") }, singleLine = true)
                             val searchKinds = filter?.let { listOf(it) } ?: listOf(Kind.EXPENSE, Kind.INCOME, Kind.TRANSFER)
                             val used = entries.filter { entry ->
@@ -567,6 +571,8 @@ private fun EntryDialog(
 private fun QuickPad(
     model: LedgerViewModel, book: CategoryBook, date: LocalDate, saved: (LocalDate) -> Unit, failed: () -> Unit
 ) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val keyHeight = 42.dp + 24.dp * (fontScale - 1f)
     var content by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(Kind.EXPENSE) }
@@ -602,7 +608,7 @@ private fun QuickPad(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        content, { content = it }, Modifier.weight(1f).height(50.dp),
+                        content, { content = it }, Modifier.weight(1f),
                         placeholder = { Text("账目内容") },
                         singleLine = true, enabled = !busy
                     )
@@ -613,7 +619,8 @@ private fun QuickPad(
                         }
                         CategoryPicker(book, kind, suggested, assigned, choosing, { choosing = false }) { assigned = it }
                     }
-                    Text("¥" + amount.ifEmpty { "0" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("¥" + amount.ifEmpty { "0" }, modifier = Modifier.widthIn(max = 120.dp),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -627,7 +634,7 @@ private fun QuickPad(
                                         else -> Accent
                                     }
                                     OutlinedButton(
-                                        { press(key) }, Modifier.weight(1f).height(42.dp),
+                                        { press(key) }, Modifier.weight(1f).height(keyHeight),
                                         enabled = !busy, contentPadding = PaddingValues(0.dp),
                                         border = BorderStroke(1.dp, keyColor.copy(alpha = 0.48f)),
                                         colors = ButtonDefaults.outlinedButtonColors(
@@ -654,7 +661,7 @@ private fun QuickPad(
                                 } else failed()
                             }
                         },
-                        modifier = Modifier.weight(1f).height(177.dp),
+                        modifier = Modifier.weight(1f).height(keyHeight * 4 + 9.dp),
                         enabled = value != null && !busy,
                         border = BorderStroke(1.dp, Accent.copy(alpha = 0.45f)),
                         contentPadding = PaddingValues(horizontal = 8.dp)
