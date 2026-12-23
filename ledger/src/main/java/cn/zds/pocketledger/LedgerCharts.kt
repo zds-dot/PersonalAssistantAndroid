@@ -1,5 +1,13 @@
 package cn.zds.pocketledger
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.remember
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,17 +41,15 @@ internal val chartColors = listOf(
 )
 
 @Composable
-internal fun CalendarWithTotals(
+internal fun SwipeCalendar(
     month: YearMonth, entries: List<Entry>, selected: Int,
-    today: LocalDate, previewDay: LocalDate, total: Totals, moveMonth: (Int) -> Unit,
+    today: LocalDate, moveMonth: (Int) -> Unit,
     select: (Int) -> Unit
 ) {
     val move by rememberUpdatedState(moveMonth)
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${month.year} 年 ${month.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f).pointerInput(Unit) {
+                Box(Modifier.fillMaxWidth().clipToBounds().pointerInput(Unit) {
                     awaitEachGesture {
                         val start = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         var vertical = false
@@ -64,21 +70,23 @@ internal fun CalendarWithTotals(
                         }
                     }
                 }) {
-                    LedgerCalendar(month, entries, selected, today, select)
-                }
-                VerticalDivider(Modifier.height(128.dp))
-                Column(Modifier.widthIn(min = 76.dp, max = 148.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${previewDay.monthValue} 月 ${previewDay.dayOfMonth} 日", style = MaterialTheme.typography.titleSmall)
-                    Column {
-                        Text("收入", color = IncomeColor, style = MaterialTheme.typography.labelMedium)
-                        Text(money(total.income), color = IncomeColor, style = MaterialTheme.typography.titleSmall)
+                    AnimatedContent(targetState = month, transitionSpec = {
+                        val direction = if (targetState > initialState) 1 else -1
+                        slideInVertically(tween(240)) { it * direction } togetherWith
+                            slideOutVertically(tween(240)) { -it * direction }
+                    }, label = "月份切换") { shown ->
+                        val monthEntries = remember(entries, shown) {
+                            val prefix = "$shown-"
+                            entries.filter { it.date.startsWith(prefix) }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${shown.year} 年 ${shown.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
+                            LedgerCalendar(shown, monthEntries, if (shown == month) selected else 0, today) {
+                                if (shown == month) select(it)
+                            }
+                        }
                     }
-                    Column {
-                        Text("支出", color = ExpenseColor, style = MaterialTheme.typography.labelMedium)
-                        Text(money(total.expense), color = ExpenseColor, style = MaterialTheme.typography.titleSmall)
-                    }
                 }
-            }
         }
     }
 }

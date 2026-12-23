@@ -68,15 +68,10 @@ private fun LedgerScreen(model: LedgerViewModel) {
     val period = LedgerPeriod(year, monthNumber, day)
     val periodEntries = remember(entries, period) { entries.filter { period.matches(it.date) } }
     val month = YearMonth.of(year, if (monthNumber == 0) today.monthValue else monthNumber)
-    val calendarPeriod = LedgerPeriod(year, month.monthValue, 0)
-    val calendarEntries = remember(entries, calendarPeriod) { entries.filter { calendarPeriod.matches(it.date) } }
     val previewDay = when {
         day != 0 -> month.atDay(day)
         YearMonth.from(today) == month -> today
         else -> month.atDay(1)
-    }
-    val previewTotals = remember(calendarEntries, previewDay) {
-        totals(calendarEntries.filter { it.date == previewDay.toString() })
     }
     fun changePeriod(value: LedgerPeriod) {
         year = value.year
@@ -141,7 +136,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     }
                     if (expanded) {
                         item {
-                            CalendarWithTotals(month, calendarEntries, day, today, previewDay, previewTotals, moveMonth = { offset ->
+                            SwipeCalendar(month, entries, day, today, moveMonth = { offset ->
                                 val next = month.plusMonths(offset.toLong())
                                 if (next.year in 1..9999) changePeriod(LedgerPeriod(next.year, next.monthValue, 0))
                             }) { chosen ->
