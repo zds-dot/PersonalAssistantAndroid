@@ -175,19 +175,62 @@ class ScreenLedgerService : Service() {
             showCaptureError("没有取得画面。页面可能限制截屏，请切到交易详情后重试。")
             return
         }
-        showProgress(15, "保存截图到流水")
+        showProgress(25, "本机识别整页文字")
         val ticket = captureTicket
         scope.launch {
-            val id = try {
-                CaptureProcessor.enqueue(applicationContext, bitmap)
+            val text = try {
+                readLocalScreen(bitmap).trim()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                processing = false
-                showCaptureError("没能保存截图，请重试。")
-                return@launch
+                ""
             } finally {
                 bitmap.recycle()
+            }
+            if (ticket != captureTicket || display == null) return@launch
+            if (text.isBlank()) {
+                processing = false
+                showCaptureError("没读到文字，请确认当前详情页允许截屏。")
+            } else showOcrPreview(text, ticket)
+        }
+    }
+
+    private fun showOcrPreview(text: String, ticket: Int) = panel(true, Gravity.END or Gravity.BOTTOM) {
+        val context = this@ScreenLedgerService
+        addView(TextView(context).apply {
+            textSize = 16f
+            setText("100% · 识别原文")
+            setTextColor(0xff17263a.toInt())
+            setPadding(dp(12), dp(10), dp(12), dp(4))
+        })
+        addView(ScrollView(context).apply {
+            addView(TextView(context).apply {
+                setText(text)
+                textSize = 14f
+                setTextColor(0xff222a34.toInt())
+                setPadding(dp(12), dp(4), dp(12), dp(8))
+            })
+        }, LinearLayout.LayoutParams(dp(310), dp(210)))
+        addView(LinearLayout(context).apply {
+            gravity = Gravity.END
+            addView(action("取消") { processing = false; showButton() })
+            addView(action("确认入库") { confirmCapture(text, ticket) })
+        })
+    }
+
+    private fun confirmCapture(text: String, ticket: Int) {
+        showProgress(5, "开始整理 · 原文入库")
+        scope.launch {
+            val id = try {
+                CaptureProcessor.enqueueText(applicationContext, text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (ticket == captureTicket && display != null) {
+                    toast("未能入库，请重试。")
+                    showOcrPreview(text, ticket)
+                }
+                return@launch
             }
             val outcome = CaptureProcessor.process(applicationContext, id) { percent, step ->
                 if (ticket == captureTicket && display != null) showProgress(percent, step)

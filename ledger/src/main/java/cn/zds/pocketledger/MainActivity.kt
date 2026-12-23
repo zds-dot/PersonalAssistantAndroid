@@ -218,7 +218,9 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         Text("青账 0.2.16", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
-                        Text("人民币账本。数据保存在本机，无需注册，也无需联网。")
+                        Text("账本数据保存在本机。悬浮识屏和整理在本机运行。")
+                        Spacer(Modifier.height(8.dp))
+                        LocalLedgerModelSettings()
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
                         HistoricalBillImport(model)
@@ -231,12 +233,11 @@ private fun LedgerScreen(model: LedgerViewModel) {
         key(pendingId ?: "create") {
             val pending = pendingCapture
             val captureBusy = pending?.id in activeCaptures
-            val captureDate = pending?.let { java.time.Instant.ofEpochMilli(it.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
             TextLedgerDialog(
-                pending = pending, defaultDate = captureDate ?: previewDay,
+                pending = pending, defaultDate = previewDay,
                 close = { creating = false },
                 captureBusy = captureBusy,
-                retry = pending?.let { { model.retryCapture(it.id) } },
+                retry = pending?.let { capture -> { corrected -> model.retryCapture(capture.id, corrected) } },
                 discard = pending?.let { { model.discardCapture(it.id); creating = false } },
             ) { rows, done ->
                 val afterSave: (Int?) -> Unit = { count ->
@@ -255,8 +256,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         query = ""
                     }
                 }
-                if (pending == null) model.import(rows, afterSave)
-                else model.saveCapture(pending.id, rows, afterSave)
+                model.import(rows, afterSave)
             }
         }
     }
@@ -339,7 +339,7 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
 @Composable
 private fun TextLedgerDialog(
     pending: PendingCapture?, defaultDate: LocalDate, close: () -> Unit,
-    captureBusy: Boolean, retry: (() -> Unit)?, discard: (() -> Unit)?,
+    captureBusy: Boolean, retry: ((String) -> Unit)?, discard: (() -> Unit)?,
     save: (List<Entry>, (Boolean) -> Unit) -> Unit
 ) {
     val recognition = LocalContext.current.ledgerRecognition()
@@ -356,12 +356,16 @@ private fun TextLedgerDialog(
                 pending?.let {
                     Text(if (captureBusy) "正在识别，请稍候…" else it.reason, color = MaterialTheme.colorScheme.primary)
                     Row {
-                        retry?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("重试识别") } }
+                        retry?.let { action -> TextButton(onClick = { action(input) }, enabled = !captureBusy && !busy) { Text("重试识别") } }
                         discard?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("丢弃截图") } }
                     }
                 }
-                Text("识别时将文字发送到助手当前选中的 API。", style = MaterialTheme.typography.bodySmall)
-                Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (pending == null) "识别时将文字发送到助手当前选中的 API。"
+                    else "点「重试识别」可在设备本地重新整理原文。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (pending == null) Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(input, { input = it; preview = null; error = "" }, Modifier.fillMaxWidth(),
                     label = { Text("输入或粘贴一笔、多笔账单") },
                     placeholder = { Text("早餐 12 元\n打车 18 元") }, minLines = 3, maxLines = 9, enabled = !busy && !captureBusy)
@@ -373,7 +377,7 @@ private fun TextLedgerDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy && !captureBusy && input.isNotBlank(), onClick = {
+            if (pending == null) TextButton(enabled = !busy && input.isNotBlank(), onClick = {
                 val rows = preview
                 if (rows == null) {
                     busy = true
@@ -583,13 +587,45 @@ private fun ScreenLedgerButton() {
                 manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
             } else manager.createScreenCaptureIntent()
             capture.launch(intent)
-            android.widget.Toast.makeText(context, "点青账红点时会将一张截图发送到当前 API。", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context, "点青账红点后会先显示本机识别的原文，确认后入库。", android.widget.Toast.LENGTH_LONG).show()
         } else {
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 android.net.Uri.parse("package:" + context.packageName)))
             android.widget.Toast.makeText(context, "允许青账显示在其他应用上层后，返回再点一次。", android.widget.Toast.LENGTH_LONG).show()
         }
     }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("悬浮记账") }
+}
+
+@Composable
+private fun LocalLedgerModelSettings() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var installed by remember { mutableStateOf(LocalLedgerModel.isInstalled(context)) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            message = ""
+            try {
+                LocalLedgerModel.install(context, uri)
+                installed = true
+                message = "本地模型已安装。"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                message = "导入失败，请确认是 Qwen2.5 Instruct GGUF 文件并检查可用空间。"
+            } finally {
+                busy = false
+            }
+        }
+    }
+    Text(if (installed) "悬浮记账本地模型已安装" else "悬浮记账本地模型尚未安装")
+    OutlinedButton(
+        onClick = { picker.launch(arrayOf("*/*")) },
+        enabled = !busy && LocalLedgerModel.supported(),
+    ) { Text(if (busy) "正在导入…" else "导入本地模型") }
+    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

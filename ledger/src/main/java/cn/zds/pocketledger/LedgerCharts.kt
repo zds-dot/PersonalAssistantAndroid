@@ -3,7 +3,8 @@ package cn.zds.pocketledger
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -23,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.abs
 
 internal val chartColors = listOf(
     Color(0xFF11664E), Color(0xFF4678A1), Color(0xFFBF6A36), Color(0xFF8067A2),
@@ -41,15 +44,25 @@ internal fun CalendarWithTotals(
             Text("${month.year} 年 ${month.monthValue} 月日历", style = MaterialTheme.typography.titleSmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.weight(1f).pointerInput(Unit) {
-                    var distance = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { distance = 0f },
-                        onVerticalDrag = { _, pixels -> distance += pixels },
-                        onDragEnd = {
-                            if (distance <= -36.dp.toPx()) move(1)
-                            else if (distance >= 36.dp.toPx()) move(-1)
-                        },
-                    )
+                    awaitEachGesture {
+                        val start = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var vertical = false
+                        while (true) {
+                            val pointer = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == start.id }
+                                ?: break
+                            val delta = pointer.position - start.position
+                            if (!pointer.pressed) {
+                                if (vertical && abs(delta.y) >= 36.dp.toPx()) {
+                                    pointer.consume()
+                                    move(if (delta.y < 0) 1 else -1)
+                                }
+                                break
+                            }
+                            if (!vertical && abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) > abs(delta.y)) break
+                            if (abs(delta.y) > viewConfiguration.touchSlop) vertical = true
+                            if (vertical) pointer.consume()
+                        }
+                    }
                 }) {
                     LedgerCalendar(month, entries, selected, today, select)
                 }

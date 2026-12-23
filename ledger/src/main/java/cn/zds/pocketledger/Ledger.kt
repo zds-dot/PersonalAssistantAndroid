@@ -66,20 +66,11 @@ class LedgerViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = LedgerRepository(database.entries())
     val entries = repository.entries.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     internal val captures = database.captures().observe().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    internal fun retryCapture(id: String) {
-        viewModelScope.launch { CaptureProcessor.process(getApplication(), id) }
+    internal fun retryCapture(id: String, text: String) {
+        viewModelScope.launch { CaptureProcessor.process(getApplication(), id, correctedText = text) }
     }
     internal fun discardCapture(id: String) {
         viewModelScope.launch { CaptureProcessor.discard(getApplication(), id) }
-    }
-    internal fun saveCapture(id: String, entries: List<Entry>, finished: (Int?) -> Unit) {
-        viewModelScope.launch {
-            try {
-                finished(CaptureProcessor.complete(getApplication(), id, entries))
-            } catch (_: android.database.SQLException) {
-                finished(null)
-            }
-        }
     }
     fun save(entries: List<Entry>, finished: (Boolean) -> Unit) = write(finished) { repository.save(entries) }
     fun delete(entry: Entry, finished: (Boolean) -> Unit) = write(finished) { repository.delete(entry) }
