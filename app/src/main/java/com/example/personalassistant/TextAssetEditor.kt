@@ -73,7 +73,7 @@ import androidx.room.Room
 import com.example.personalassistant.data.Asset
 import com.example.personalassistant.data.AssetRepository
 import com.example.personalassistant.data.AssistantDatabase
-import com.example.personalassistant.data.SemanticIndexWorker
+
 import com.example.personalassistant.data.assetChunksMigration
 import com.example.personalassistant.data.imageDescriptionMigration
 import com.example.personalassistant.data.imageLabelsMigration
@@ -178,7 +178,7 @@ internal fun TxtEditorScreen(
                     if (textChanged && onSaveText == null) runCatching { repository?.indexTextAssets(listOf(asset.id)) }
                     saved
                 }
-                if (textChanged && onSaveText == null) SemanticIndexWorker.enqueue(context)
+
                 saving = false
                 onSaved(updated)
             } catch (e: Exception) {

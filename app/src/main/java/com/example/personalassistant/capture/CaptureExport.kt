@@ -203,34 +203,32 @@ private suspend fun indexCaptureMedia(context: Context, elements: List<Pair<Stri
     withContext(Dispatchers.IO) {
         val api = CompatibleApiClient(context)
         val channelId = api.activeChannel()?.id
-        val ocr = ImageTextRecognizer()
+        val ocr = ImageTextRecognizer(context)
         val labels = mutableListOf<String>()
         suspend fun attempt(block: suspend () -> String): String = try {
             withTimeoutOrNull(35_000) { block() }.orEmpty()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) { "" }
-        try {
-            for ((kind, value) in elements) {
-                val parts = mutableListOf<String>()
-                val uri = Uri.parse(value)
-                if (kind == "image") parts += attempt { ocr.recognize(context, value) }
-                if (channelId != null) parts += attempt {
-                    when (kind) {
-                        "image" -> api.describeImageWithChannel(loadIndexJpeg(context, uri), channelId)
-                        "video" -> api.describeVideoFramesWithChannel(loadIndexVideoFrames(context, uri), channelId)
-                        "music" -> {
-                            val file = File(checkNotNull(uri.path))
-                            if (file.length() > 10_000_000) "" else api.transcribeAudioWithChannel(
-                                file.readBytes(), "audio/mpeg", file.name, "mp3", channelId,
-                            )
-                        }
-                        else -> ""
+        for ((kind, value) in elements) {
+            val parts = mutableListOf<String>()
+            val uri = Uri.parse(value)
+            if (kind == "image") parts += attempt { ocr.recognize(context, value) }
+            if (channelId != null) parts += attempt {
+                when (kind) {
+                    "image" -> api.describeImageWithChannel(loadIndexJpeg(context, uri), channelId)
+                    "video" -> api.describeVideoFramesWithChannel(loadIndexVideoFrames(context, uri), channelId)
+                    "music" -> {
+                        val file = File(checkNotNull(uri.path))
+                        if (file.length() > 10_000_000) "" else api.transcribeAudioWithChannel(
+                            file.readBytes(), "audio/mpeg", file.name, "mp3", channelId,
+                        )
                     }
+                    else -> ""
                 }
-                parts.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotBlank() }?.let(labels::add)
             }
-        } finally { ocr.close() }
+            parts.filter { it.isNotBlank() }.joinToString("\n").takeIf { it.isNotBlank() }?.let(labels::add)
+        }
         labels
     }
 
@@ -352,10 +350,10 @@ private suspend fun convertCapture(source: File, target: File, format: CaptureFo
     check(ok) { if (preserveVideoStream) "播放器视频无法无损封装成可播放的 MP4" else "未能转换为 ${format.extension.uppercase()}，请检查来源是否可访问、内容是否完整" }
 }
 
-private suspend fun trimRecognizedDouyinOutro(video: File) {
+private suspend fun trimRecognizedDouyinOutro(context: Context, video: File) {
     if (Build.VERSION.SDK_INT < 27) return
     val retriever = MediaMetadataRetriever()
-    val ocr = ImageTextRecognizer()
+    val ocr = ImageTextRecognizer(context)
     val trimmed = File.createTempFile("capture-outro-", ".mp4", video.parentFile)
     try {
         retriever.setDataSource(video.absolutePath)
@@ -408,7 +406,6 @@ private suspend fun trimRecognizedDouyinOutro(video: File) {
     } finally {
         trimmed.delete()
         runCatching { retriever.release() }
-        ocr.close()
     }
 }
 
@@ -504,7 +501,7 @@ private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, f
         check(input.length() > 0) { "下载结果为空" }
         convertCapture(input, target, format, preserveVideoStream = media.originalPlayback)
         if (!media.originalPlayback && format == CaptureFormat.VIDEO && listOfNotNull(media.url, media.referer).any { packagePlatformForUrl(it) == "抖音" }) {
-            trimRecognizedDouyinOutro(target)
+            trimRecognizedDouyinOutro(context, target)
         }
         return target
     } catch (failure: Exception) {

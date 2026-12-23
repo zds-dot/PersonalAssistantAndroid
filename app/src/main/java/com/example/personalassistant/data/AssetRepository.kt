@@ -47,9 +47,13 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val textCategories = setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name)
         var indexed = 0
         ids.distinct().chunked(200).forEach { chunk ->
-            dao.getMany(chunk).filter { !it.inTrash && it.category in textCategories }.forEach { asset ->
+            dao.getMany(chunk).filter { !it.inTrash && it.category in textCategories }.forEach assetLoop@{ asset ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val text = runCatching { extractSearchableText(asset) }.getOrDefault("")
+                val text = if (asset.category == AssetCategory.PDF.name) {
+                    if (com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() == null)
+                        return@assetLoop
+                    runCatching { PdfOcrExtractor.extract(context, Uri.parse(asset.uri)) }.getOrDefault("")
+                } else runCatching { extractSearchableText(asset) }.getOrDefault("")
                 dao.updateTextIndex(asset.id, text, System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
                 if (text.isNotBlank()) indexed++
             }
@@ -57,9 +61,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         indexed
     }
     private suspend fun extractSearchableText(asset: Asset): String =
-        if (asset.category == AssetCategory.PDF.name || asset.displayName.endsWith(".pdf", ignoreCase = true))
-            PdfOcrExtractor.extract(context, Uri.parse(asset.uri))
-        else AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName)
+        AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName)
     /** Writes edited plain text back to the asset's original TXT file, keeping its charset/BOM, then refreshes metadata. */
     suspend fun saveTextAsset(asset: Asset, text: String): Asset = withContext(Dispatchers.IO) {
         val uri = Uri.parse(asset.uri)

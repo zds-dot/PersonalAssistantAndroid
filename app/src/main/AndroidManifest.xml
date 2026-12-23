@@ -11,7 +11,7 @@
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
     </queries>
-    <application android:theme="@style/AppTheme" android:label="个人 AI 助手" android:icon="@drawable/ic_assistant" android:allowBackup="false">
+    <application android:name=".AssistantApplication" android:theme="@style/AppTheme" android:label="个人 AI 助手" android:icon="@drawable/ic_assistant" android:allowBackup="false">
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.sharedfiles"
@@ -19,7 +19,7 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/shared_file_paths" />
         </provider>
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.SEND" /><category android:name="android.intent.category.DEFAULT" /><data android:mimeType="text/plain" /></intent-filter>
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>

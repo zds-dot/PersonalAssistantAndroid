@@ -58,7 +58,7 @@ class AudioTranscriptionIndexWorker(context: Context, parameters: WorkerParamete
                 val transcript = api.transcribeAudioWithChannel(bytes, mime, asset.displayName, format, channelId)
                 dao.updateTextIndex(asset.id, transcript.take(MAX_TRANSCRIPT_CHARS), System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
             }
-            SemanticIndexWorker.enqueue(applicationContext)
+
             val remaining = if (ids.isEmpty()) dao.countPendingAudioIndexes() else dao.countPendingAudioIndexesForIds(ids)
             if (!isStopped && remaining > 0) enqueueContinue(applicationContext, channelId, ids)
             Result.success(workDataOf(KEY_REMAINING to remaining))

@@ -41,6 +41,7 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -114,8 +115,6 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.personalassistant.data.*
-import com.example.personalassistant.semantic.EmbeddingModelInstaller
-import com.example.personalassistant.semantic.OnnxEmbeddingEngine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -456,6 +455,7 @@ private fun retrieveChatMemory(messages: List<ChatMessage>, query: String): Stri
 }
 
 class MainActivity : ComponentActivity() {
+    private val ledger by viewModels<cn.zds.pocketledger.LedgerViewModel>()
     private lateinit var repository: AssetRepository
     private var mediaObserver: ContentObserver? = null
     private val mediaHandler = Handler(Looper.getMainLooper())
@@ -487,28 +487,26 @@ class MainActivity : ComponentActivity() {
         WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork("asset-trash-cleanup", ExistingPeriodicWorkPolicy.KEEP, cleanup)
         // Cancel any local image-inference work that may have been persisted by an older APK.
         ImageIndexScheduler.restart(applicationContext)
-        // If the offline embedding model is installed, keep image OCR running automatically in the
-        // background so screenshots become semantically searchable without any user action.
-        if (com.example.personalassistant.semantic.EmbeddingModelInstaller.isInstalled(applicationContext)) {
-            lifecycleScope.launch {
-                runCatching {
-                    if (repository.semanticDao.countImagesNeedingOcr() > 0) ImageOcrWorker.enqueue(applicationContext)
-                }
-            }
-        }
         setContent {
             var redTheme by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(isRedThemeEnabled(this@MainActivity)) }
+            var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(AssistantTab.Assistant) }
             AppVisualTheme(redTheme) {
-                AssistantScreen(
-                    repository,
-                    categories,
-                    redTheme = redTheme,
-                    onThemeChange = { enabled ->
-                        redTheme = enabled
-                        getSharedPreferences(UI_THEME_PREFERENCES, MODE_PRIVATE).edit().putBoolean(UI_THEME_RED_KEY, enabled).apply()
-                        applyVisualSystemBars(window, enabled)
-                    },
-                )
+                AssistantTabs(
+                    selected = selectedTab,
+                    select = { selectedTab = it },
+                    ledger = { cn.zds.pocketledger.LedgerPage(ledger) },
+                ) {
+                    AssistantScreen(
+                        repository,
+                        categories,
+                        redTheme = redTheme,
+                        onThemeChange = { enabled ->
+                            redTheme = enabled
+                            getSharedPreferences(UI_THEME_PREFERENCES, MODE_PRIVATE).edit().putBoolean(UI_THEME_RED_KEY, enabled).apply()
+                            applyVisualSystemBars(window, enabled)
+                        },
+                    )
+                }
             }
         }
     }
@@ -549,7 +547,6 @@ class MainActivity : ComponentActivity() {
                     lifecycleScope.launch {
                         val synced = runCatching { repository.syncChangedMedia(uri) }.getOrDefault(false)
                         if (synced) {
-                            if (EmbeddingModelInstaller.isInstalled(applicationContext)) ImageOcrWorker.enqueue(applicationContext)
                             ImageIndexScheduler.enqueue(applicationContext)
                         } else mediaHandler.postDelayed(mediaRescan, 900)
                     }
@@ -643,7 +640,7 @@ private fun AssistantScreen(
     var batchIndexTracksVisual by remember { mutableStateOf(false) }
     var batchIndexTracksAudio by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val selectedChatAttachments = remember { androidx.compose.runtime.mutableStateListOf<ChatAttachment>() }
     var composerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var editAsset by remember { mutableStateOf<Asset?>(null) }
@@ -710,14 +707,10 @@ private fun AssistantScreen(
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
     var activeSendJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    // --- On-device semantic search (Qwen3-Embedding-0.6B via ONNX Runtime) ---
-    val embeddingEngine = remember { OnnxEmbeddingEngine(context.applicationContext) }
-    val semanticSearch = remember { SemanticSearchEngine(context.applicationContext, repository.semanticDao, embeddingEngine) }
-    val embeddingInstalled = remember { EmbeddingModelInstaller.isInstalled(context) }
     val packageDirectory = remember(context) { PackageDirectory(context) }
     var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
     var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    LaunchedEffect(page, fileQuery, searchCategory, embeddingInstalled) {
+    LaunchedEffect(page, fileQuery, searchCategory) {
         searchResults = emptyList()
         globalIndexSnippets = emptyMap()
         packageSearchResults = emptyList()
@@ -1136,7 +1129,6 @@ private fun AssistantScreen(
                 } else 0
                 if (sharedScanned) {
                     repository.indexPendingTextAssets()
-                    SemanticIndexWorker.enqueue(context)
                 }
                 ImageIndexScheduler.enqueue(context)
                 status = if (sharedScanned) "全类型扫描完成：媒体 $n 项，共享文件新增 $sharedAdded 项；文本和 PDF 提取已开始"
@@ -1163,7 +1155,6 @@ private fun AssistantScreen(
                 val added = repository.scanSharedDocuments { progress -> withContext(Dispatchers.Main) { scanProgress = progress } }
                 ImageIndexScheduler.enqueue(context)
                 repository.indexPendingTextAssets()
-                SemanticIndexWorker.enqueue(context)
                 "共享存储扫描完成，新增 $added 个文档或其他文件"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -1237,14 +1228,7 @@ private fun AssistantScreen(
                     previousAssets.isNotEmpty() && Regex("它|那个|这些|这几个|上面|刚才|哪个|里面|文件夹|详细", RegexOption.IGNORE_CASE).containsMatchIn(message) -> previousAssets
                     else -> emptyList()
                 }
-                // Semantic (meaning-based) retrieval: catches matches that share no literal words
-                // with the query, e.g. asking about "出轨" finds a passage about "养了小三".
-                val semanticHits = if (useLocalResourceSearch && isResourceQuery && embeddingInstalled) {
-                    runCatching { semanticSearch.searchMany(retrievalQueries, 10, requestedCategory) }.getOrDefault(emptyList())
-                } else emptyList()
-                val semanticSnippets = semanticHits.associate { it.asset.id to it.chunkText }
-                val semanticScoreById = semanticHits.associate { it.asset.id to it.score }
-                val rankedPrimary: List<Asset> = (keywordFound + semanticHits.map { it.asset }).distinctBy { it.id }
+                val rankedPrimary = keywordFound
                     .sortedByDescending { asset ->
                         val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.sourceFolder.orEmpty()} ${asset.visionLabels} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
                         val originalTerms = historySearchTerms(message)
@@ -1253,21 +1237,19 @@ private fun AssistantScreen(
                             val terms = historySearchTerms(phrase)
                             if (terms.isEmpty()) 0f else terms.count { searchable.contains(it.lowercase()) }.toFloat() / terms.size
                         } ?: 0f
-                        (semanticScoreById[asset.id] ?: 0f) * 3f + original * 1.5f + expanded * 2f
+                        original * 1.5f + expanded * 2f
                     }
                 val textSupplements = if (requestedCategory != null && requestedCategory != TEXT_SEARCH_GROUP && isResourceQuery) {
-                    (retrievalQueries.flatMap { repository.searchByMetadata(it, TEXT_SEARCH_GROUP) } +
-                        runCatching { semanticSearch.searchMany(retrievalQueries, 5, TEXT_SEARCH_GROUP) }.getOrDefault(emptyList()).map { it.asset })
+                    retrievalQueries.flatMap { repository.searchByMetadata(it, TEXT_SEARCH_GROUP) }
                         .distinctBy { it.id }
                         .filterNot { asset -> rankedPrimary.any { it.id == asset.id } }
                         .take(3)
                 } else emptyList()
                 val found: List<Asset> = (rankedPrimary.take(if (textSupplements.isNotEmpty()) 7 else 10) + textSupplements).take(10)
-                val semanticIds = semanticHits.map { it.asset.id }.toSet()
                 val evidence = found.mapIndexed { index, asset ->
-                    val snippet = semanticSnippets[asset.id]?.takeIf { it.isNotBlank() } ?: assetEvidenceSnippet(asset, message)
+                    val snippet = assetEvidenceSnippet(asset, message)
                     val lane = if (textSupplements.any { it.id == asset.id }) "补充文本" else "主结果"
-                    "${index + 1}. $lane；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；${if (asset.id in semanticIds) "语义匹配" else "关键词匹配"}；命中片段：${snippet.ifBlank { "无" }}"
+                    "${index + 1}. $lane；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；关键词匹配；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
@@ -1371,7 +1353,7 @@ private fun AssistantScreen(
         batchIndexIds = chosen.map { it.id }
         batchIndexTracksVisual = imageChannelForBatch != null
         batchIndexTracksAudio = audioChannelForBatch != null
-        batchIndexTotal = images.size + (if (imageChannelForBatch != null) visualMedia.size else 0) +
+        batchIndexTotal = (if (imageChannelForBatch != null) images.size else 0) + (if (imageChannelForBatch != null) visualMedia.size else 0) +
             (if (audioChannelForBatch != null) audioFiles.size else 0) + textDocs.size
         batchIndexDone = 0
         batchIndexTextActive = textDocs.isNotEmpty()
@@ -1386,14 +1368,14 @@ private fun AssistantScreen(
                 val imageChannel = imageChannelForBatch
                 val canDescribe = imageChannel != null
                 scope.launch {
-                    if (imageIds.isNotEmpty()) repository.assetDao.resetImageOcrIndexes(imageIds)
+                    if (canDescribe && imageIds.isNotEmpty()) repository.assetDao.resetImageOcrIndexes(imageIds)
                     if (canDescribe) repository.assetDao.resetImageVisualIndexes(mediaIds)
                     mediaIds.forEach { repository.semanticDao.deleteChunksFor(it) }
-                    if (imageIds.isNotEmpty()) ImageOcrWorker.enqueue(context, assetIds = imageIds)
+                    if (canDescribe && imageIds.isNotEmpty()) ImageOcrWorker.enqueue(context, assetIds = imageIds)
                     if (imageChannel != null) VisionImageIndexWorker.enqueue(context, mediaIds, imageChannel.id)
                     snackbarHostState.showSnackbar(
                         if (canDescribe) "已开始重建 ${images.size} 张图片和 ${videos.size} 个视频的画面索引；图片另做 OCR"
-                        else "当前聊天模型没有可用图片输入能力；本次只重建 ${images.size} 张图片的 OCR，视觉描述保留旧结果"
+                        else "当前聊天模型没有可用图片输入能力，保留已有图片和视频索引"
                     )
                 }
             }
@@ -1411,7 +1393,6 @@ private fun AssistantScreen(
                 try {
                     repository.assetDao.resetTextIndexes(textDocs.map { it.id })
                     val n = runCatching { repository.indexTextAssets(textDocs.map { it.id }) }.getOrDefault(0)
-                    SemanticIndexWorker.enqueue(context)
                     snackbarHostState.showSnackbar("已处理 ${textDocs.size} 个文档，其中 $n 个提取到文本")
                 } finally {
                     batchIndexTextActive = false
@@ -1427,7 +1408,7 @@ private fun AssistantScreen(
         val audioChannel = apiClient.activeAudioChannel()
         showIndexProgress = true
         allIndexPaused = false
-        ImageOcrWorker.enqueueAllPending(context)
+        if (imageChannel != null) ImageOcrWorker.enqueueAllPending(context)
         imageChannel?.let { VisionImageIndexWorker.enqueueAllPending(context, it.id) }
         audioChannel?.let { AudioTranscriptionIndexWorker.enqueueAllPending(context, it.id) }
         textIndexJob?.cancel()
@@ -1435,7 +1416,6 @@ private fun AssistantScreen(
         textIndexJob = scope.launch {
             try {
                 val processed = runCatching { repository.indexPendingTextAssets() }.getOrDefault(0)
-                SemanticIndexWorker.enqueue(context)
                 val deferred = buildList {
                     if (imageChannel == null) add("画面描述等待当前模型支持图片输入")
                     if (audioChannel == null) add("音频转写等待当前模型支持音频")

@@ -4,21 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Log
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-/**
- * On-device OCR of image text, backed by ML Kit's bundled Chinese+Latin recognizer.
- * The model ships inside the APK (bundled), so recognition is fully offline: no network,
- * no image upload. Used to turn screenshots into searchable text for semantic retrieval.
- */
-class ImageTextRecognizer {
-    private val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+/** Transcribes assistant images through the selected API channel. */
+class ImageTextRecognizer(context: Context) {
+    private val api = com.example.personalassistant.inference.CompatibleApiClient(context.applicationContext)
 
     /** Reads the text out of one image URI. Returns a cleaned, de-duplicated block of text (may be blank). */
     suspend fun recognize(context: Context, uriString: String): String = withContext(Dispatchers.IO) {
@@ -26,14 +17,13 @@ class ImageTextRecognizer {
             val uri = Uri.parse(uriString)
             val bitmap = decodeDownscaled(context, uri, MAX_DIMENSION) ?: return@withContext ""
             try {
-                val image = InputImage.fromBitmap(bitmap, 0)
-                val result = recognizer.process(image).await()
-                cleanText(result.text)
+                recognizeBitmap(bitmap)
             } finally {
                 bitmap.recycle()
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "OCR failed for $uriString: ${t.message}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
             ""
         }
     }
@@ -41,14 +31,13 @@ class ImageTextRecognizer {
     /** Recognizes an already-rendered page (used for scanned PDFs). */
     suspend fun recognizeBitmap(bitmap: Bitmap): String = withContext(Dispatchers.IO) {
         try {
-            cleanText(recognizer.process(InputImage.fromBitmap(bitmap, 0)).await().text)
-        } catch (t: Throwable) {
-            Log.w(TAG, "OCR bitmap failed: ${t.message}")
+            cleanText(api.transcribeImage(bitmap))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
             ""
         }
     }
-
-    fun close() { recognizer.close() }
 
     /** Decode with a sample size that keeps the long edge <= maxDimension, to bound memory on 7000+ images. */
     private fun decodeDownscaled(context: Context, uri: Uri, maxDimension: Int): Bitmap? {

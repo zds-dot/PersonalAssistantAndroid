@@ -50,7 +50,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 dao.updateVisualIndex(asset.id, description.take(MAX_DESCRIPTION_CHARS), System.currentTimeMillis())
                 completed++
             }
-            SemanticIndexWorker.enqueue(applicationContext)
+
             val remaining = if (allPending) dao.countPendingVisualIndexes() else dao.countPendingVisualIndexesForIds(ids)
             if (!isStopped && remaining > 0) enqueueContinue(applicationContext, ids, allPending, channelId)
             Result.success(workDataOf(KEY_DONE to (ids.size - remaining).coerceAtLeast(0), KEY_REMAINING to remaining, KEY_BATCH_DONE to completed))
