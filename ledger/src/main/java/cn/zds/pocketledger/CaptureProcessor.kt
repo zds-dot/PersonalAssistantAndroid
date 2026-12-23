@@ -71,9 +71,10 @@ internal object CaptureProcessor {
                 }
                 if (source.isNotBlank()) dao.update(id, source, "整页文字已保存，等待整理。")
             }
-            progress(65, if (image == null) "AI 整理原文" else "AI 对照整屏截图和 OCR")
+            val recognition = context.ledgerRecognition()
+            val stage = if (image == null) "AI 整理原文" else "AI 对照整屏截图和 OCR"
+            progress(65, listOfNotNull(stage, recognition.activeModelName()).joinToString(" · "))
             val entry = organizeCapture(source, CategoryBook(context), image) { prompt ->
-                val recognition = context.ledgerRecognition()
                 if (image == null) recognition.readText(prompt)
                 else recognition.readReceiptImage(prompt, image)
                     ?: throw CaptureReview("请在助手里选择支持图片输入的 API 模型，再点「AI 整理」。截图和原文已保留。")

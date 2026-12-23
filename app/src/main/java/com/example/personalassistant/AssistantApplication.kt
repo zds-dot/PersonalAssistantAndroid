@@ -5,6 +5,8 @@ import cn.zds.pocketledger.LedgerRecognition
 import com.example.personalassistant.inference.CompatibleApiClient
 
 class AssistantApplication : Application(), LedgerRecognition {
+    override fun activeModelName(): String? = CompatibleApiClient(this).activeChannel()?.model
+
     override suspend fun readText(prompt: String): String =
         CompatibleApiClient(this).complete(prompt, maxTokens = 4096)
 

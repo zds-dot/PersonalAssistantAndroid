@@ -7,6 +7,7 @@ import java.text.Normalizer
 import java.time.LocalDate
 
 interface LedgerRecognition {
+    fun activeModelName(): String? = null
     suspend fun readText(prompt: String): String
     suspend fun readReceiptImage(prompt: String, jpeg: ByteArray): String? = null
 }
@@ -34,9 +35,9 @@ internal suspend fun organizeCapture(
         忽略促销广告、商品推荐、优惠券、平台优惠、原价、手续费和余额。金额只取本笔实际支付/实付/扣款或实际到账/收款金额；不要取订单原价、优惠金额、红包、可用余额或其他订单金额。
         判断完成状态时综合支付成功/交易成功/已付款、付款时间、扣款金额、支付流水号和页面布局。仅有商品、待付款、提交订单、支付中、失败或已取消不能算完成。付款详情中同时出现明确扣款和交易时间可证明付款完成，即使没写「支付成功」。退款已到账记收入，退款处理中不入账。
         缺商品名或缺交易单号本身不代表未完成；字段不清楚就留空，绝不臆造。若有明确已完成付款，但没有精确时间，仍返回 completed=true 和 time 留空；程序将要求核对后再入账。缺少某个字段不要把整笔交易判为未完成。
-        仅返回 JSON 对象。交易确实待支付、失败、已取消、方向不明或有互相冲突的独立交易，返回 {"completed":false}。
+        仅返回一个 JSON 对象。先抄状态、实付和日期的证据，再填 completed。缺少日期、商品或平台只留空该字段。待支付、失败、取消、先用后付尚未扣款或多笔交易才不能确认；即使 completed=false，仍返回已读到的字段和证据，并用 reason 写具体原因。禁止只返回 {"completed":false}。
         格式 {"completed":true,"direction":"expense","amount":"18.50","time":"2026-12-23 12:34:56","platform":"拼多多","paymentChannel":"微信支付","product":"手机壳","category":"购物","evidence":{"status":"支付成功","amount":"实付金额 18.50 元","time":"支付时间 2026-12-23 12:34:56","reference":"微信支付单号 1234567890"},"imageEvidence":{"status":"","amount":"","time":"","reference":"","platform":"","product":"","paymentChannel":""}}
-        direction 只能是 expense 或 income，amount 单位元，退款到账归收入。time 使用付款/到账时间，格式尽量为 yyyy-MM-dd HH:mm:ss；只精确到分钟时不要补秒。可依据页面明确显示的年份；如果只显示月日，使用当前日期年份 ${today.year}，不根据截图文件时间猜日期。
+        direction 只能是 expense 或 income，amount 单位元，退款到账归收入。time 保留原文精度，只看到年月日就返回 yyyy-MM-dd，缺年份时不猜。
         platform 填下单平台/商户来源，不确定时留空。paymentChannel 填实际支付方式，不确定时留空。product 填货物、服务或收款用途的可识别名称，保留原文。
         evidence 每项只从原文复制对应内容，保留实付、收款时间、交易单号等原文标签。
         金额标签、货币符号和数字如果被 OCR 分成多行，连续抄出属于同一金额的几行。状态只抄当前订单顶部状态，例如「已签收」，不要抄「确认收货」按钮。时间证据连同字段名抄出，例如「下单时间：2026-12-15 15:59:59」。
@@ -53,8 +54,8 @@ internal suspend fun organizeCapture(
     fun compact(text: String) = Normalizer.normalize(text, Normalizer.Form.NFKC).filterNot(Char::isWhitespace)
     val wholeText = compact(source)
     fun grounded(text: String) = text.isNotBlank() && compact(text) in wholeText
-    val evidence = json.takeIf { confirmed }?.optJSONObject("evidence")
-    val imageEvidence = json.takeIf { confirmed && screenshot != null }?.optJSONObject("imageEvidence")
+    val evidence = json.optJSONObject("evidence")
+    val imageEvidence = json.takeIf { screenshot != null }?.optJSONObject("imageEvidence")
     fun imageField(name: String) = imageEvidence?.optString(name)?.trim()
         ?.takeIf { it.isNotBlank() && it.length <= 240 }
     fun evidenceField(name: String) =
@@ -63,30 +64,34 @@ internal suspend fun organizeCapture(
     val evidenceText = listOf("status", "amount", "time", "reference")
         .mapNotNull(::evidenceField).joinToString("\n")
     fun field(name: String) = json.optString(name).trim().takeIf {
-        confirmed && it.isNotBlank() && it.length <= 100 &&
+        it.isNotBlank() && it.length <= 100 &&
             (grounded(it) || imageField(name)?.let { quote -> compact(it) in compact(quote) } == true)
     }
     val platformHint = field("platform") ?: json.optString("platform").trim().takeIf {
-        confirmed && it == "拼多多" && (grounded("再次拼单") || imageField("platform") == "再次拼单")
+        it == "拼多多" && (grounded("再次拼单") || imageField("platform") == "再次拼单")
     }
     val paymentHint = field("paymentChannel")
     val productHint = field("product")
     val modelAmount = cents(json.optString("amount"))
-    if (confirmed && json.optString("direction") == "expense" && modelAmount != null &&
-        json.optString("time").isBlank()) {
-        val title = listOfNotNull(platformHint, productHint).joinToString(" · ")
-        throw CaptureReview("已识别支出 ${money(modelAmount)}${if (title.isBlank()) "" else " · $title"}。缺少付款日期，请打开付款账单核对。")
-    }
     val cleaned = listOfNotNull(platformHint, paymentHint?.let { "支付渠道 $it" }, "交易详情", evidenceText).joinToString("\n")
     val ocrDraft = (original as? ScreenRead.Ready)?.draft
-    val parsedEvidence = (readScreen(cleaned, today) as? ScreenRead.Ready)?.draft
+    val verified = readScreen(cleaned, today)
+    if (verified is ScreenRead.Uncertain && verified.blocked) throw CaptureReview(verified.reason)
+    val parsedEvidence = (verified as? ScreenRead.Ready)?.draft
     val raw = parsedEvidence?.takeIf { it.transactionTime != null }
         ?: ocrDraft?.takeIf {
-            it.transactionTime != null && (!confirmed ||
+            it.transactionTime != null && (!confirmed || json.optString("time").isBlank() ||
                 (evidenceField("time") != null && json.optString("time").trim().replace('T', ' ') == it.transactionTime))
         }
         ?: throw CaptureReview(when {
-            !confirmed -> "图片 API 已返回，但未确认这是一笔已完成的交易。请显示单笔付款详情。"
+            parsedEvidence != null || ocrDraft != null || (confirmed && modelAmount != null && evidenceField("time") == null) -> {
+                val amount = parsedEvidence?.entry?.cents ?: ocrDraft?.entry?.cents ?: modelAmount
+                val known = listOfNotNull(platformHint, productHint, amount?.let(::money)).joinToString(" · ")
+                "${if (known.isBlank()) "已读到交易信息" else known}。缺少可核对的付款或下单日期。"
+            }
+            !confirmed -> json.optString("reason").trim().take(120).ifBlank {
+                "还缺少本笔已付款或已到账的状态和金额证据。"
+            }
             evidenceField("time") == null || parsedEvidence != null ->
                 "图片 API 已确认交易，但未核对到明确的付款或下单日期。"
             else -> "图片 API 已确认交易，但本机未能核对实付金额或交易状态。请检查截图里的实付和订单状态。"
@@ -96,7 +101,8 @@ internal suspend fun organizeCapture(
     }
     val direction = if (raw.flow == ScreenFlow.PAY) Kind.EXPENSE else Kind.INCOME
     val expectedDirection = if (direction == Kind.EXPENSE) "expense" else "income"
-    if (confirmed && (json.optString("direction") != expectedDirection || cents(json.optString("amount")) != raw.entry.cents)) {
+    if (confirmed && ((json.optString("direction").isNotBlank() && json.optString("direction") != expectedDirection) ||
+            (modelAmount != null && modelAmount != raw.entry.cents))) {
         throw CaptureReview("AI 给出的金额或方向与原文不一致，请核对。")
     }
     val time = raw.transactionTime ?: throw CaptureReview("未找到明确的付款或收款日期。")
