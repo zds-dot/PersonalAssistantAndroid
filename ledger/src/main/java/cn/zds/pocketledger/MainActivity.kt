@@ -225,7 +225,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                     item {
                         Text("青账 0.2.16", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(12.dp))
-                        Text("账本和截图的 OCR 原文保存在本机。确认后，仅发送识别出的文字给助手当前的 API 整理。")
+                        Text("确认悬浮记账后，整屏截图和 OCR 原文会一起发给助手当前的图片模型。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
                         HistoricalBillImport(model)
@@ -367,7 +367,7 @@ private fun TextLedgerDialog(
                 }
                 Text(
                     if (pending == null) "识别时将文字发送到助手当前选中的 API。"
-                    else "「AI 整理」仅发送这里的文字给助手当前的 API。",
+                    else "「AI 整理」会发送原文和该记录已有的截图。只有原文的旧记录会按文字整理。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (pending == null) Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
@@ -592,7 +592,7 @@ private fun ScreenLedgerButton() {
                 manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
             } else manager.createScreenCaptureIntent()
             capture.launch(intent)
-            android.widget.Toast.makeText(context, "点青账红点后会先显示本机识别的原文，确认后入库。", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context, "点青账红点先预览整屏和 OCR，确认后一起交给 AI。", android.widget.Toast.LENGTH_LONG).show()
         } else {
             context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 android.net.Uri.parse("package:" + context.packageName)))

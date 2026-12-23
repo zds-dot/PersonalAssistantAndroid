@@ -125,7 +125,8 @@ class ScreenLedgerService : Service() {
         if (processing || display == null) return
         processing = true
         captureTicket++
-        showProgress(5, "取得画面")
+        overlay?.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        clearOverlay()
         main.postDelayed({
             val target = display ?: return@postDelayed
             try {
@@ -178,41 +179,70 @@ class ScreenLedgerService : Service() {
         showProgress(25, "本机识别整页文字")
         val ticket = captureTicket
         scope.launch {
-            val text = try {
-                readLocalScreen(bitmap).trim()
+            val screenshot: ByteArray
+            val text: String
+            try {
+                screenshot = withContext(Dispatchers.Default) {
+                    java.io.ByteArrayOutputStream().use { output ->
+                        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 94, output))
+                        output.toByteArray()
+                    }
+                }
+                text = try {
+                    readLocalScreen(bitmap).trim()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ""
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                ""
+                processing = false
+                showCaptureError("截图未能保存，请重试。")
+                return@launch
             } finally {
                 bitmap.recycle()
             }
             if (ticket != captureTicket || display == null) return@launch
-            if (text.isBlank()) {
-                processing = false
-                showCaptureError("没读到文字，请确认当前详情页允许截屏。")
-            } else showOcrPreview(text, ticket)
+            showOcrPreview(text, screenshot, ticket)
         }
     }
 
-    private fun showOcrPreview(text: String, ticket: Int) = panel(true, Gravity.END or Gravity.BOTTOM) {
+    private fun showOcrPreview(text: String, screenshot: ByteArray, ticket: Int) = panel(true, Gravity.END or Gravity.BOTTOM) {
         val context = this@ScreenLedgerService
         addView(TextView(context).apply {
             textSize = 16f
-            setText("100% · 识别原文")
+            setText("100% · 截图与 OCR 预览")
             setTextColor(0xff17263a.toInt())
             setPadding(dp(12), dp(10), dp(12), dp(4))
         })
-        addView(ScrollView(context).apply {
-            addView(TextView(context).apply {
-                setText(text)
+        val preview = ScrollView(context)
+        fun showText() {
+            preview.removeAllViews()
+            preview.addView(TextView(context).apply {
+                setText(text.ifBlank { "本机 OCR 未读到文字，确认后可以让 AI 直接看整屏截图。" })
                 textSize = 14f
                 setTextColor(0xff222a34.toInt())
                 setPadding(dp(12), dp(4), dp(12), dp(8))
             })
-        }, LinearLayout.LayoutParams(dp(310), dp(210)))
+        }
+        addView(LinearLayout(context).apply {
+            addView(action("OCR 原文", ::showText))
+            addView(action("整屏截图") {
+                preview.removeAllViews()
+                preview.addView(ImageView(context).apply {
+                    adjustViewBounds = true
+                    contentDescription = "整屏截图预览"
+                    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 }
+                    setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(screenshot, 0, screenshot.size, options))
+                }, android.view.ViewGroup.LayoutParams(-1, -2))
+            })
+        })
+        showText()
+        addView(preview, LinearLayout.LayoutParams(dp(310), dp(210)))
         addView(TextView(context).apply {
-            setText("确认后仅发送文字给助手当前的 API 整理")
+            setText("确认后将整屏截图和 OCR 原文发给助手当前的 API")
             textSize = 12f
             setTextColor(0xff38516f.toInt())
             setPadding(dp(12), dp(4), dp(12), 0)
@@ -220,21 +250,21 @@ class ScreenLedgerService : Service() {
         addView(LinearLayout(context).apply {
             gravity = Gravity.END
             addView(action("取消") { processing = false; showButton() })
-            addView(action("确认并整理") { confirmCapture(text, ticket) })
+            addView(action("确认并整理") { confirmCapture(text, screenshot, ticket) })
         })
     }
 
-    private fun confirmCapture(text: String, ticket: Int) {
+    private fun confirmCapture(text: String, screenshot: ByteArray, ticket: Int) {
         showProgress(5, "开始整理 · 原文入库")
         scope.launch {
             val id = try {
-                CaptureProcessor.enqueueText(applicationContext, text)
+                CaptureProcessor.enqueueCapture(applicationContext, text, screenshot)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 if (ticket == captureTicket && display != null) {
                     toast("未能入库，请重试。")
-                    showOcrPreview(text, ticket)
+                    showOcrPreview(text, screenshot, ticket)
                 }
                 return@launch
             }

@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -20,10 +21,18 @@ internal object CaptureProcessor {
 
     private fun photo(context: Context, id: String) = File(context.filesDir, "ledger-capture-$id.jpg")
 
-    suspend fun enqueueText(context: Context, text: String): String {
+    suspend fun enqueueCapture(context: Context, text: String, screenshot: ByteArray): String = withContext(Dispatchers.IO + NonCancellable) {
+        require(screenshot.isNotEmpty())
         val id = UUID.randomUUID().toString()
-        LedgerDb.open(context).captures().add(PendingCapture(id, System.currentTimeMillis(), text, "原文已入库，等待 AI 整理。"))
-        return id
+        val file = photo(context, id)
+        try {
+            file.writeBytes(screenshot)
+            LedgerDb.open(context).captures().add(PendingCapture(id, System.currentTimeMillis(), text, "截图和 OCR 原文已保存，等待 AI 整理。"))
+            id
+        } catch (failure: Exception) {
+            file.delete()
+            throw failure
+        }
     }
 
     suspend fun process(
@@ -37,25 +46,37 @@ internal object CaptureProcessor {
         }
         val dao = LedgerDb.open(context).captures()
         var source = ""
+        var hasScreenshot = false
         try {
             val capture = dao.find(id) ?: return CaptureOutcome("这条记录已处理。", true)
             source = correctedText?.trim()?.takeIf { it.isNotEmpty() } ?: capture.text
             if (source != capture.text) dao.update(id, source, "原文已更正，等待 AI 整理。")
-            if (source.isBlank()) {
+            val image = withContext(Dispatchers.IO) {
+                photo(context, id).takeIf(File::isFile)?.readBytes()
+            }
+            hasScreenshot = image != null
+            if (source.isBlank() && image == null) throw CaptureReview("没有找到原截图或 OCR 文字，请重新截屏。")
+            if (source.isBlank() && image != null) {
                 progress(25, "识别整页文字")
-                val bitmap = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(photo(context, id).path) }
-                    ?: throw CaptureReview("没有找到原截图，请重新截屏。")
-                source = try {
-                    readLocalScreen(bitmap).trim()
+                val bitmap = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(image, 0, image.size) }
+                    ?: throw CaptureReview("原截图无法打开，请重新截屏。")
+                try {
+                    source = readLocalScreen(bitmap).trim()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The visual model can still read the screenshot.
                 } finally {
                     bitmap.recycle()
                 }
-                check(source.isNotBlank()) { "没有读到文字，请检查支付详情是否允许截屏。" }
-                dao.update(id, source, "整页文字已保存，等待整理。")
+                if (source.isNotBlank()) dao.update(id, source, "整页文字已保存，等待整理。")
             }
-            progress(65, "AI 整理时间、平台、商品和收支")
-            val entry = organizeCapture(source, CategoryBook(context)) { prompt ->
-                context.ledgerRecognition().readText(prompt)
+            progress(65, if (image == null) "AI 整理原文" else "AI 对照整屏截图和 OCR")
+            val entry = organizeCapture(source, CategoryBook(context), image) { prompt ->
+                val recognition = context.ledgerRecognition()
+                if (image == null) recognition.readText(prompt)
+                else recognition.readReceiptImage(prompt, image)
+                    ?: throw CaptureReview("请在助手里选择支持图片输入的 API 模型，再点「AI 整理」。截图和原文已保留。")
             }
             progress(85, "写入流水")
             val count = complete(context, id, listOf(entry))
@@ -63,8 +84,9 @@ internal object CaptureProcessor {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val reason = if (e is CaptureReview) e.message.orEmpty() else if (source.isBlank())
-                "整页识别未完成，请重试。" else "AI 整理未完成。检查助手的 API 配置或网络，再点「AI 整理」。原文已保留。"
+            val reason = if (e is CaptureReview) e.message.orEmpty() else if (hasScreenshot)
+                "整屏分析未完成。请检查助手的图片模型和网络。截图和原文已保留。"
+            else "AI 整理未完成。请检查助手的 API 配置和网络。原文已保留。"
             dao.update(id, source, reason)
             return CaptureOutcome(reason)
         } finally {

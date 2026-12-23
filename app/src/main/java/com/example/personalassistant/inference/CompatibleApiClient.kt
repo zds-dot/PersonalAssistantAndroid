@@ -446,6 +446,16 @@ class CompatibleApiClient(context: Context) {
             )
         }
 
+    suspend fun completeWithImage(prompt: String, jpeg: ByteArray, maxTokens: Int): String? =
+        withContext(Dispatchers.IO) {
+            val channel = activeImageChannel() ?: return@withContext null
+            val attachment = ApiAttachmentPart(
+                name = "receipt.jpg", mimeType = "image/jpeg", kind = "image",
+                base64Data = Base64.encodeToString(jpeg, Base64.NO_WRAP),
+            )
+            completeChannel(channel, prompt, maxTokens, emptyList(), null, false, listOf(attachment))
+        }
+
     suspend fun complete(
         prompt: String,
         maxTokens: Int = 0,
