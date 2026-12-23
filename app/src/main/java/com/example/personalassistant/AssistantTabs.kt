@@ -70,7 +70,7 @@ internal fun AssistantTabs(
                     CompactTab("AI 助手", Icons.Outlined.AutoAwesome, selected == AssistantTab.Assistant, Modifier.weight(1f)) {
                         open(AssistantTab.Assistant)
                     }
-                    CompactTab("更多", Icons.Outlined.MoreHoriz, selected == AssistantTab.More, Modifier.weight(1f)) {
+                    CompactTab("提醒", Icons.Outlined.MoreHoriz, selected == AssistantTab.More, Modifier.weight(1f)) {
                         open(AssistantTab.More)
                     }
                 }

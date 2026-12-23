@@ -16,6 +16,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.Canvas
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -343,15 +344,26 @@ internal fun ReminderPage() {
                     enableDismissFromEndToStart = row.repeat == Repeat.ONCE,
                     backgroundContent = { Box(Modifier.fillMaxSize().padding(12.dp),
                         contentAlignment = androidx.compose.ui.Alignment.CenterEnd) { Text("完成") } }) {
+                val ended = row.next() == null
+                Box(Modifier.fillMaxWidth()) {
                 OutlinedCard(onClick = { editing = row }, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(row.title, style = MaterialTheme.typography.titleMedium)
                             Text("${row.label} · ${row.time.format(DateTimeFormatter.ofPattern("HH:mm"))}" +
-                                if (row.next() == null) " · 已结束" else "")
+                                if (ended) " · 已结束" else "")
                         }
                         TextButton(onClick = { deleting = row }) { Text("删除") }
                     }
+                }
+                if (ended) {
+                    val line = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                    Canvas(Modifier.matchParentSize()) {
+                        val inset = 8.dp.toPx()
+                        drawLine(line, androidx.compose.ui.geometry.Offset(inset, size.height - inset),
+                            androidx.compose.ui.geometry.Offset(size.width - inset, inset), 1.5.dp.toPx())
+                    }
+                }
                 }
                 }
             }
