@@ -182,6 +182,7 @@ class ReminderAlarmService : android.app.Service() {
     }
     private var player: android.media.MediaPlayer? = null
     private var light: String? = null
+    private var volumeOverride: Pair<Int, Int>? = null
     private val timer = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onBind(intent: Intent?) = null
@@ -200,6 +201,7 @@ class ReminderAlarmService : android.app.Service() {
         activeId = intent?.getStringExtra("id")
         val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+        raiseAlarmVolume()
         val source = RingtoneManager.getActualDefaultRingtoneUri(this, RingtoneManager.TYPE_ALARM)
             ?: Settings.System.DEFAULT_RINGTONE_URI
         runCatching {
@@ -228,10 +230,31 @@ class ReminderAlarmService : android.app.Service() {
     private fun releaseOutputs() {
         player?.release()
         player = null
+        volumeOverride?.let { (previous, applied) ->
+            runCatching {
+                val audio = getSystemService(android.media.AudioManager::class.java)
+                val stream = android.media.AudioManager.STREAM_ALARM
+                if (audio.getStreamVolume(stream) == applied) audio.setStreamVolume(stream, previous, 0)
+            }
+        }
+        volumeOverride = null
         light?.let { id -> runCatching {
             getSystemService(android.hardware.camera2.CameraManager::class.java).setTorchMode(id, false)
         } }
         light = null
+    }
+
+    private fun raiseAlarmVolume() {
+        runCatching {
+            val audio = getSystemService(android.media.AudioManager::class.java)
+            val stream = android.media.AudioManager.STREAM_ALARM
+            val previous = audio.getStreamVolume(stream)
+            val target = kotlin.math.ceil(audio.getStreamMaxVolume(stream) * 0.8).toInt()
+            if (previous < target) {
+                audio.setStreamVolume(stream, target, 0)
+                volumeOverride = previous to audio.getStreamVolume(stream)
+            }
+        }
     }
 
     override fun onDestroy() {
