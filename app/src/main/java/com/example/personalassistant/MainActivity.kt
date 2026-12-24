@@ -849,7 +849,7 @@ private fun AssistantScreen(
         var idleRounds = 0
         while (batchIndexDone < batchIndexTotal) {
             delay(800)
-            val current = withContext(Dispatchers.IO) { repository.assetDao.getMany(batchIndexIds) }
+            val current = withContext(Dispatchers.IO) { batchIndexIds.chunked(400).flatMap { repository.assetDao.getMany(it) } }
             val done = current.sumOf { asset ->
                 val indexed = { at: Long? -> at != null && at >= asset.modifiedAt }
                 when (asset.category) {
@@ -1475,23 +1475,21 @@ private fun AssistantScreen(
         batchIndexMessage = if (batchIndexTotal > 0) "${selected?.label() ?: "当前分类"}批量索引进行中" else "所选文件没有当前可处理的索引类型"
         val notes = mutableListOf<String>()
         if (visualMedia.isNotEmpty()) {
-            if (visualMedia.size > VisionImageIndexWorker.MAX_SELECTED_IMAGES) {
-                notes += "图片和视频一次最多索引 ${VisionImageIndexWorker.MAX_SELECTED_IMAGES} 个（本次选了 ${visualMedia.size} 个），请分批选择"
-            } else {
-                val mediaIds = visualMedia.map { it.id }
-                val imageIds = images.map { it.id }
-                val imageChannel = imageChannelForBatch
-                scope.launch {
+            scope.launch {
+                val chunks = visualMedia.chunked(VisionImageIndexWorker.MAX_SELECTED_IMAGES)
+                for (chunk in chunks) {
+                    val imageIds = chunk.filter { it.category == "IMAGE" }.map { it.id }
                     if (mode != "api" && imageIds.isNotEmpty()) {
                         repository.assetDao.resetImageOcrIndexes(imageIds)
                         ImageOcrWorker.enqueue(context, assetIds = imageIds)
                     }
-                    if (imageChannel != null) {
+                    if (imageChannelForBatch != null) {
+                        val mediaIds = chunk.map { it.id }
                         repository.assetDao.resetImageVisualIndexes(mediaIds)
-                        VisionImageIndexWorker.enqueue(context, mediaIds, imageChannel.id)
+                        VisionImageIndexWorker.enqueue(context, mediaIds, imageChannelForBatch.id)
                     }
-                    snackbarHostState.showSnackbar("已提交 ${batchIndexTotal} 项索引任务")
                 }
+                snackbarHostState.showSnackbar("已提交 ${visualMedia.size} 个文件，分 ${chunks.size} 批处理")
             }
         }
         if (audioFiles.isNotEmpty()) {
@@ -1556,7 +1554,7 @@ private fun AssistantScreen(
     }
     indexRequest?.let { ids ->
         AlertDialog(onDismissRequest = { indexRequest = null },
-            title = { Text(if (ids.isEmpty()) "全部索引" else "索引所选资源") },
+            title = { Text(if (ids.isEmpty()) "全部索引" else "为选中的 ${ids.size} 项选择索引方式") },
             text = { Column {
                 Text(if (ids.isEmpty()) "含回收站可读资源，仅补建缺失或过期的索引。" else "仅重建选中的索引，保留另一种结果。")
                 listOf("ocr" to "仅 OCR · 本机提取图片文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
@@ -2194,35 +2192,6 @@ private fun AssistantScreen(
                 if (!listView) TextButton(onClick = { gridColumns = (gridColumns + 1).coerceAtMost(5) }, enabled = gridColumns < 5) { Text("+") }
             }
             val fileGridState = rememberLazyGridState()
-            fun selectAlong(start: Offset, end: Offset, anchorRow: Int?, selecting: Boolean): Int? {
-                val layout = fileGridState.layoutInfo
-                val steps = (start.minus(end).getDistance() / 8f).toInt().coerceIn(1, 512)
-                val found = mutableSetOf<Long>()
-                var firstRow = anchorRow
-                for (step in 0..steps) {
-                    val point = start + (end - start) * (step.toFloat() / steps)
-                    val item = layout.visibleItemsInfo.firstOrNull {
-                        point.x >= it.offset.x && point.x < it.offset.x + it.size.width &&
-                            point.y >= it.offset.y && point.y < it.offset.y + it.size.height
-                    }
-                    if (item != null && item.row >= 0) {
-                        val origin = firstRow ?: item.row.also { firstRow = it }
-                        if (item.row == origin) {
-                            (item.key as? Long)?.let(found::add)
-                        } else {
-                            val columns = if (listView) 1 else gridColumns
-                            val startIndex = item.row * columns
-                            for (index in startIndex until minOf(startIndex + columns, visibleFiles.size)) {
-                                found.add(visibleFiles[index].id)
-                            }
-                        }
-                    }
-                }
-                if (found.isNotEmpty()) selectedIds = if (selecting) selectedIds + found else selectedIds - found
-                return firstRow
-            }
-            val latestSelectedIds by rememberUpdatedState(selectedIds)
-            val latestSelectAlong by rememberUpdatedState(::selectAlong)
             if (visibleFiles.isEmpty()) {
                 Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp)); Spacer(Modifier.height(6.dp))
@@ -2230,29 +2199,10 @@ private fun AssistantScreen(
                     if (!showTrash) { Spacer(Modifier.height(8.dp)); Button(onClick = { scan() }, enabled = !scanning) { Text(if (scanning) "正在扫描…" else "扫描已授权媒体") } }
                 }
             } else LazyVerticalGrid(columns = GridCells.Fixed(if (listView) 1 else gridColumns), state = fileGridState,
-                modifier = Modifier.weight(1f).pointerInput(fileGridState, page, openedFolder, listView, gridColumns) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                        val point = held.position
-                        val start = fileGridState.layoutInfo.visibleItemsInfo.firstOrNull {
-                            point.x >= it.offset.x && point.x < it.offset.x + it.size.width &&
-                                point.y >= it.offset.y && point.y < it.offset.y + it.size.height
-                        } ?: return@awaitEachGesture
-                        val selecting = (start.key as? Long) !in latestSelectedIds
-                        var anchorRow = latestSelectAlong(point, point, null, selecting)
-                        held.consume()
-                        do {
-                            // Intercept release before the tile's click handler can toggle the selection back.
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == held.id } ?: break
-                            if (change.pressed && change.position != change.previousPosition) {
-                                anchorRow = latestSelectAlong(change.previousPosition, change.position, anchorRow, selecting)
-                            }
-                            change.consume()
-                        } while (change.pressed)
-                    }
-                }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+                modifier = Modifier.weight(1f).rowSelection(
+                    fileGridState, listOf(page, openedFolder, listView, gridColumns),
+                    visibleFiles.map { it.id }, selectedIds, { it }
+                ) { selectedIds = it }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(visibleFiles, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
                     AssetTile(asset, isSelected, showTrash, listView, densityLevel, indexStatus = if (showTrash) null else asset.contentIndexStatus(), onClick = {

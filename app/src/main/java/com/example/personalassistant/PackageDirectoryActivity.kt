@@ -329,52 +329,12 @@ private fun DirectoryScreen(directory: PackageDirectory, back: () -> Unit) {
     val currentFolder = folders.firstOrNull { it.id == currentFolderId }
     val grid = rememberLazyGridState()
     val list = rememberLazyListState()
-    val feedback = LocalHapticFeedback.current
-    val dragSelection = Modifier.pointerInput(currentFolderId, thumbnailView, visibleFolders, visibleProjects) {
-        fun hit(x: Float, y: Float): Int? {
-            val index = if (thumbnailView) {
-                grid.layoutInfo.visibleItemsInfo.firstOrNull {
-                    x >= it.offset.x && x < it.offset.x + it.size.width &&
-                        y >= it.offset.y && y < it.offset.y + it.size.height
-                }?.index
-            } else {
-                list.layoutInfo.visibleItemsInfo.firstOrNull {
-                    y >= it.offset && y < it.offset + it.size
-                }?.index
-            }
-            return index?.minus(visibleFolders.size)?.takeIf { it in visibleProjects.indices }
-        }
-        var anchor = -1
-        var last = -1
-        var removing = false
-        val selection = linkedSetOf<String>()
-        fun extend(end: Int) {
-            if (anchor < 0 || last == end) return
-            val start = if (last < 0) anchor else last
-            for (index in minOf(start, end)..maxOf(start, end)) {
-                val id = visibleProjects[index].id
-                if (removing) selection.remove(id) else selection.add(id)
-            }
-            last = end
-            selectedIds = selection.toList()
-        }
-        detectDragGesturesAfterLongPress(
-            onDragStart = { point ->
-                anchor = hit(point.x, point.y) ?: -1
-                if (anchor >= 0) {
-                    selection.clear()
-                    selection.addAll(selectedIds)
-                    removing = visibleProjects[anchor].id in selection
-                    last = -1
-                    selecting = true
-                    extend(anchor)
-                    feedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                }
-            },
-            onDrag = { change, _ ->
-                hit(change.position.x, change.position.y)?.let { extend(it) }
-            }
-        )
+    val dragSelection = Modifier.rowSelection(
+        if (thumbnailView) grid else list, currentFolderId to currentPlatform,
+        visibleProjects.map { it.id }, selectedIds.toSet(), { "project-$it" }
+    ) {
+        selecting = true
+        selectedIds = it.toList()
     }
 
     fun open(project: PackageProject) {
