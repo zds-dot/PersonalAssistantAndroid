@@ -146,6 +146,7 @@ private data class ChatMessage(
     val attachments: List<ChatAttachment> = emptyList(),
 )
 private class ImageZoomState {
+    var initialized = false
     var scale by mutableFloatStateOf(1f)
     var offset by mutableStateOf(Offset.Zero)
 }
@@ -680,8 +681,6 @@ private fun AssistantScreen(
     val chatListState = rememberLazyListState()
     var pendingChatJump by remember { mutableIntStateOf(-1) }
     var showChatDrawer by remember { mutableStateOf(false) }
-    var trashShowsChats by remember { mutableStateOf(false) }
-    var chatTrash by remember { mutableStateOf(emptyList<ChatSession>()) }
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
     var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
     var useLocalResourceSearch by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(modelParameterPrefs.getBoolean("use_resource_search", true)) }
@@ -797,15 +796,7 @@ private fun AssistantScreen(
         val nextActive = if (deletingActive) remaining.first().id else activeSession.id
         sessions = remaining
         activeSessionId = nextActive
-        val prefs = context.getSharedPreferences("assistant_chat", 0)
-        synchronized(chatTrashLock) {
-            val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
-            val entry = JSONArray(encodeChatSessions(saved.filter { it.id == session.id })).getJSONObject(0)
-            trash.put(entry.put("trashedAt", System.currentTimeMillis()))
-            prefs.edit().putString("sessions", encodeChatSessions(remaining))
-                .putString("active_session_id", nextActive).putString("trash_sessions", trash.toString())
-                .remove("messages").apply()
-        }
+        persistChatSessions(context, remaining, nextActive)
         pendingDeleteSession = null
     }
     // Only observe the large asset tables on pages that actually render them; chat/library stay light.
@@ -1664,7 +1655,7 @@ private fun AssistantScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteSession = null },
             title = { Text("删除聊天？") },
-            text = { Text("删除后可在回收站恢复，保留 30 天。") },
+            text = { Text("删除后无法在应用内恢复。") },
             confirmButton = { TextButton(onClick = { deleteChatSession(session) }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } },
         )
@@ -1745,8 +1736,6 @@ private fun AssistantScreen(
                 ChatIconHint("打开回收站") {
                     IconButton(onClick = {
                         selectedIds = emptySet()
-                        trashShowsChats = false
-                        chatTrash = restoreChatSessions(context, true)
                         navigateTo("trash")
                     }) {
                         Icon(Icons.Default.Delete, "打开回收站", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface)
@@ -1895,17 +1884,11 @@ private fun AssistantScreen(
                 Column(Modifier.weight(1f)) {
                     Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" },
                         color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
-                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount + chatTrash.size} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
+                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
                         color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (showTrash) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !trashShowsChats, onClick = { trashShowsChats = false }, label = { Text("资源 · $trashCount") })
-                    FilterChip(selected = trashShowsChats, onClick = { selectedIds = emptySet(); trashShowsChats = true }, label = { Text("聊天 · ${chatTrash.size}") })
-                }
-            }
-            if (page == "browse" || page == "folder" || (showTrash && !trashShowsChats)) {
+            if (page == "browse" || page == "folder" || showTrash) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (!showTrash) {
                     Box {
@@ -1943,31 +1926,7 @@ private fun AssistantScreen(
                         }
                     }
                 }
-            if (showTrash && trashShowsChats) {
-            if (chatTrash.isEmpty()) Text("没有已删除的聊天")
-            else LazyColumn(Modifier.weight(1f)) {
-                items(chatTrash, key = { it.id }) { session ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(session.title, Modifier.weight(1f), maxLines = 2)
-                        TextButton(enabled = !sending, onClick = {
-                            synchronized(chatTrashLock) {
-                                val prefs = context.getSharedPreferences("assistant_chat", 0)
-                                if (restoreChatSessions(context, true).any { it.id == session.id }) {
-                                    val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
-                                    val retained = JSONArray((0 until trash.length()).map(trash::getJSONObject)
-                                        .filterNot { it.optString("id") == session.id })
-                                    val restored = snapshotActiveSession().filterNot { it.id == session.id } + session
-                                    prefs.edit().putString("sessions", encodeChatSessions(restored))
-                                        .putString("trash_sessions", retained.toString()).apply()
-                                    sessions = restored
-                                }
-                            }
-                            chatTrash = restoreChatSessions(context, true)
-                        }) { Text("恢复") }
-                    }
-                }
-            }
-            } else if (page == "search") {
+            if (page == "search") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
@@ -2890,14 +2849,14 @@ private fun SearchResultRow(asset: Asset, label: String, snippet: String, query:
 }
 
 @Composable
-private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
+private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier, largePreview: Boolean = false) {
     val context = LocalContext.current
     val isImage = asset.category == AssetCategory.IMAGE.name
     val isVideo = asset.category == AssetCategory.VIDEO.name
     val isPdf = asset.category == AssetCategory.PDF.name
     val isAudio = asset.category == AssetCategory.AUDIO.name
     val isText = asset.category in setOf("TEXT", "WORD", "EXCEL", "PPT")
-    val thumbKey = "${asset.uri}@${asset.modifiedAt}:${asset.category}"
+    val thumbKey = "${asset.uri}@${asset.modifiedAt}:${asset.category}:$largePreview"
     val bitmap by produceState<Bitmap?>(initialValue = if (thumbKey.isEmpty()) null else ThumbnailCache.get(thumbKey), thumbKey, isImage, isVideo) {
         if (thumbKey.isEmpty()) { value = null; return@produceState }
         value = ThumbnailCache.get(thumbKey) ?: withContext(Dispatchers.IO) {
@@ -2919,7 +2878,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
                     context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
                         android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
                             if (renderer.pageCount == 0) null else renderer.openPage(0).use { page ->
-                                val scale = 640f / maxOf(page.width, page.height)
+                                val scale = (if (largePreview) 2200f else 640f) / maxOf(page.width, page.height)
                                 Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1),
                                     (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).apply {
                                     eraseColor(android.graphics.Color.WHITE)
@@ -2951,7 +2910,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             loaded
         }
     }
-    val storedExcerpt = remember(asset.searchableText) { asset.searchableText.trimStart().take(220) }
+    val storedExcerpt = remember(asset.searchableText, largePreview) { asset.searchableText.trimStart().take(if (largePreview) 4000 else 220) }
     val excerpt by produceState("", asset.uri, asset.modifiedAt, isText, storedExcerpt) {
         value = storedExcerpt.ifBlank {
             if (!isText) "" else withContext(Dispatchers.IO) {
@@ -2959,9 +2918,9 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
                     if (asset.category != "TEXT") {
                         com.example.personalassistant.data.AssetTextExtractor.extract(
                             context.contentResolver, Uri.parse(asset.uri), asset.displayName
-                        ).trimStart().take(220)
+                        ).trimStart().take(if (largePreview) 4000 else 220)
                     } else context.contentResolver.openInputStream(Uri.parse(asset.uri))?.bufferedReader()?.use { reader ->
-                        val buffer = CharArray(220)
+                        val buffer = CharArray(if (largePreview) 4000 else 220)
                         val count = reader.read(buffer)
                         if (count > 0) String(buffer, 0, count).trim() else ""
                     }.orEmpty()
@@ -2977,7 +2936,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize(), contentScale = if (isPdf) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
             )
             excerpt.isNotBlank() -> Text(
-                excerpt, modifier = Modifier.fillMaxSize().padding(5.dp), fontSize = 8.sp, lineHeight = 10.sp,
+                excerpt, modifier = Modifier.fillMaxSize().then(if (largePreview) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(5.dp), fontSize = if (largePreview) 18.sp else 8.sp, lineHeight = if (largePreview) 26.sp else 10.sp,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
             )
             else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
@@ -3093,8 +3052,10 @@ private fun AssetCollectionViewer(
                             autoPlay = autoPlayAudioUri == asset.uri,
                             onAutoPlayConsumed = { if (autoPlayAudioUri == asset.uri) autoPlayAudioUri = null },
                         )
+                        AssetCategory.PDF.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name ->
+                            AssetThumbnail(asset, Modifier.fillMaxSize(), largePreview = true)
                         else -> Column(
-                            Modifier.fillMaxWidth().padding(32.dp),
+                            Modifier.fillMaxWidth().padding(12.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -3128,7 +3089,7 @@ private fun AssetCollectionViewer(
             if (current != null && current.category != AssetCategory.VIDEO.name && current.category != AssetCategory.AUDIO.name) {
                 Column(
                     Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding()
-                        .background(Color.Black.copy(alpha = .72f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                        .background(Color.Black.copy(alpha = .60f)).padding(horizontal = 8.dp),
                 ) {
                     Text(current.userLabel ?: current.displayName, color = Color.White, maxLines = 2, style = MaterialTheme.typography.titleSmall)
                     Text("${categoryLabel(current.category)} · ${formatSize(current.sizeBytes)}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
@@ -3207,6 +3168,14 @@ private fun ClearImagePreview(asset: Asset, modifier: Modifier, zoomState: Image
         Text(loaded.second ?: "正在读取图片…", color = Color.White)
     } else {
         var viewportSize by remember(asset.uri) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        LaunchedEffect(asset.uri, bitmap, viewportSize, zoomState) {
+            if (zoomState != null && !zoomState.initialized && viewportSize.width > 0 && viewportSize.height > 0) {
+                val x = viewportSize.width / bitmap.width.toFloat()
+                val y = viewportSize.height / bitmap.height.toFloat()
+                zoomState.scale = (maxOf(x, y) / minOf(x, y)).coerceIn(1f, 6f)
+                zoomState.initialized = true
+            }
+        }
         val imageModifier = if (zoomState == null) modifier else modifier
             .onSizeChanged { viewportSize = it }
             .graphicsLayer {
@@ -3444,6 +3413,8 @@ private fun FullScreenVideoPreview(
     var showModeMenu by remember(uri) { mutableStateOf(false) }
     var frameWidthPercent by remember(uri) { mutableFloatStateOf(100f) }
     var frameHeightPercent by remember(uri) { mutableFloatStateOf(100f) }
+    var videoWidth by remember(uri) { mutableIntStateOf(0) }
+    var videoHeight by remember(uri) { mutableIntStateOf(0) }
     var viewportSize by remember(uri) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val latestPlaybackMode by rememberUpdatedState(playbackMode)
     val latestOnPlaybackComplete by rememberUpdatedState(onPlaybackComplete)
@@ -3453,6 +3424,10 @@ private fun FullScreenVideoPreview(
     DisposableEffect(uri) {
         val mediaPlayer = MediaPlayer()
         player = mediaPlayer
+        mediaPlayer.setOnVideoSizeChangedListener { _, width, height ->
+            videoWidth = width
+            videoHeight = height
+        }
         mediaPlayer.setOnPreparedListener {
             durationMs = mediaPlayer.duration.coerceAtLeast(0)
             prepared = true
@@ -3509,7 +3484,19 @@ private fun FullScreenVideoPreview(
                     if (isAvailable) texture = surfaceTexture
                 }
             },
-            update = { view -> if (view.isAvailable && texture !== view.surfaceTexture) texture = view.surfaceTexture },
+            update = { view ->
+                if (view.isAvailable && texture !== view.surfaceTexture) texture = view.surfaceTexture
+                val width = viewportSize.width
+                val height = viewportSize.height
+                if (videoWidth > 0 && videoHeight > 0 && width > 0 && height > 0) {
+                    val horizontal = width / videoWidth.toFloat()
+                    val vertical = height / videoHeight.toFloat()
+                    val cover = maxOf(horizontal, vertical)
+                    view.setTransform(android.graphics.Matrix().apply {
+                        setScale(cover / horizontal, cover / vertical, width / 2f, height / 2f)
+                    })
+                }
+            },
             modifier = Modifier.align(Alignment.Center)
                 .fillMaxWidth(frameWidthPercent / 100f)
                 .fillMaxHeight(frameHeightPercent / 100f)

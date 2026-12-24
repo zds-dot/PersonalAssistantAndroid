@@ -392,12 +392,19 @@ private fun CapturePicture(id: String) {
         Spacer(Modifier.width(8.dp))
         Text("查看截图")
     }
-    if (open) AlertDialog(
+    if (open) androidx.compose.ui.window.Dialog(
         onDismissRequest = { open = false },
-        title = { Text("记账原图") },
-        text = { Image(picture.asImageBitmap(), "记账原图", Modifier.fillMaxWidth().heightIn(max = 620.dp)) },
-        confirmButton = { TextButton(onClick = { open = false }) { Text("关闭") } }
-    )
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = androidx.compose.ui.graphics.Color.Black) {
+            Box {
+                Image(picture.asImageBitmap(), "记账原图", Modifier.fillMaxSize())
+                TextButton(onClick = { open = false }, modifier = Modifier.align(Alignment.TopEnd),
+                    colors = ButtonDefaults.textButtonColors(contentColor = androidx.compose.ui.graphics.Color.White)
+                ) { Text("关闭") }
+            }
+        }
+    }
 }
 
 @Composable
