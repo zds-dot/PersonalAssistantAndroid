@@ -15,6 +15,7 @@ data class PendingCapture(
     val createdAt: Long,
     val text: String,
     val reason: String,
+    val draft: String? = null,
 )
 
 @Dao
@@ -30,6 +31,9 @@ interface CaptureDao {
 
     @Query("UPDATE pending_captures SET text = :text, reason = :reason WHERE id = :id")
     suspend fun update(id: String, text: String, reason: String)
+
+    @Query("UPDATE pending_captures SET text = :text, reason = :reason, draft = :draft WHERE id = :id")
+    suspend fun setDraft(id: String, text: String, reason: String, draft: String)
 
     @Query("DELETE FROM pending_captures WHERE id = :id")
     suspend fun remove(id: String)

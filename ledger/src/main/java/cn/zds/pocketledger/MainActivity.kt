@@ -209,7 +209,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        if (capture.id in activeCaptures) "AI 整理中…" else "待整理的截图",
+                                        if (capture.id in activeCaptures) "AI 整理中…" else if (capture.draft == null) "待整理的截图" else "待确认账目",
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -219,6 +219,15 @@ private fun LedgerScreen(model: LedgerViewModel) {
                                     ) { Text("AI 整理") }
                                 }
                                 Text(capture.reason, style = MaterialTheme.typography.bodySmall)
+                                capture.draft?.let { data ->
+                                    val draft = remember(data) { ReceiptDraft.decode(data) }
+                                    Text(capture.text.take(120).ifBlank { "未读到原文" }, maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                                    Text(listOf(draft.title, draft.amount.takeIf { it.isNotBlank() }?.let { "¥$it" }.orEmpty(),
+                                        draft.direction?.label.orEmpty(), draft.category, draft.date)
+                                        .filter(String::isNotBlank).joinToString(" · ").ifBlank { "点开手动填写" },
+                                        fontWeight = FontWeight.SemiBold)
+                                    if (draft.warning.isNotBlank()) Text(draft.warning, color = MaterialTheme.colorScheme.error)
+                                }
                                 CapturePicture(capture.id)
                             }
                         }
@@ -245,7 +254,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
             val pending = pendingCapture
             val captureBusy = pending?.id in activeCaptures
             TextLedgerDialog(
-                pending = pending, defaultDate = previewDay,
+                pending = pending, defaultDate = previewDay, book = categoryBook,
                 close = { creating = false },
                 captureBusy = captureBusy,
                 retry = pending?.let { capture -> { corrected -> model.retryCapture(capture.id, corrected) } },
@@ -261,13 +270,16 @@ private fun LedgerScreen(model: LedgerViewModel) {
                             changePeriod(LedgerPeriod(firstDate.year, firstDate.monthValue, if (singleDay) firstDate.dayOfMonth else 0))
                         }
                         creating = false
-                        notice("新增 " + count + " 笔")
+                        notice(if (count == 0) "已有相同流水，已跳过" else "新增 " + count + " 笔")
                         settings = false
                         filter = null
                         query = ""
                     }
                 }
-                model.import(rows, afterSave)
+                if (pending == null) model.import(rows, afterSave)
+                else model.confirmCapture(pending.id, rows.single()) { count ->
+                    if (count == -1) done(false) else afterSave(count)
+                }
             }
         }
     }
@@ -427,24 +439,32 @@ private fun EntryCard(entry: Entry, onEdit: () -> Unit) {
 
 @Composable
 private fun TextLedgerDialog(
-    pending: PendingCapture?, defaultDate: LocalDate, close: () -> Unit,
+    pending: PendingCapture?, defaultDate: LocalDate, book: CategoryBook, close: () -> Unit,
     captureBusy: Boolean, retry: ((String) -> Unit)?, discard: (() -> Unit)?,
     save: (List<Entry>, (Boolean) -> Unit) -> Unit
 ) {
     val recognition = LocalContext.current.ledgerRecognition()
     val scope = rememberCoroutineScope()
-    var input by remember(pending?.id, pending?.text) { mutableStateOf(pending?.text.orEmpty()) }
+    var input by rememberSaveable(pending?.id, pending?.text) { mutableStateOf(pending?.text.orEmpty()) }
     var preview by remember(pending?.text) { mutableStateOf<List<Entry>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    val draft = remember(pending?.draft) { ReceiptDraft.decode(pending?.draft) }
+    var title by rememberSaveable(pending?.draft) { mutableStateOf(draft.title) }
+    var amount by rememberSaveable(pending?.draft) { mutableStateOf(draft.amount) }
+    var kind by rememberSaveable(pending?.draft) { mutableStateOf(draft.direction) }
+    var category by rememberSaveable(pending?.draft) { mutableStateOf(draft.category) }
+    var date by rememberSaveable(pending?.draft) { mutableStateOf(draft.date) }
+    var menu by remember { mutableStateOf(false) }
+    val editing = !busy && !captureBusy
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
-        title = { Text(if (pending == null) "文字记账" else "待整理的 OCR 原文") },
+        title = { Text(if (pending == null) "文字记账" else "核对账目") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 pending?.let {
                     CapturePicture(it.id)
-                    Text(if (captureBusy) "正在调用助手的 API 整理…" else it.reason, color = MaterialTheme.colorScheme.primary)
+                    Text(if (captureBusy) "正在调用助手的 API 整理…" else if (it.draft == null) it.reason else "核对原图和五项内容后确认入账", color = MaterialTheme.colorScheme.primary)
                     Row {
                         retry?.let { action -> TextButton(onClick = { action(input) }, enabled = !captureBusy && !busy) { Text("AI 整理") } }
                         discard?.let { action -> TextButton(onClick = action, enabled = !captureBusy && !busy) { Text("丢弃截图") } }
@@ -457,8 +477,38 @@ private fun TextLedgerDialog(
                 )
                 if (pending == null) Text("未写日期时记入 $defaultDate", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(input, { input = it; preview = null; error = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("输入或粘贴一笔、多笔账单") },
-                    placeholder = { Text("早餐 12 元\n打车 18 元") }, minLines = 3, maxLines = 9, enabled = !busy && !captureBusy)
+                    label = { Text(if (pending == null) "输入或粘贴一笔、多笔账单" else "OCR 原文") },
+                    placeholder = { Text(if (pending == null) "早餐 12 元\n打车 18 元" else "可补充或更正原文") }, minLines = 2, maxLines = if (pending == null) 9 else 4, enabled = !busy && !captureBusy)
+                if (pending != null) {
+                    if (draft.warning.isNotBlank()) Text(draft.warning, color = MaterialTheme.colorScheme.error)
+                    if (input.trim() != pending.text.trim()) Text("原文已修改，请核对下方内容或重新整理。")
+                    OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = editing,
+                        label = { Text("账目内容") }, maxLines = 3)
+                    OutlinedTextField(amount, { amount = it }, Modifier.fillMaxWidth(), enabled = editing,
+                        label = { Text("金额（元）") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Kind.EXPENSE, Kind.INCOME).forEach { option ->
+                            FilterChip(kind == option, {
+                                kind = option
+                                if (category !in book.list(option)) category = ""
+                            }, { Text(option.label) }, enabled = editing)
+                        }
+                        Box {
+                            OutlinedButton({ menu = true }, enabled = editing && kind != null) {
+                                Text(category.ifBlank { "选择分类" })
+                            }
+                            kind?.let { direction ->
+                                CategoryPicker(book, direction, book.suggest(title, direction),
+                                    category.ifBlank { null }, menu, { menu = false }) {
+                                    category = it ?: book.suggest(title, direction)
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(date, { date = it }, Modifier.fillMaxWidth(), enabled = editing,
+                        label = { Text("交易日期（YYYY-MM-DD）") }, singleLine = true)
+                }
                 preview?.let { rows ->
                     Text("识别到 ${rows.size} 笔")
                     rows.forEach { row -> Text("${row.date} · ${row.title} · ${row.kind.label} ${money(row.cents)}") }
@@ -491,6 +541,26 @@ private fun TextLedgerDialog(
                     }
                 }
             }) { Text(if (busy && preview == null) "识别中…" else if (preview == null) "识别" else "入账") }
+            else TextButton(enabled = editing, onClick = {
+                val fields = draft.copy(title = title, amount = amount, direction = kind, category = category, date = date)
+                val direction = kind
+                val day = receiptDate(date)
+                val value = cents(amount)
+                if (fields.missing.isNotEmpty() || day == null || value == null || direction == null) {
+                    error = "请补全或检查" + fields.missing.joinToString("、")
+                } else if (category !in book.list(direction)) {
+                    error = "请重新选择分类"
+                } else {
+                    error = ""
+                    busy = true
+                    val row = Entry(id = draft.entryId.ifBlank { pending.id }, title = title.trim(), cents = value,
+                        kind = direction, category = category, date = day)
+                    save(listOf(row)) { ok ->
+                        busy = false
+                        if (!ok) error = "保存未完成，请稍后重试。"
+                    }
+                }
+            }) { Text("确认入账") }
         },
         dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("取消") } }
     )

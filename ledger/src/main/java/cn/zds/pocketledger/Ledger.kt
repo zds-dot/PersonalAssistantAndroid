@@ -35,12 +35,17 @@ interface EntryDao {
     @Delete suspend fun delete(entry: Entry)
 }
 
-@Database(entities = [Entry::class, PendingCapture::class], version = 3)
+@Database(entities = [Entry::class, PendingCapture::class], version = 4)
 abstract class LedgerDb : RoomDatabase() {
     abstract fun entries(): EntryDao
     abstract fun captures(): CaptureDao
 
     companion object {
+        private val draftMigration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pending_captures ADD COLUMN draft TEXT")
+            }
+        }
         private val pictureMigration = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE entries ADD COLUMN captureId TEXT")
@@ -55,7 +60,7 @@ abstract class LedgerDb : RoomDatabase() {
 
         fun open(context: Context): LedgerDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, LedgerDb::class.java, "pocket-ledger.db")
-                .addMigrations(captureMigration, pictureMigration).build().also { instance = it }
+                .addMigrations(captureMigration, pictureMigration, draftMigration).build().also { instance = it }
         }
     }
 }
@@ -74,6 +79,14 @@ class LedgerViewModel(app: Application) : AndroidViewModel(app) {
     internal val captures = database.captures().observe().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     internal fun retryCapture(id: String, text: String) {
         viewModelScope.launch { CaptureProcessor.process(getApplication(), id, correctedText = text) }
+    }
+    internal fun confirmCapture(id: String, entry: Entry, finished: (Int?) -> Unit) {
+        viewModelScope.launch {
+            val result = try {
+                CaptureProcessor.confirm(getApplication(), id, entry)
+            } catch (_: android.database.SQLException) { null }
+            finished(result)
+        }
     }
     internal fun discardCapture(id: String) {
         viewModelScope.launch { CaptureProcessor.discard(getApplication(), id) }
