@@ -24,6 +24,13 @@ internal fun dragRange(anchor: Int, first: Int, last: Int, target: Int, left: In
         else -> minOf(anchor,target)..maxOf(anchor,target)
     }
 
+internal fun <T> applyDragRange(
+    ids: List<T>, original: Set<T>, range: IntRange, removing: Boolean
+): Set<T> {
+    val affected = ids.subList(range.first, range.last + 1).toSet()
+    return if (removing) original - affected else original + affected
+}
+
 @Composable
 internal fun <T> Modifier.rowSelection(
     state: ScrollableState, scopeKey: Any, ids: List<T>, selected: Set<T>,
@@ -53,12 +60,11 @@ internal fun <T> Modifier.rowSelection(
                 val row = initial.filter { it.row == start.row }.map { positions.getValue(it.key) }
                 val first = row.min()
                 val last = row.max()
-                val result = current.toMutableSet()
-                val removing = ids[anchor] in result
+                val original = current.toSet()
+                val removing = ids[anchor] in original
                 var point = held.position
                 var moved = false
-                var low = anchor + 1
-                var high = anchor - 1
+                var previousRange: IntRange? = null
                 fun paint() {
                     val visible = cells()
                     val p = Offset(point.x.coerceIn(0f, (size.width-1).coerceAtLeast(0).toFloat()),
@@ -68,13 +74,9 @@ internal fun <T> Modifier.rowSelection(
                     } ?: return
                     val line = visible.filter { it.row == hit.row }.map { positions.getValue(it.key) }
                     val range = dragRange(anchor,first,last,positions.getValue(hit.key),line.min(),line.max())
-                    if (range.first >= low && range.last <= high) return
-                    fun mark(i: Int) { if (removing) result.remove(ids[i]) else result.add(ids[i]) }
-                    for (i in range.first until low) mark(i)
-                    for (i in maxOf(high+1,low)..range.last) mark(i)
-                    low = minOf(low,range.first)
-                    high = maxOf(high,range.last)
-                    send(result.toSet())
+                    if (range == previousRange) return
+                    previousRange = range
+                    send(applyDragRange(ids, original, range, removing))
                 }
                 held.consume()
                 paint()
