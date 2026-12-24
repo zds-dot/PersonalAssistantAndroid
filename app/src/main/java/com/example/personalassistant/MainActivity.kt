@@ -2828,10 +2828,10 @@ private fun ImageIndexBadge(asset: Asset) {
         Modifier.clip(RoundedCornerShape(6.dp)).semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text("OCR", color = Color.White, style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.background(if (ocr) Color(0xFF00695C) else Color(0xFF454954)).padding(horizontal = 4.dp, vertical = 2.dp))
-        Text("API", color = Color.White, style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.background(if (api) Color(0xFF633CB0) else Color(0xFF454954)).padding(horizontal = 4.dp, vertical = 2.dp))
+        Text("O", color = Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
+            modifier = Modifier.background(if (ocr) Color(0xFF00695C) else Color(0xFF454954)).padding(horizontal = 3.dp))
+        Text("A", color = Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
+            modifier = Modifier.background(if (api) Color(0xFF633CB0) else Color(0xFF454954)).padding(horizontal = 3.dp))
     }
 }
 
@@ -2866,11 +2866,14 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
                 if (asset.category == AssetCategory.VIDEO.name) Icon(Icons.Default.PlayArrow, "播放视频", modifier = Modifier.align(Alignment.Center).size(42.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .86f), CircleShape).padding(8.dp), tint = MaterialTheme.colorScheme.primary)
-                Row(Modifier.align(Alignment.TopEnd).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.align(Alignment.TopEnd)) {
                     if (asset.category == AssetCategory.IMAGE.name) ImageIndexBadge(asset)
                     else indexStatus?.let { IndexStatusBadge(it) }
-                    if (selected || inTrash) Checkbox(checked = selected, onCheckedChange = { onLongClick() }, modifier = Modifier.padding(2.dp))
                 }
+                if (selected || inTrash) Checkbox(
+                    checked = selected, onCheckedChange = { onLongClick() },
+                    modifier = Modifier.align(Alignment.TopStart)
+                )
                 if (asset.category == AssetCategory.AUDIO.name) Text("音频", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 5.dp else 8.dp, vertical = (2 + densityLevel).dp)) {
