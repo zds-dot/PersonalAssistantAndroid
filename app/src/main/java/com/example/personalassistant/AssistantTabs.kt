@@ -28,6 +28,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -48,12 +52,20 @@ internal fun AssistantTabs(
 ) {
     val pageState = rememberSaveableStateHolder()
     val focus = LocalFocusManager.current
+    var history by rememberSaveable { mutableStateOf(emptyList<String>()) }
     fun open(tab: AssistantTab) {
         if (tab == selected) return
         focus.clearFocus()
+        history = history.filterNot { it == tab.name } + selected.name
         select(tab)
     }
-    BackHandler(selected != AssistantTab.Assistant) { open(AssistantTab.Assistant) }
+    // Register before page handlers so nested screens get the first back event.
+    BackHandler(history.isNotEmpty()) {
+        val previous = history.last()
+        history = history.dropLast(1)
+        focus.clearFocus()
+        select(AssistantTab.valueOf(previous))
+    }
     val imeShown = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Scaffold(
         modifier = Modifier.fillMaxSize().imePadding(),

@@ -59,7 +59,6 @@ private fun LedgerScreen(model: LedgerViewModel) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(true) }
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
-    BackHandler(settings) { settings = false }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf<Kind?>(null) }
     val today = LocalDate.now()
@@ -80,6 +79,17 @@ private fun LedgerScreen(model: LedgerViewModel) {
         monthNumber = value.month
         day = value.day
         selectedCategory = null
+    }
+    BackHandler(settings || selectedCategory != null || query.isNotEmpty() || filter != null) {
+        when {
+            settings -> settings = false
+            query.isNotEmpty() -> query = ""
+            selectedCategory != null -> {
+                selectedCategory = null
+                expanded = true
+            }
+            else -> filter = null
+        }
     }
     var creating by rememberSaveable { mutableStateOf(false) }
     var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -458,7 +468,11 @@ private fun TextLedgerDialog(
     var menu by remember { mutableStateOf(false) }
     val editing = !busy && !captureBusy
     AlertDialog(
-        onDismissRequest = { if (!busy) close() },
+        onDismissRequest = {
+            if (!busy) {
+                if (preview != null) preview = null else close()
+            }
+        },
         title = { Text(if (pending == null) "文字记账" else "核对账目") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -562,7 +576,11 @@ private fun TextLedgerDialog(
                 }
             }) { Text("确认入账") }
         },
-        dismissButton = { TextButton(onClick = close, enabled = !busy) { Text("取消") } }
+        dismissButton = {
+            TextButton(onClick = { if (preview != null) preview = null else close() }, enabled = !busy) {
+                Text(if (preview != null) "返回原文" else "取消")
+            }
+        }
     )
 }
 

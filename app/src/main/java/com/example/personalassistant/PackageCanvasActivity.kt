@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
+import androidx.activity.addCallback
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.ui.platform.ComposeView
@@ -101,6 +102,7 @@ class PackageCanvasActivity : ComponentActivity() {
         pendingX = state?.getFloat("x", .1f) ?: .1f
         pendingY = state?.getFloat("y", .14f) ?: .14f
         restore()
+        onBackPressedDispatcher.addCallback(this) { backOneLevel() }
         val root = FrameLayout(this)
         surface = GestureSurface()
         canvas = FrameLayout(this).apply {
@@ -115,7 +117,7 @@ class PackageCanvasActivity : ComponentActivity() {
         val toolbar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val back = tool("‹").apply {
             contentDescription = "返回"
-            setOnClickListener { finish() }
+            setOnClickListener { backOneLevel() }
         }
         toolbar.addView(back)
         toolbar.addView(View(this), LinearLayout.LayoutParams(0, dp(1), 1f))
@@ -660,6 +662,10 @@ class PackageCanvasActivity : ComponentActivity() {
             else border(Color.TRANSPARENT, if (active) secondaryAccentColor() else accentColor(), if (active) 2 else 1)
             if (active) addHandles(frame, element)
         }
+    }
+
+    private fun backOneLevel() {
+        if (selected != null) clearSelection() else finish()
     }
 
     private fun clearSelection() {

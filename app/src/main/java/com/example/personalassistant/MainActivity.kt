@@ -605,7 +605,6 @@ private fun AssistantScreen(
     var pageBackStack by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(emptyList<String>()) }
     var openedFolder by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var fileQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    var searchReturnPage by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("library") }
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<Asset>>(emptyList()) }
@@ -662,9 +661,9 @@ private fun AssistantScreen(
             voiceRecognizer = null
         }
     }
-    var showApiDialog by remember { mutableStateOf(false) }
+    var showApiDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showChannelEditor by remember { mutableStateOf(false) }
-    var showModelPicker by remember { mutableStateOf(false) }
+    var showModelPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var channelsVersion by remember { mutableStateOf(0) }
     val apiClient = remember { com.example.personalassistant.inference.CompatibleApiClient(context) }
     val connectionState by apiClient.connectionStatus.collectAsState()
@@ -683,7 +682,7 @@ private fun AssistantScreen(
     val chatListState = rememberLazyListState()
     var pendingChatJump by remember { mutableIntStateOf(-1) }
     var showChatDrawer by remember { mutableStateOf(false) }
-    var trashShowsChats by remember { mutableStateOf(false) }
+    var trashShowsChats by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var chatTrash by remember { mutableStateOf(emptyList<ChatSession>()) }
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
     var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
@@ -715,10 +714,15 @@ private fun AssistantScreen(
     var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
     var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     var renameRevision by remember { mutableIntStateOf(0) }
+    var previousSearch by remember { mutableStateOf<Pair<String, AssetCategory?>?>(null) }
     LaunchedEffect(page, fileQuery, searchCategory, renameRevision) {
-        searchResults = emptyList()
-        globalIndexSnippets = emptyMap()
-        packageSearchResults = emptyList()
+        if (page != "search") return@LaunchedEffect
+        if (previousSearch != (fileQuery to searchCategory) || fileQuery.isBlank()) {
+            previousSearch = fileQuery to searchCategory
+            searchResults = emptyList()
+            globalIndexSnippets = emptyMap()
+            packageSearchResults = emptyList()
+        }
         val query = fileQuery.trim()
         if (page == "search" && query.isNotEmpty()) {
             delay(160)
@@ -1437,13 +1441,29 @@ private fun AssistantScreen(
             } catch (e: Exception) { status = e.message ?: "回收站操作失败" }
         }
     }
+    val resultsList = rememberLazyListState()
+    var selectedMatch by androidx.compose.runtime.saveable.rememberSaveable(fileQuery, searchCategory) { mutableIntStateOf(0) }
+    val folderListState = rememberLazyGridState()
+    val libraryListState = rememberLazyListState()
     fun navigateTo(destination: String) {
         if (destination == page) return
-        pageBackStack = pageBackStack + page
+        if (destination == "search" && pageBackStack.lastOrNull() == "search") {
+            pageBackStack = pageBackStack.dropLast(1)
+        } else {
+            pageBackStack = pageBackStack + page
+        }
         page = destination
     }
     fun goBack() {
-        selectedIds = emptySet()
+        if (selectedIds.isNotEmpty()) {
+            selectedIds = emptySet()
+            return
+        }
+        if (page == "search") {
+            globalIndexSnippets = emptyMap()
+            searchResults = emptyList()
+            packageSearchResults = emptyList()
+        }
         if (pageBackStack.isNotEmpty()) {
             page = pageBackStack.last()
             pageBackStack = pageBackStack.dropLast(1)
@@ -1451,8 +1471,7 @@ private fun AssistantScreen(
         }
         page = when (page) {
             "folder" -> "browse"
-            "browse", "trash" -> "library"
-            "search" -> searchReturnPage
+            "browse" -> "library"
             "library" -> "chat"
             else -> "chat"
         }
@@ -1580,8 +1599,8 @@ private fun AssistantScreen(
                 Text("API 会将图片或视频关键帧发给当前模型。双重模式同时处理文档及支持的音频。", style = MaterialTheme.typography.bodySmall)
             } }, confirmButton = { TextButton(onClick = { indexRequest = null }) { Text("取消") } })
     }
-    androidx.activity.compose.BackHandler(enabled = page != "chat" || selectedIds.isNotEmpty()) {
-        if (selectedIds.isNotEmpty()) selectedIds = emptySet() else goBack()
+    androidx.activity.compose.BackHandler(enabled = pageBackStack.isNotEmpty() || page != "chat" || selectedIds.isNotEmpty()) {
+        goBack()
     }
 
     var trashPreviewIndex by remember { mutableIntStateOf(0) }
@@ -1777,6 +1796,9 @@ private fun AssistantScreen(
                     .padding(horizontal = if (redTheme) 8.dp else 0.dp, vertical = if (redTheme) 3.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (pageBackStack.lastOrNull() == "search") {
+                    IconButton(onClick = ::goBack) { Text("‹", Modifier.semantics { contentDescription = "返回搜索结果" }, style = MaterialTheme.typography.headlineMedium) }
+                }
                 ChatIconHint("查看聊天记录或新建对话") {
                     IconButton(onClick = { showChatDrawer = true }) { Icon(Icons.Default.Menu, "聊天记录与新对话", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface) }
                 }
@@ -1786,9 +1808,12 @@ private fun AssistantScreen(
                 ThemeStyleSwitch(redTheme, onThemeChange)
                 ChatIconHint("统一搜索聊天记录、资源库和回收站") {
                     IconButton(onClick = {
-                        fileQuery = ""
-                        searchCategory = null
-                        searchReturnPage = "chat"
+                        if (pageBackStack.lastOrNull() != "search") {
+                            fileQuery = ""
+                            searchCategory = null
+                            selectedMatch = 0
+                            scope.launch { resultsList.scrollToItem(0) }
+                        }
                         navigateTo("search")
                     }) {
                         Icon(Icons.Default.Search, "搜索聊天记录、资源库和回收站", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2090,8 +2115,6 @@ private fun AssistantScreen(
                     }
                 }
                 val resultCount = matchRows.size
-                val resultsList = rememberLazyListState()
-                var selectedMatch by remember(fileQuery, searchCategory) { mutableIntStateOf(0) }
                 val currentMatch = selectedMatch.coerceIn(0, (resultCount - 1).coerceAtLeast(0))
                 fun moveMatch(step: Int) {
                     if (resultCount == 0) return
@@ -2126,8 +2149,7 @@ private fun AssistantScreen(
                                     if (sending && session.id != activeSessionId) return@clickable
                                     if (session.id != activeSessionId) selectChatSession(session)
                                     pendingChatJump = index
-                                    pageBackStack = emptyList()
-                                    page = "chat"
+                                    navigateTo("chat")
                                 }
                             )
                         }
@@ -2231,6 +2253,7 @@ private fun AssistantScreen(
                 }
                 TextButton(onClick = { requestSharedScan() }, enabled = !scanning) { Text("扫描共享存储文档") }
                 LazyColumn(
+                    state = libraryListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 12.dp)
@@ -2241,7 +2264,7 @@ private fun AssistantScreen(
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; scope.launch { folderListState.scrollToItem(0) }; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
                             LibraryCategoryRow(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, category?.label() ?: "全部资源")
                         }
                     }
@@ -2262,6 +2285,7 @@ private fun AssistantScreen(
             if (page == "browse" && folders.isNotEmpty()) {
                 LazyVerticalGrid(
                     columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(230.dp),
+                    state = folderListState,
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2404,13 +2428,126 @@ private fun AssistantScreen(
             }
         }
     }
+    if (showModelPicker) Dialog(
+        onDismissRequest = { showModelPicker = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        val configuredChannels = remember(channelsVersion) { apiClient.channels() }
+        val chosenChannel = configuredChannels.firstOrNull { it.id == apiClient.activeChannel()?.id }
+        val channelId = chosenChannel?.id
+        var refresh by remember { mutableIntStateOf(0) }
+        var availableModels by remember(channelId) { mutableStateOf<List<String>>(emptyList()) }
+        var loadingModels by remember(channelId) { mutableStateOf(false) }
+        var pickerStatus by remember(channelId) { mutableStateOf("") }
+        val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
+        LaunchedEffect(channelId, refresh) {
+            val channel = chosenChannel ?: return@LaunchedEffect
+            loadingModels = true
+            pickerStatus = ""
+            try {
+                availableModels = apiClient.fetchModelCatalog(channel).map { it.id }
+                if (availableModels.isEmpty()) pickerStatus = "接口未返回模型列表，已显示当前模型。"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                pickerStatus = e.message ?: "获取模型失败，可点刷新重试。"
+            } finally {
+                loadingModels = false
+            }
+        }
+        AppVisualTheme(redTheme) {
+        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showApiDialog = true }) { Text("管理渠道") }
+                    TextButton(onClick = { showModelPicker = false }) { Text("完成") }
+                }
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                    if (configuredChannels.isEmpty()) {
+                        Text("请先在「管理渠道」里添加 API。", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Text("API 渠道 · ${configuredChannels.size}", style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                        CompactApiGrid(configuredChannels, 184) { channel, cell ->
+                            val id = channel.id
+                            CompactApiChoice(channel.name, channel.protocol.label, id == channelId, cell) {
+                                if (id != channelId) {
+                                    apiClient.selectChannel(id)
+                                    channelsVersion++
+                                }
+                            }
+                        }
+                        if (chosenChannel != null) {
+                            val models = remember(chosenChannel.model, availableModels) {
+                                (listOf(chosenChannel.model) + availableModels).distinct()
+                            }
+                            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("模型 · ${models.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                TextButton(enabled = !loadingModels, onClick = { refresh++ }) {
+                                    Text(if (loadingModels) "获取中…" else "刷新模型")
+                                }
+                            }
+                            CompactApiGrid(models, 230) { model, cell ->
+                                CompactApiChoice(model, null, model == chosenChannel.model, cell) {
+                                    if (model != chosenChannel.model) {
+                                        apiClient.updateChannelModel(chosenChannel.id, model)
+                                        channelsVersion++
+                                    }
+                                }
+                            }
+                            if (pickerStatus.isNotBlank()) Text(pickerStatus, Modifier.padding(top = 6.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (reasoningOptions.isNotEmpty()) {
+                        val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
+                            ?: reasoningOptions.firstOrNull { it.depth > 0 }
+                            ?: reasoningOptions.firstOrNull()
+                        Text("思考深度", modifier = Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
+                            reasoningOptions.forEach { option ->
+                                Surface(
+                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).clickable { reasoningDepth = option.depth },
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = if (selectedReasoningOption?.depth == option.depth) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                ) { Box(contentAlignment = Alignment.Center) { Text(option.label, fontWeight = if (selectedReasoningOption?.depth == option.depth) FontWeight.SemiBold else FontWeight.Normal) } }
+                            }
+                        }
+                    }
+                    Text("回复长度", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    var customLength by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(responseBudget > 0) }
+                    var digits by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (responseBudget > 0) responseBudget.toString() else "") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Surface(Modifier.weight(1f).heightIn(min = 50.dp).clip(RoundedCornerShape(26.dp)).clickable {
+                            customLength = !customLength
+                            responseBudget = if (customLength) digits.toIntOrNull() ?: 0 else 0
+                        }, color = if (!customLength) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
+                            Box(contentAlignment = Alignment.Center) { Text("默认", fontWeight = FontWeight.SemiBold) }
+                        }
+                        OutlinedTextField(value = if (customLength) digits else "", enabled = customLength,
+                            onValueChange = { value ->
+                                if (value.isEmpty() || (value.all { it in '0'..'9' } && (value.toIntOrNull() ?: 0) > 0)) {
+                                    digits = value
+                                    responseBudget = value.toIntOrNull() ?: 0
+                                }
+                            }, modifier = Modifier.weight(2.5f), singleLine = true, shape = RoundedCornerShape(24.dp),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                            placeholder = { Text(if (customLength) "输入字数上限" else "跟随模型") }, trailingIcon = { Text("字") })
+                    }
+                    if (customLength && digits.isEmpty()) Text("未填写时使用默认长度", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        }
+    }
     if (showApiDialog) Dialog(
         onDismissRequest = { showApiDialog = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         AppVisualTheme(redTheme) {
             Surface(
-                Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
+                Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2479,7 +2616,7 @@ private fun AssistantScreen(
         var showManualModelDialog by remember { mutableStateOf(false) }
         var manualModelId by remember { mutableStateOf("") }
         AppVisualTheme(redTheme) {
-        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.titleLarge)
@@ -2610,124 +2747,6 @@ private fun AssistantScreen(
             dismissButton = { TextButton(onClick = { showManualModelDialog = false }) { Text("取消") } },
         )
     }
-    if (showModelPicker) Dialog(
-        onDismissRequest = { showModelPicker = false },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        val configuredChannels = remember(channelsVersion) { apiClient.channels() }
-        val chosenChannel = configuredChannels.firstOrNull { it.id == apiClient.activeChannel()?.id }
-        val channelId = chosenChannel?.id
-        var refresh by remember { mutableIntStateOf(0) }
-        var availableModels by remember(channelId) { mutableStateOf<List<String>>(emptyList()) }
-        var loadingModels by remember(channelId) { mutableStateOf(false) }
-        var pickerStatus by remember(channelId) { mutableStateOf("") }
-        val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
-        LaunchedEffect(channelId, refresh) {
-            val channel = chosenChannel ?: return@LaunchedEffect
-            loadingModels = true
-            pickerStatus = ""
-            try {
-                availableModels = apiClient.fetchModelCatalog(channel).map { it.id }
-                if (availableModels.isEmpty()) pickerStatus = "接口未返回模型列表，已显示当前模型。"
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                pickerStatus = e.message ?: "获取模型失败，可点刷新重试。"
-            } finally {
-                loadingModels = false
-            }
-        }
-        AppVisualTheme(redTheme) {
-        Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    TextButton(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
-                    TextButton(onClick = { showModelPicker = false }) { Text("完成") }
-                }
-                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
-                    if (configuredChannels.isEmpty()) {
-                        Text("请先在「管理渠道」里添加 API。", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Text("API 渠道 · ${configuredChannels.size}", style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.padding(vertical = 8.dp))
-                        CompactApiGrid(configuredChannels, 184) { channel, cell ->
-                            val id = channel.id
-                            CompactApiChoice(channel.name, channel.protocol.label, id == channelId, cell) {
-                                if (id != channelId) {
-                                    apiClient.selectChannel(id)
-                                    channelsVersion++
-                                }
-                            }
-                        }
-                        if (chosenChannel != null) {
-                            val models = remember(chosenChannel.model, availableModels) {
-                                (listOf(chosenChannel.model) + availableModels).distinct()
-                            }
-                            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("模型 · ${models.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                TextButton(enabled = !loadingModels, onClick = { refresh++ }) {
-                                    Text(if (loadingModels) "获取中…" else "刷新模型")
-                                }
-                            }
-                            CompactApiGrid(models, 230) { model, cell ->
-                                CompactApiChoice(model, null, model == chosenChannel.model, cell) {
-                                    if (model != chosenChannel.model) {
-                                        apiClient.updateChannelModel(chosenChannel.id, model)
-                                        channelsVersion++
-                                    }
-                                }
-                            }
-                            if (pickerStatus.isNotBlank()) Text(pickerStatus, Modifier.padding(top = 6.dp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    if (reasoningOptions.isNotEmpty()) {
-                        val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
-                            ?: reasoningOptions.firstOrNull { it.depth > 0 }
-                            ?: reasoningOptions.firstOrNull()
-                        Text("思考深度", modifier = Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
-                            reasoningOptions.forEach { option ->
-                                Surface(
-                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(24.dp)).clickable { reasoningDepth = option.depth },
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = if (selectedReasoningOption?.depth == option.depth) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                ) { Box(contentAlignment = Alignment.Center) { Text(option.label, fontWeight = if (selectedReasoningOption?.depth == option.depth) FontWeight.SemiBold else FontWeight.Normal) } }
-                            }
-                        }
-                    }
-                    Text("回复长度", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    var customLength by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(responseBudget > 0) }
-                    var digits by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (responseBudget > 0) responseBudget.toString() else "") }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Surface(Modifier.weight(1f).heightIn(min = 50.dp).clip(RoundedCornerShape(26.dp)).clickable {
-                            customLength = !customLength
-                            responseBudget = if (customLength) digits.toIntOrNull() ?: 0 else 0
-                        }, color = if (!customLength) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
-                            Box(contentAlignment = Alignment.Center) { Text("默认", fontWeight = FontWeight.SemiBold) }
-                        }
-                        OutlinedTextField(value = if (customLength) digits else "", enabled = customLength,
-                            onValueChange = { value ->
-                                if (value.isEmpty() || (value.all { it in '0'..'9' } && (value.toIntOrNull() ?: 0) > 0)) {
-                                    digits = value
-                                    responseBudget = value.toIntOrNull() ?: 0
-                                }
-                            }, modifier = Modifier.weight(2.5f), singleLine = true, shape = RoundedCornerShape(24.dp),
-                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                            placeholder = { Text(if (customLength) "输入字数上限" else "跟随模型") }, trailingIcon = { Text("字") })
-                    }
-                    if (customLength && digits.isEmpty()) Text("未填写时使用默认长度", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        }
-    }
-    editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text(if (asset.inTrash) "回收站别名与备注（不改原文件）" else "重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
-        try { repository.renameAsset(asset, editName); repository.updateDetails(asset.id, editName, editNote); renameRevision++; status = "文件名与备注已保存"; editAsset = null }
-        catch (e: AssetRepository.RenameNeedsConsent) { pendingRename = asset.copy(note = editNote) to editName; editAsset = null; renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build()) }
-        catch (e: Exception) { status = e.message ?: "无法重命名文件" }
-    } }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editAsset = null }) { Text("取消") } }) }
     previewAsset?.let { asset ->
         AssetCollectionViewer(
             assets = previewCandidates.ifEmpty { listOf(asset) },
@@ -2738,8 +2757,6 @@ private fun AssistantScreen(
                 editAsset = selectedAsset
                 editName = selectedAsset.userLabel ?: selectedAsset.displayName
                 editNote = selectedAsset.note
-                previewAsset = null
-                previewCandidates = emptyList()
             },
             onOpen = { selectedAsset ->
                 try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(selectedAsset.uri), selectedAsset.mimeType).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
@@ -2749,6 +2766,11 @@ private fun AssistantScreen(
             onEditText = { selectedAsset -> editingTxtAsset = selectedAsset },
         )
     }
+    editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text(if (asset.inTrash) "回收站别名与备注（不改原文件）" else "重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
+        try { repository.renameAsset(asset, editName); repository.updateDetails(asset.id, editName, editNote); renameRevision++; status = "文件名与备注已保存"; editAsset = null }
+        catch (e: AssetRepository.RenameNeedsConsent) { pendingRename = asset.copy(note = editNote) to editName; editAsset = null; renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build()) }
+        catch (e: Exception) { status = e.message ?: "无法重命名文件" }
+    } }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editAsset = null }) { Text("取消") } }) }
     if (chooseMove) {
         val chosen = visibleFiles.filter { it.id in selectedIds }
         val category = chosen.map { it.category }.distinct().singleOrNull()
