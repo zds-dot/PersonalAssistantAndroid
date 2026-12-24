@@ -680,7 +680,7 @@ private fun AssistantScreen(
     val chatListState = rememberLazyListState()
     var pendingChatJump by remember { mutableIntStateOf(-1) }
     var showChatDrawer by remember { mutableStateOf(false) }
-    var showChatTrash by remember { mutableStateOf(false) }
+    var trashShowsChats by remember { mutableStateOf(false) }
     var chatTrash by remember { mutableStateOf(emptyList<ChatSession>()) }
     var pendingDeleteSession by remember { mutableStateOf<ChatSession?>(null) }
     var reasoningDepth by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(modelParameterPrefs.getInt("api_depth", 0).coerceIn(0, 3)) }
@@ -1609,7 +1609,6 @@ private fun AssistantScreen(
                             Text("开启新对话")
                         }
                         HorizontalDivider()
-                        TextButton(onClick = { chatTrash = restoreChatSessions(context, true); showChatTrash = true }) { Text("聊天回收站") }
                         if (sessions.isEmpty()) {
                             Text("还没有聊天记录", modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
@@ -1661,41 +1660,11 @@ private fun AssistantScreen(
             }
         }
     }
-    if (showChatTrash) AlertDialog(
-        onDismissRequest = { showChatTrash = false },
-        title = { Text("聊天回收站 · 保留 30 天") },
-        text = {
-            if (chatTrash.isEmpty()) Text("回收站是空的")
-            else LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                items(chatTrash, key = { it.id }) { session ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(session.title, Modifier.weight(1f), maxLines = 2)
-                        TextButton(enabled = !sending, onClick = {
-                            synchronized(chatTrashLock) {
-                                val prefs = context.getSharedPreferences("assistant_chat", 0)
-                                if (restoreChatSessions(context, true).any { it.id == session.id }) {
-                                    val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
-                                    val retained = JSONArray((0 until trash.length()).map(trash::getJSONObject)
-                                        .filterNot { it.optString("id") == session.id })
-                                    val restored = snapshotActiveSession().filterNot { it.id == session.id } + session
-                                    prefs.edit().putString("sessions", encodeChatSessions(restored))
-                                        .putString("trash_sessions", retained.toString()).apply()
-                                    sessions = restored
-                                }
-                            }
-                            chatTrash = restoreChatSessions(context, true)
-                        }) { Text("恢复") }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { showChatTrash = false }) { Text("关闭") } },
-    )
     pendingDeleteSession?.let { session ->
         AlertDialog(
             onDismissRequest = { pendingDeleteSession = null },
             title = { Text("删除聊天？") },
-            text = { Text("删除后可在聊天回收站恢复，保留 30 天。") },
+            text = { Text("删除后可在回收站恢复，保留 30 天。") },
             confirmButton = { TextButton(onClick = { deleteChatSession(session) }) { Text("删除", color = MaterialTheme.colorScheme.error) } },
             dismissButton = { TextButton(onClick = { pendingDeleteSession = null }) { Text("取消") } },
         )
@@ -1771,6 +1740,16 @@ private fun AssistantScreen(
                         navigateTo("search")
                     }) {
                         Icon(Icons.Default.Search, "搜索聊天记录、资源库和回收站", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                ChatIconHint("打开回收站") {
+                    IconButton(onClick = {
+                        selectedIds = emptySet()
+                        trashShowsChats = false
+                        chatTrash = restoreChatSessions(context, true)
+                        navigateTo("trash")
+                    }) {
+                        Icon(Icons.Default.Delete, "打开回收站", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 ChatIconHint("打开资源库") {
@@ -1916,11 +1895,17 @@ private fun AssistantScreen(
                 Column(Modifier.weight(1f)) {
                     Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" },
                         color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
-                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount} 项 · 保留 30 天" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
+                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount + chatTrash.size} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
                         color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (page == "browse" || page == "folder" || showTrash) {
+            if (showTrash) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !trashShowsChats, onClick = { trashShowsChats = false }, label = { Text("资源 · $trashCount") })
+                    FilterChip(selected = trashShowsChats, onClick = { selectedIds = emptySet(); trashShowsChats = true }, label = { Text("聊天 · ${chatTrash.size}") })
+                }
+            }
+            if (page == "browse" || page == "folder" || (showTrash && !trashShowsChats)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (!showTrash) {
                     Box {
@@ -1958,7 +1943,31 @@ private fun AssistantScreen(
                         }
                     }
                 }
-            if (page == "search") {
+            if (showTrash && trashShowsChats) {
+            if (chatTrash.isEmpty()) Text("没有已删除的聊天")
+            else LazyColumn(Modifier.weight(1f)) {
+                items(chatTrash, key = { it.id }) { session ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(session.title, Modifier.weight(1f), maxLines = 2)
+                        TextButton(enabled = !sending, onClick = {
+                            synchronized(chatTrashLock) {
+                                val prefs = context.getSharedPreferences("assistant_chat", 0)
+                                if (restoreChatSessions(context, true).any { it.id == session.id }) {
+                                    val trash = JSONArray(prefs.getString("trash_sessions", "[]"))
+                                    val retained = JSONArray((0 until trash.length()).map(trash::getJSONObject)
+                                        .filterNot { it.optString("id") == session.id })
+                                    val restored = snapshotActiveSession().filterNot { it.id == session.id } + session
+                                    prefs.edit().putString("sessions", encodeChatSessions(restored))
+                                        .putString("trash_sessions", retained.toString()).apply()
+                                    sessions = restored
+                                }
+                            }
+                            chatTrash = restoreChatSessions(context, true)
+                        }) { Text("恢复") }
+                    }
+                }
+            }
+            } else if (page == "search") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
@@ -2083,7 +2092,6 @@ private fun AssistantScreen(
             } else if (page == "library") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
-                    IconButton(onClick = { navigateTo("trash") }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { indexRequest = emptySet() }, enabled = !scanning) {
                         Text("全部索引")
