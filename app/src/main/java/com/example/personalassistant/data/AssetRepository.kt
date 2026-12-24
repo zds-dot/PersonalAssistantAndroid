@@ -406,7 +406,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             other.forEach { semanticDao.deleteChunksFor(it.id) }
             other.map(Asset::id).chunked(500).forEach { dao.deleteAssets(it) }
         }
+        onProgress(MediaScanProgress(scanned, total, "正在扫描小米相册回收站"))
         syncVisibleGalleryTrash()
+        onProgress(MediaScanProgress(scanned, total, "正在同步果仁相册回收站清单"))
         importPipSnapshot()
         enqueueTrashIndexes()
         scanned
@@ -485,6 +487,13 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
 
     // ADB can enumerate the gallery's private external folder. Only import metadata,
     // never open a private path or send a restore/delete request to another gallery.
+    suspend fun galleryTrashScanSummary(): String {
+        val xiaomi = dao.countSharedGalleryTrash()
+        val count = context.getSharedPreferences("gallery_trash_scan", 0).getInt("pipCount", -1)
+        val pip = if (count >= 0) "果仁清单 $count 项（通过电脑刷新）" else "果仁清单待通过电脑同步"
+        return "小米回收站已收录 $xiaomi 项 · $pip"
+    }
+
     private suspend fun importPipSnapshot() {
         val snapshot = java.io.File(context.noBackupFilesDir, "pip-bin.json")
         if (!snapshot.isFile) return
@@ -513,6 +522,8 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
                 sizeBytes = size, modifiedAt = item.getLong(2) * 1000L, sourceFolder = folder,
                 source = "media-missing", inTrash = true, trashedAt = snapshot.lastModified()))
         }
+        context.getSharedPreferences("gallery_trash_scan", 0).edit()
+            .putInt("pipCount", rows.length()).apply()
         snapshot.delete()
     }
 

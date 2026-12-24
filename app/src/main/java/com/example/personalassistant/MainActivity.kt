@@ -1148,8 +1148,9 @@ private fun AssistantScreen(
                     repository.indexPendingTextAssets()
                 }
                 ImageIndexScheduler.enqueue(context)
-                status = if (sharedScanned) "全类型扫描完成：媒体 $n 项，共享文件新增 $sharedAdded 项；文本和 PDF 提取已开始"
-                    else "媒体扫描完成 $n 项；共享文档尚未扫描，请先开启共享存储访问"
+                val trashSummary = repository.galleryTrashScanSummary()
+                status = if (sharedScanned) "扫描完成 · 媒体 $n 项 · 新增共享文件 $sharedAdded 项 · $trashSummary"
+                    else "媒体扫描完成 $n 项 · $trashSummary · 共享文档待授权"
             } catch (e: Exception) {
                 status = e.message ?: "媒体扫描失败"
             } finally {
