@@ -637,6 +637,7 @@ private fun AssistantScreen(
     var batchIndexDone by remember { mutableIntStateOf(0) }
     var batchIndexMessage by remember { mutableStateOf("") }
     var batchIndexTextActive by remember { mutableStateOf(false) }
+    var batchIndexTracksOcr by remember { mutableStateOf(false) }
     var batchIndexTracksVisual by remember { mutableStateOf(false) }
     var batchIndexTracksAudio by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
@@ -818,7 +819,10 @@ private fun AssistantScreen(
     val trashCount by remember(repository, showTrash) {
         if (showTrash) repository.observeTrashCount() else kotlinx.coroutines.flow.flowOf(0)
     }.collectAsState(initial = 0)
-    val indexProgress by remember(repository) { repository.assetDao.observeIndexProgress() }
+    val indexPrefs = remember { context.getSharedPreferences("index_scope", 0) }
+    var indexMode by remember { mutableStateOf(indexPrefs.getString("last", "both") ?: "both") }
+    var indexRequest by remember { mutableStateOf<Set<Long>?>(null) }
+    val indexProgress by remember(repository, indexMode) { repository.assetDao.observeIndexProgress(indexMode) }
         .collectAsState(initial = IndexProgress())
     val allIndexActive = imageOcrActive || visionIndexActive || audioIndexActive || textIndexActive
     LaunchedEffect(showIndexProgress) {
@@ -849,7 +853,7 @@ private fun AssistantScreen(
             val done = current.sumOf { asset ->
                 val indexed = { at: Long? -> at != null && at >= asset.modifiedAt }
                 when (asset.category) {
-                    AssetCategory.IMAGE.name -> (if (indexed(asset.lastIndexedAt)) 1 else 0) +
+                    AssetCategory.IMAGE.name -> (if (batchIndexTracksOcr && indexed(asset.lastIndexedAt)) 1 else 0) +
                         (if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0)
                     AssetCategory.VIDEO.name -> if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0
                     AssetCategory.AUDIO.name -> if (batchIndexTracksAudio && indexed(asset.lastIndexedAt)) 1 else 0
@@ -1449,21 +1453,22 @@ private fun AssistantScreen(
         }
     }
     /** Queues content indexing for selected supported media and documents. */
-    fun startBatchIndex(ids: Set<Long>) {
-        val chosen = visibleFiles.filter { it.id in ids }
-        if (chosen.isEmpty()) return
+    fun startBatchIndex(ids: Set<Long>, mode: String) {
+        val chosen = visibleFiles.filter { it.id in ids && it.source != "media-missing" && (mode == "both" || it.category == "IMAGE" || (mode == "api" && it.category == "VIDEO")) }
+        if (chosen.isEmpty()) { scope.launch { snackbarHostState.showSnackbar("所选资源没有适用此模式的可读文件") }; return }
         val images = chosen.filter { it.category == AssetCategory.IMAGE.name }
         val videos = chosen.filter { it.category == AssetCategory.VIDEO.name }
         val visualMedia = images + videos
         val audioFiles = chosen.filter { it.category == AssetCategory.AUDIO.name }
         val textDocs = chosen.filter { it.category in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) }
         val unsupported = chosen.filter { it.category == AssetCategory.OTHER.name }
-        val imageChannelForBatch = apiClient.activeImageChannel()
+        val imageChannelForBatch = apiClient.activeImageChannel()?.takeIf { mode != "ocr" }
+        batchIndexTracksOcr = mode != "api"
         val audioChannelForBatch = apiClient.activeAudioChannel()
         batchIndexIds = chosen.map { it.id }
         batchIndexTracksVisual = imageChannelForBatch != null
         batchIndexTracksAudio = audioChannelForBatch != null
-        batchIndexTotal = (if (imageChannelForBatch != null) images.size else 0) + (if (imageChannelForBatch != null) visualMedia.size else 0) +
+        batchIndexTotal = (if (mode != "api") images.size else 0) + (if (imageChannelForBatch != null) visualMedia.size else 0) +
             (if (audioChannelForBatch != null) audioFiles.size else 0) + textDocs.size
         batchIndexDone = 0
         batchIndexTextActive = textDocs.isNotEmpty()
@@ -1476,17 +1481,16 @@ private fun AssistantScreen(
                 val mediaIds = visualMedia.map { it.id }
                 val imageIds = images.map { it.id }
                 val imageChannel = imageChannelForBatch
-                val canDescribe = imageChannel != null
                 scope.launch {
-                    if (canDescribe && imageIds.isNotEmpty()) repository.assetDao.resetImageOcrIndexes(imageIds)
-                    if (canDescribe) repository.assetDao.resetImageVisualIndexes(mediaIds)
-                    mediaIds.forEach { repository.semanticDao.deleteChunksFor(it) }
-                    if (canDescribe && imageIds.isNotEmpty()) ImageOcrWorker.enqueue(context, assetIds = imageIds)
-                    if (imageChannel != null) VisionImageIndexWorker.enqueue(context, mediaIds, imageChannel.id)
-                    snackbarHostState.showSnackbar(
-                        if (canDescribe) "已开始重建 ${images.size} 张图片和 ${videos.size} 个视频的画面索引；图片另做 OCR"
-                        else "当前聊天模型没有可用图片输入能力，保留已有图片和视频索引"
-                    )
+                    if (mode != "api" && imageIds.isNotEmpty()) {
+                        repository.assetDao.resetImageOcrIndexes(imageIds)
+                        ImageOcrWorker.enqueue(context, assetIds = imageIds)
+                    }
+                    if (imageChannel != null) {
+                        repository.assetDao.resetImageVisualIndexes(mediaIds)
+                        VisionImageIndexWorker.enqueue(context, mediaIds, imageChannel.id)
+                    }
+                    snackbarHostState.showSnackbar("已提交 ${batchIndexTotal} 项索引任务")
                 }
             }
         }
@@ -1514,12 +1518,14 @@ private fun AssistantScreen(
         if (notes.isNotEmpty()) scope.launch { snackbarHostState.showSnackbar(notes.joinToString("；")) }
     }
     fun startAllContentIndex() {
+        indexPrefs.edit().putString("auto", indexMode).apply()
         val imageChannel = apiClient.activeImageChannel()
         val audioChannel = apiClient.activeAudioChannel()
         showIndexProgress = true
         allIndexPaused = false
-        if (imageChannel != null) ImageOcrWorker.enqueueAllPending(context)
-        imageChannel?.let { VisionImageIndexWorker.enqueueAllPending(context, it.id) }
+        if (indexMode != "api") ImageOcrWorker.enqueueAllPending(context)
+        if (indexMode != "ocr") imageChannel?.let { VisionImageIndexWorker.enqueueAllPending(context, it.id) }
+        if (indexMode != "both") return
         audioChannel?.let { AudioTranscriptionIndexWorker.enqueueAllPending(context, it.id) }
         textIndexJob?.cancel()
         textIndexActive = true
@@ -1539,6 +1545,7 @@ private fun AssistantScreen(
         }
     }
     fun pauseAllContentIndex() {
+        indexPrefs.edit().remove("auto").apply()
         allIndexPaused = true
         WorkManager.getInstance(context).cancelUniqueWork(ImageOcrWorker.UNIQUE_WORK)
         WorkManager.getInstance(context).cancelUniqueWork(VisionImageIndexWorker.UNIQUE_WORK)
@@ -1546,6 +1553,29 @@ private fun AssistantScreen(
         textIndexJob?.cancel()
         textIndexJob = null
         textIndexActive = false
+    }
+    indexRequest?.let { ids ->
+        AlertDialog(onDismissRequest = { indexRequest = null },
+            title = { Text(if (ids.isEmpty()) "全部索引" else "索引所选资源") },
+            text = { Column {
+                Text(if (ids.isEmpty()) "含回收站可读资源，仅补建缺失或过期的索引。" else "仅重建选中的索引，保留另一种结果。")
+                listOf("ocr" to "仅 OCR · 本机提取图片文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
+                    TextButton(onClick = {
+                        indexRequest = null
+                        if (mode != "ocr" && apiClient.activeImageChannel() == null) {
+                            scope.launch { snackbarHostState.showSnackbar("请先选择支持图片的 API 模型") }
+                        } else {
+                            pauseAllContentIndex()
+                            if (ids.isEmpty()) {
+                                indexMode = mode
+                                indexPrefs.edit().putString("last", mode).apply()
+                                startAllContentIndex()
+                            } else startBatchIndex(ids, mode)
+                        }
+                    }) { Text(label) }
+                }
+                Text("API 会将图片或视频关键帧发给当前模型。双重模式同时处理文档及支持的音频。", style = MaterialTheme.typography.bodySmall)
+            } }, confirmButton = { TextButton(onClick = { indexRequest = null }) { Text("取消") } })
     }
     androidx.activity.compose.BackHandler(enabled = page != "chat" || selectedIds.isNotEmpty()) {
         if (selectedIds.isNotEmpty()) selectedIds = emptySet() else goBack()
@@ -2054,7 +2084,7 @@ private fun AssistantScreen(
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
                     IconButton(onClick = { navigateTo("trash") }) { Icon(Icons.Default.Delete, "回收站") }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = ::startAllContentIndex, enabled = !scanning) {
+                    TextButton(onClick = { indexRequest = emptySet() }, enabled = !scanning) {
                         Text("全部索引")
                     }
                     TextButton(onClick = { scan() }, enabled = !scanning) {
@@ -2080,17 +2110,17 @@ private fun AssistantScreen(
                     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("索引进度", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                Text(when (indexMode) { "ocr" -> "本机 OCR 进度"; "api" -> "API 画面识别进度"; else -> "双重索引进度" }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                                 Text("${indexProgress.percent}%")
                             }
                             CyberProgressIndicator(indexProgress.percent / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
-                            Text("已完成 ${indexProgress.complete} / ${indexProgress.total} 项 · 半索引 ${indexProgress.partial} 项；新增内容会自动计入。图片需 OCR 和 AI 描述，视频需关键帧描述，音频需模型支持转写，文本需成功提取。",
+                            Text("已完成 ${indexProgress.complete} / ${indexProgress.total} 项 · 半索引 ${indexProgress.partial} 项；新增内容会自动计入。含回收站可读资源。",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 5.dp))
                             Text("支持范围内的完成率：${indexProgress.complete}/${indexProgress.total}；未接入的格式 ${indexProgress.unsupported} 项。媒体描述和音频转写使用聊天页当前模型，文件会发送给当前 API 服务处理；不支持的格式不会计作完成。", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
                             if (allIndexActive || allIndexPaused || indexProgress.percent < 100) {
                                 TextButton(
-                                    onClick = { if (allIndexActive) pauseAllContentIndex() else startAllContentIndex() },
+                                    onClick = { if (allIndexActive) pauseAllContentIndex() else indexRequest = emptySet() },
                                     modifier = Modifier.align(Alignment.End)
                                 ) { Text(if (allIndexActive) "暂停" else if (allIndexPaused) "继续" else "继续索引") }
                             }
@@ -2233,7 +2263,7 @@ private fun AssistantScreen(
             }
             if (selectedIds.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                if (!showTrash) TextButton(onClick = { startBatchIndex(selectedIds) }) { Text("索引") }
+                TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
                 val singleSelectedImage = if (selectedIds.size == 1) {
                     visibleFiles.firstOrNull { it.id == selectedIds.single() && it.category == AssetCategory.IMAGE.name }
                 } else null

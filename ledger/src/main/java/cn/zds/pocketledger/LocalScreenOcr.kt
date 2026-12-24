@@ -28,7 +28,7 @@ private fun readingOrder(text: Text): String {
     return rows.joinToString("\n") { row -> row.sortedBy(Span::left).joinToString(" ", transform = Span::text) }
 }
 
-internal suspend fun readLocalScreen(bitmap: Bitmap): String = suspendCoroutine { continuation ->
+suspend fun readLocalScreen(bitmap: Bitmap): String = suspendCoroutine { continuation ->
     val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     try {
         recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener { result ->

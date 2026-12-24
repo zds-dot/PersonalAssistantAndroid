@@ -40,7 +40,7 @@ class ImageTextRecognizer(context: Context) {
     }
 
     /** Decode with a sample size that keeps the long edge <= maxDimension, to bound memory on 7000+ images. */
-    private fun decodeDownscaled(context: Context, uri: Uri, maxDimension: Int): Bitmap? {
+    internal fun decodeDownscaled(context: Context, uri: Uri, maxDimension: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val w = bounds.outWidth; val h = bounds.outHeight

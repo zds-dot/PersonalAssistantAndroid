@@ -14,14 +14,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Reads image text through the selected API after the user starts image indexing.
+ * Reads image text locally after the user starts image indexing.
  * Runs in bounded batches so memory/heat stay controlled; can be chained by re-enqueue.
  */
 class ImageOcrWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!inputData.getBoolean(KEY_API_REQUEST, false)) return@withContext Result.success()
-        if (com.example.personalassistant.inference.CompatibleApiClient(applicationContext).activeImageChannel() == null)
-            return@withContext Result.failure()
         val database = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
             .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
             .build()
@@ -31,24 +29,31 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
             val selectedIds = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
             val allPending = inputData.getBoolean(KEY_ALL_PENDING, false)
             val deadline = System.currentTimeMillis() + TIME_BUDGET_MS
+            val failed = mutableSetOf<Long>()
             var recognized = 0
             var withText = 0
             // Keep pulling batches within this run; don't rely on WorkManager re-enqueue chaining.
             while (!isStopped && System.currentTimeMillis() < deadline) {
                 val pending = when {
-                    allPending -> dao.getPendingImageIndexes(DEFAULT_BATCH)
-                    selectedIds.isEmpty() -> dao.imagesNeedingOcr(DEFAULT_BATCH)
-                    else -> dao.imagesNeedingOcrByIds(selectedIds, DEFAULT_BATCH)
-                }
+                    allPending -> dao.getPendingImageIndexes(DEFAULT_BATCH + failed.size)
+                    selectedIds.isEmpty() -> dao.imagesNeedingOcr(DEFAULT_BATCH + failed.size)
+                    else -> dao.imagesNeedingOcrByIds(selectedIds, DEFAULT_BATCH + failed.size)
+                }.filterNot { it.id in failed }
                 if (pending.isEmpty()) break
                 for (asset in pending) {
                     if (isStopped || System.currentTimeMillis() >= deadline) break
-                    val ocr = recognizer.recognize(applicationContext, asset.uri)
-                    val description = when {
-                        ocr.isNotBlank() -> { withText++; ocr }
-                        else -> fallbackFromFolder(asset) // photo with no text: use Chinese folder name
+                    val description = try {
+                        val bitmap = recognizer.decodeDownscaled(applicationContext, android.net.Uri.parse(asset.uri), 2048)
+                            ?: throw java.io.IOException("图片无法解码")
+                        try { cn.zds.pocketledger.readLocalScreen(bitmap) } finally { bitmap.recycle() }
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        Log.w(TAG, "Cannot read image id=${asset.id}", e)
+                        failed.add(asset.id)
+                        continue
                     }
-                    dao.updateImageIndex(asset.id, description, System.currentTimeMillis())
+                    if (description.isNotBlank()) withText++
+                    dao.updateImageIndex(asset.id, description, maxOf(asset.modifiedAt, System.currentTimeMillis()))
                     recognized++
                 }
                 Log.i(TAG, "OCR progress: $recognized images ($withText had text)")
@@ -61,7 +66,7 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
             }
             // Re-enqueue ourselves only if there is more work. APPEND avoids KEEP dropping it
             // while this run is still marked active.
-            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, selectedIds, allPending)
+            if (!isStopped && remaining > failed.size) enqueueContinue(applicationContext, selectedIds, allPending)
             Result.success(workDataOf(KEY_RECOGNIZED to recognized, KEY_REMAINING to remaining))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -71,18 +76,6 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
         } finally {
             database.close()
         }
-    }
-
-    /** For photos without readable text, derive a Chinese description from the folder path, e.g. A4古装汉服古风图片. */
-    private fun fallbackFromFolder(asset: Asset): String {
-        val folder = asset.sourceFolder.orEmpty()
-        val leaf = folder.trimEnd('/').substringAfterLast('/')
-        val cleaned = leaf.replace(Regex("^\\d{4}[_-]?\\d{2}[_-]?\\d{2}"), "")
-            .replace(Regex("^\\d+"), "")
-            .replace(Regex("[._\\-]+"), " ")
-            .trim()
-        // Only use it when it carries Chinese characters (meaningful category), else leave blank.
-        return if (cleaned.length >= 2 && cleaned.any { it.code in 0x4E00..0x9FFF }) "图片分类：$cleaned" else ""
     }
 
     companion object {

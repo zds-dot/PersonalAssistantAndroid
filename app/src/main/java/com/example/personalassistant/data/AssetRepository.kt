@@ -47,7 +47,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val textCategories = setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name)
         var indexed = 0
         ids.distinct().chunked(200).forEach { chunk ->
-            dao.getMany(chunk).filter { !it.inTrash && it.category in textCategories }.forEach assetLoop@{ asset ->
+            dao.getMany(chunk).filter { it.source != "media-missing" && it.category in textCategories }.forEach assetLoop@{ asset ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val text = if (asset.category == AssetCategory.PDF.name) {
                     if (com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() == null)
@@ -462,11 +462,13 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     }
 
     private suspend fun enqueueTrashIndexes() {
-        val channel = com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() ?: return
-        val ocr = dao.pendingTrashOcrIds()
-        if (ocr.isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
-        val visual = dao.pendingTrashVisualIds()
-        if (visual.isNotEmpty()) VisionImageIndexWorker.enqueueAllPending(context, channel.id)
+        val prefs = context.getSharedPreferences("index_scope", 0)
+        val mode = prefs.getString("auto", null) ?: return
+        if (mode != "api" && dao.pendingTrashOcrIds().isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
+        if (mode != "ocr" && dao.pendingTrashVisualIds().isNotEmpty()) {
+            val channel = com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() ?: return
+            VisionImageIndexWorker.enqueueAllPending(context, channel.id)
+        }
     }
 
     private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long,
