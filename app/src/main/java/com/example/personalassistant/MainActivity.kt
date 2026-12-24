@@ -2820,18 +2820,18 @@ private fun indexFilterTitle(value: String): String = when (value) {
 }
 
 @Composable
-private fun ImageIndexBadge(asset: Asset) {
+private fun ImageIndexBadge(asset: Asset, modifier: Modifier = Modifier) {
     val ocr = asset.lastIndexedAt?.let { it >= asset.modifiedAt } == true
     val api = asset.visualIndexedAt?.let { it >= asset.modifiedAt } == true
     val description = "OCR ${if (ocr) "已完成" else "未完成"}，API ${if (api) "已完成" else "未完成"}"
     Row(
-        Modifier.clip(RoundedCornerShape(6.dp)).semantics { contentDescription = description },
+        modifier.clip(RoundedCornerShape(6.dp)).semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text("O", color = Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
-            modifier = Modifier.background(if (ocr) Color(0xFF00695C) else Color(0xFF454954)).padding(horizontal = 3.dp))
+        Text("O", color = if (ocr) Color(0xFF10230B) else Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
+            modifier = Modifier.background(if (ocr) Color(0xFF75F43A) else Color(0xFF454954)).padding(horizontal = 3.dp))
         Text("A", color = Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
-            modifier = Modifier.background(if (api) Color(0xFF633CB0) else Color(0xFF454954)).padding(horizontal = 3.dp))
+            modifier = Modifier.background(if (api) Color(0xFFC62828) else Color(0xFF454954)).padding(horizontal = 3.dp))
     }
 }
 
@@ -2853,8 +2853,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                     if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", style = MaterialTheme.typography.bodySmall)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    if (asset.category == AssetCategory.IMAGE.name) ImageIndexBadge(asset)
-                    else indexStatus?.let { IndexStatusBadge(it) }
+                    if (asset.category != AssetCategory.IMAGE.name) indexStatus?.let { IndexStatusBadge(it) }
                     if (selected) Text("已选", style = MaterialTheme.typography.labelSmall)
                 }
             }
@@ -2867,8 +2866,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                 AssetThumbnail(asset, Modifier.fillMaxSize())
                 if (asset.category == AssetCategory.VIDEO.name) Icon(Icons.Default.PlayArrow, "播放视频", modifier = Modifier.align(Alignment.Center).size(42.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .86f), CircleShape).padding(8.dp), tint = MaterialTheme.colorScheme.primary)
                 Box(Modifier.align(Alignment.TopEnd)) {
-                    if (asset.category == AssetCategory.IMAGE.name) ImageIndexBadge(asset)
-                    else indexStatus?.let { IndexStatusBadge(it) }
+                    if (asset.category != AssetCategory.IMAGE.name) indexStatus?.let { IndexStatusBadge(it) }
                 }
                 if (selected || inTrash) Checkbox(
                     checked = selected, onCheckedChange = { onLongClick() },
@@ -3072,6 +3070,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             )
             else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
         }
+        if (isImage && asset.id > 0) ImageIndexBadge(asset, Modifier.align(Alignment.TopEnd))
     }
 }
 
