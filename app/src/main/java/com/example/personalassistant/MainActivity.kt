@@ -55,6 +55,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -2011,7 +2014,7 @@ private fun AssistantScreen(
                         label = { Text("搜索聊天记录、资源库和回收站") }
                     )
                     Box {
-                        TextButton(onClick = { searchScopeMenu = true }) {
+                        TextButton(onClick = { searchScopeMenu = true }, modifier = Modifier.border(1.dp, searchCategory?.let { sectionColor(it.label()) } ?: MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))) {
                             Text(searchCategory?.label() ?: "资源类型", maxLines = 1,
                                 color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.primary)
                         }
@@ -2099,7 +2102,14 @@ private fun AssistantScreen(
                     Text("输入一次关键词，同时查聊天记录、资源库和回收站。资源类型筛选适用于资源库和回收站。", modifier = Modifier.padding(vertical = 12.dp))
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("第 ${if (resultCount == 0) 0 else currentMatch + 1} 处 / 共 $resultCount 处", modifier = Modifier.weight(1f))
+                        val location = when {
+                            resultCount == 0 -> "无匹配"
+                            currentMatch < historyHits.size -> "聊天记录"
+                            currentMatch < historyHits.size + libraryCount -> "资源库"
+                            else -> "回收站"
+                        }
+                        Text("$location  ${if (resultCount == 0) 0 else currentMatch + 1} / $resultCount",
+                            color = sectionColor(location), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         TextButton(onClick = { moveMatch(-1) }, enabled = resultCount > 0,
                             modifier = Modifier.semantics { contentDescription = "上一条结果" }) { Text("↑") }
                         TextButton(onClick = { moveMatch(1) }, enabled = resultCount > 0,
@@ -2112,7 +2122,7 @@ private fun AssistantScreen(
                             ListItem(
                                 headlineContent = { Text(session.title + if (fromUser) " · 你" else " · 助手", maxLines = 1) },
                                 supportingContent = { Text(highlightSearch(snippet, fileQuery, matchIndex == currentMatch), maxLines = 4) },
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.searchFrame(matchIndex == currentMatch).clickable {
                                     if (sending && session.id != activeSessionId) return@clickable
                                     if (session.id != activeSessionId) selectChatSession(session)
                                     pendingChatJump = index
@@ -2147,7 +2157,7 @@ private fun AssistantScreen(
                                 headlineContent = { Text(highlightSearch(hit.project.name, fileQuery, current), maxLines = 2) },
                                 overlineContent = { Text("打包库") },
                                 supportingContent = { Text(highlightSearch(hit.snippet, fileQuery, current), maxLines = 3) },
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.searchFrame(current).clickable {
                                     context.startActivity(Intent(context, PackageCanvasActivity::class.java)
                                         .putExtra(PACKAGE_PROJECT_ID, hit.project.id))
                                 },
@@ -2161,7 +2171,8 @@ private fun AssistantScreen(
                             ListItem(
                                 headlineContent = { Text(session.title + if (fromUser) " · 你" else " · 助手", maxLines = 1) },
                                 supportingContent = { Text(highlightSearch(snippet, fileQuery, trashStart + index == currentMatch), maxLines = 4) },
-                                modifier = Modifier.clickable { trashPreviewIndex = position; trashChatPreview = session }
+                                overlineContent = { Text("回收站", color = sectionColor("回收站")) },
+                                modifier = Modifier.searchFrame(trashStart + index == currentMatch, deleted = true).clickable { trashPreviewIndex = position; trashChatPreview = session }
                             )
                         }
                         resourceGroups(trashGroups, trashStart + deletedHits.size)
@@ -2873,7 +2884,8 @@ private fun FolderPreviewCard(
         files.firstOrNull { it.category == AssetCategory.IMAGE.name }
             ?: files.firstOrNull()
     }
-    Card(onClick = { onOpen() }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+    val accent = sectionColor(categoryLabel(cover?.category.orEmpty()))
+    Card(onClick = { onOpen() }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = BorderStroke(1.dp, accent.copy(alpha = .65f)), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
         if (cover != null) AssetThumbnail(cover, Modifier.width(if (listView) 144.dp else 104.dp).height(if (listView) 106.dp else 96.dp).clip(RoundedCornerShape(7.dp)))
         Column(Modifier.weight(1f).padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2881,25 +2893,58 @@ private fun FolderPreviewCard(
             if (showParent && folder?.contains('/') == true) {
                 Text(folder.trimEnd('/').substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 2)
             }
-            Text("${files.size} 项", style = MaterialTheme.typography.bodySmall)
+            Text("${files.size} 项", color = accent, style = MaterialTheme.typography.bodySmall)
         }
         }
     }
 }
 
 @Composable
-private fun SearchHeading(title: String, count: Int, major: Boolean) {
-    val color = if (major) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-    Column(Modifier.fillMaxWidth().padding(top = if (major) 14.dp else 6.dp, bottom = 4.dp)) {
-        HorizontalDivider(color = color)
-        if (major) {
-            Spacer(Modifier.height(3.dp))
-            HorizontalDivider(color = color)
-        }
-        Text("$title · $count", color = if (major) color else MaterialTheme.colorScheme.onSurfaceVariant,
-            style = if (major) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+private fun sectionColor(title: String): Color {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < .4f
+    return when (title) {
+        "聊天记录" -> if (dark) Color(0xFF80D0FF) else Color(0xFF125DAB)
+        "资源库", "图片" -> if (dark) Color(0xFF5EE4C1) else Color(0xFF006C58)
+        "视频", "打包库" -> if (dark) Color(0xFFCAB1FF) else Color(0xFF7040AD)
+        "音频" -> if (dark) Color(0xFFFFA2CB) else Color(0xFFA22462)
+        "回收站" -> if (dark) Color(0xFFFFBB78) else Color(0xFF994500)
+        "PDF" -> if (dark) Color(0xFFFF9393) else Color(0xFFAE283C)
+        else -> if (dark) Color(0xFF9EBFFF) else Color(0xFF36558F)
     }
+}
+
+@Composable
+private fun SearchHeading(title: String, count: Int, major: Boolean) {
+    val accent = if (count == 0) MaterialTheme.colorScheme.onSurfaceVariant else sectionColor(title)
+    Column(Modifier.fillMaxWidth().padding(top = if (major) 12.dp else 6.dp, bottom = 4.dp)) {
+        if (major) {
+            HorizontalDivider(color = Color(0xFFE53935), thickness = 2.dp)
+            Spacer(Modifier.height(3.dp))
+            HorizontalDivider(color = Color(0xFFE53935), thickness = 2.dp)
+        } else HorizontalDivider(color = accent)
+        Row(Modifier.fillMaxWidth().background(accent.copy(alpha = if (major) .11f else .055f))
+            .padding(horizontal = 10.dp, vertical = if (major) 7.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = accent, fontWeight = FontWeight.Bold,
+                style = if (major) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.weight(1f))
+            Text(if (count == 0) "无匹配" else count.toString(), color = accent, style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.border(1.dp, accent.copy(alpha = .55f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 8.dp, vertical = 1.dp))
+        }
+    }
+}
+
+@Composable
+private fun Modifier.searchFrame(current: Boolean, deleted: Boolean = false): Modifier {
+    val edge = when {
+        current -> sectionColor("聊天记录")
+        deleted -> sectionColor("回收站")
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val shape = RoundedCornerShape(10.dp)
+    return padding(vertical = 2.dp).clip(shape)
+        .border(if (current) 2.dp else 1.dp, if (current || deleted) edge else edge.copy(alpha = .45f), shape)
 }
 
 @Composable
@@ -2922,11 +2967,16 @@ private fun ImageIndexBadge(asset: Asset, modifier: Modifier = Modifier) {
 private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, indexStatus: ContentIndexStatus?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val compact = densityLevel <= 2
     val tileModifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
+    val tileBorder = when {
+        selected -> BorderStroke(2.dp, sectionColor("聊天记录"))
+        inTrash -> BorderStroke(1.dp, sectionColor("回收站").copy(alpha = .65f))
+        else -> cyberNeonBorder()
+    }
     if (listView) {
         Surface(
             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(12.dp),
-            modifier = tileModifier
+            modifier = tileModifier, border = tileBorder
         ) {
             Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
                 AssetThumbnail(asset, Modifier.size((48 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
@@ -2943,7 +2993,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
         }
         return
     }
-    Card(shape = visualPanelShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = cyberNeonBorder()) {
+    Card(shape = visualPanelShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = tileBorder) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 AssetThumbnail(asset, Modifier.fillMaxSize())
@@ -3025,14 +3075,14 @@ private fun SearchResultRow(asset: Asset, label: String, snippet: String, query:
         headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                Text((if (asset.inTrash) "回收站 · " else "") + label, color = sectionColor(if (asset.inTrash) "回收站" else categoryLabel(asset.category)), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                 Text(highlightSearch(snippet, query, current), maxLines = if (current) 6 else 4)
             }
         },
         trailingContent = { Column { TextButton(onClick = onIndex) { Text("查看索引") }; TextButton(onClick = onRename) { Text("重命名") } } },
         leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
         colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.searchFrame(current, asset.inTrash).clickable(onClick = onClick),
     )
 }
 
