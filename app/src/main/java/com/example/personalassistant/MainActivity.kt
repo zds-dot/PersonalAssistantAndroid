@@ -710,7 +710,8 @@ private fun AssistantScreen(
     val packageDirectory = remember(context) { PackageDirectory(context) }
     var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
     var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
-    LaunchedEffect(page, fileQuery, searchCategory) {
+    var renameRevision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(page, fileQuery, searchCategory, renameRevision) {
         searchResults = emptyList()
         globalIndexSnippets = emptyMap()
         packageSearchResults = emptyList()
@@ -967,7 +968,7 @@ private fun AssistantScreen(
         val pending = pendingRename
         pendingRename = null
         if (result.resultCode == android.app.Activity.RESULT_OK && pending != null) scope.launch {
-            try { repository.renameAsset(pending.first, pending.second, consentGranted = true); repository.updateDetails(pending.first.id, pending.second, pending.first.note); status = "文件已重命名" }
+            try { repository.renameAsset(pending.first, pending.second, consentGranted = true); repository.updateDetails(pending.first.id, pending.second, pending.first.note); renameRevision++; status = "文件已重命名" }
             catch (e: Exception) { status = e.message ?: "重命名失败" }
         } else status = "已取消重命名"
     }
@@ -2032,7 +2033,7 @@ private fun AssistantScreen(
                         if (assetHits.isEmpty() && packageSearchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
                         } else itemsIndexed(assetHits) { matchIndex, (file, label, snippet) ->
-                            SearchResultRow(file, if (file.inTrash) "回收站 · $label" else label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
+                            SearchResultRow(file, if (file.inTrash) "回收站 · $label" else label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onRename = { editName = file.userLabel ?: file.displayName; editNote = file.note; editAsset = file }, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
                         itemsIndexed(packageSearchResults) { matchIndex, hit ->
                             val current = historyHits.size + assetHits.size + matchIndex == currentMatch
@@ -2694,9 +2695,9 @@ private fun AssistantScreen(
         }
         }
     }
-    editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text("重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
-        try { repository.renameAsset(asset, editName); repository.updateDetails(asset.id, editName, editNote); status = "文件名与备注已保存"; editAsset = null }
-        catch (e: AssetRepository.RenameNeedsConsent) { pendingRename = asset to editName; editAsset = null; renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build()) }
+    editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text(if (asset.inTrash) "回收站别名与备注（不改原文件）" else "重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
+        try { repository.renameAsset(asset, editName); repository.updateDetails(asset.id, editName, editNote); renameRevision++; status = "文件名与备注已保存"; editAsset = null }
+        catch (e: AssetRepository.RenameNeedsConsent) { pendingRename = asset.copy(note = editNote) to editName; editAsset = null; renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build()) }
         catch (e: Exception) { status = e.message ?: "无法重命名文件" }
     } }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editAsset = null }) { Text("取消") } }) }
     previewAsset?.let { asset ->
@@ -2881,7 +2882,7 @@ private fun highlightSearch(text: String, query: String, current: Boolean): andr
 }
 
 @Composable
-private fun SearchResultRow(asset: Asset, label: String, snippet: String, query: String, current: Boolean, onIndex: () -> Unit, onClick: () -> Unit) {
+private fun SearchResultRow(asset: Asset, label: String, snippet: String, query: String, current: Boolean, onRename: () -> Unit, onIndex: () -> Unit, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
@@ -2890,7 +2891,7 @@ private fun SearchResultRow(asset: Asset, label: String, snippet: String, query:
                 Text(highlightSearch(snippet, query, current), maxLines = if (current) 6 else 4)
             }
         },
-        trailingContent = { TextButton(onClick = onIndex) { Text("查看索引") } },
+        trailingContent = { Column { TextButton(onClick = onIndex) { Text("查看索引") }; TextButton(onClick = onRename) { Text("重命名") } } },
         leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
         colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
         modifier = Modifier.clickable(onClick = onClick),

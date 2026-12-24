@@ -206,7 +206,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val newName = requestedName.trim()
         require(newName.isNotBlank()) { "文件名不能为空" }
         val uri = Uri.parse(asset.uri)
-        if (asset.inTrash && (asset.source == "media-missing" || uri.scheme == "file")) {
+        if (asset.inTrash) {
             dao.updateDetailsWithLabel(asset.id, newName.takeUnless { it == asset.displayName }, asset.note)
             return@withContext
         }
@@ -407,6 +407,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             other.map(Asset::id).chunked(500).forEach { dao.deleteAssets(it) }
         }
         syncVisibleGalleryTrash()
+        importPipSnapshot()
         enqueueTrashIndexes()
         scanned
     }
@@ -478,6 +479,39 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         }.getOrDefault(false)
         return asset.copy(source = if (readable) "album-trash" else "media-missing", inTrash = true,
             trashedAt = previous?.trashedAt ?: System.currentTimeMillis())
+    }
+
+    // ADB can enumerate the gallery's private external folder. Only import metadata,
+    // never open a private path or send a restore/delete request to another gallery.
+    private suspend fun importPipSnapshot() {
+        val snapshot = java.io.File(context.noBackupFilesDir, "pip-bin.json")
+        if (!snapshot.isFile) return
+        val rows = org.json.JSONArray(snapshot.readText())
+        val known = dao.getExternalTrashRows().groupBy { it.displayName.trimStart('.') to it.sizeBytes }
+        val used = mutableSetOf<Long>()
+        for (i in 0 until rows.length()) {
+            val item = rows.getJSONArray(i)
+            val path = item.getString(0)
+            val name = path.substringAfterLast('/')
+            val size = item.getLong(1)
+            val candidates = known[name.trimStart('.') to size].orEmpty()
+            val uri = "pipbin://snapshot/" + Uri.encode(path)
+            val old = candidates.firstOrNull { it.uri == uri }
+                ?: candidates.firstOrNull { it.id !in used && it.source == "album-trash" }
+                ?: candidates.singleOrNull()?.takeIf { it.id !in used }
+            if (old != null) used.add(old.id)
+            val folder = "果仁回收站 · " + path.substringBeforeLast('/', "").removePrefix("storage/emulated/0/")
+            if (old != null) {
+                if (old.sourceFolder != folder) dao.updateTrashFolder(old.id, folder)
+                continue
+            }
+            val mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "application/octet-stream"
+            dao.upsert(Asset(uri = uri, displayName = name, mimeType = mime, category = categoryFor(mime, name).name,
+                sizeBytes = size, modifiedAt = item.getLong(2) * 1000L, sourceFolder = folder,
+                source = "media-missing", inTrash = true, trashedAt = snapshot.lastModified()))
+        }
+        snapshot.delete()
     }
 
     private suspend fun syncVisibleGalleryTrash() {
