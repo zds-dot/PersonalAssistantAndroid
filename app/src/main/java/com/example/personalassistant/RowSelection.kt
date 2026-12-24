@@ -16,11 +16,11 @@ private data class Cell(val key: Any, val row: Int, val x: Int, val y: Int, val 
     fun contains(p: Offset) = p.x >= x && p.x < x+w && p.y >= y && p.y < y+h
 }
 
-// Within the starting row paint only crossed tiles. Beyond it, paint entire rows.
-internal fun dragRange(anchor: Int, first: Int, last: Int, target: Int, left: Int, right: Int): IntRange =
+// Within the starting row paint only crossed tiles. New rows can be selected in full. On return the endpoint is the tile under the finger.
+internal fun dragRange(anchor: Int, first: Int, last: Int, target: Int, left: Int, right: Int, wholeRow: Boolean = true): IntRange =
     when {
-        target > last -> anchor..right
-        target < first -> left..anchor
+        target > last -> anchor..(if (wholeRow) right else target)
+        target < first -> (if (wholeRow) left else target)..anchor
         else -> minOf(anchor,target)..maxOf(anchor,target)
     }
 
@@ -65,6 +65,10 @@ internal fun <T> Modifier.rowSelection(
                 var point = held.position
                 var moved = false
                 var previousRange: IntRange? = null
+                var previousTarget = anchor
+                var furthestBefore = first
+                var furthestAfter = last
+                var wholeRow = false
                 fun paint() {
                     val visible = cells()
                     val p = Offset(point.x.coerceIn(0f, (size.width-1).coerceAtLeast(0).toFloat()),
@@ -73,7 +77,23 @@ internal fun <T> Modifier.rowSelection(
                         p.y >= it.y && p.y < it.y + it.h && positions.getValue(it.key) !in first..last
                     } ?: return
                     val line = visible.filter { it.row == hit.row }.map { positions.getValue(it.key) }
-                    val range = dragRange(anchor,first,last,positions.getValue(hit.key),line.min(),line.max())
+                    val target = positions.getValue(hit.key)
+                    val rowStart = line.min()
+                    val rowEnd = line.max()
+                    if (target != previousTarget) {
+                        wholeRow = when {
+                            rowStart > furthestAfter -> true
+                            rowEnd < furthestBefore -> true
+                            previousTarget !in rowStart..rowEnd -> false
+                            target > last && target < previousTarget -> false
+                            target < first && target > previousTarget -> false
+                            else -> wholeRow
+                        }
+                        furthestBefore = minOf(furthestBefore, rowStart)
+                        furthestAfter = maxOf(furthestAfter, rowEnd)
+                        previousTarget = target
+                    }
+                    val range = dragRange(anchor, first, last, target, rowStart, rowEnd, wholeRow)
                     if (range == previousRange) return
                     previousRange = range
                     send(applyDragRange(ids, original, range, removing))
