@@ -2255,28 +2255,35 @@ private fun AssistantScreen(
                     }, onLongClick = { selectedIds = if (isSelected) selectedIds - asset.id else selectedIds + asset.id })
                 }
             }
-            if (selectedIds.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
-                val singleSelectedResource = if (selectedIds.size == 1) {
-                    visibleFiles.firstOrNull { it.id == selectedIds.single() }
-                } else null
-                if (singleSelectedResource != null) {
-                    TextButton(onClick = { descriptionAsset = singleSelectedResource }) { Text("查看索引") }
+            if (selectedIds.isNotEmpty()) Column(Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium)
+                    TextButton(enabled = visibleFiles.any { it.id !in selectedIds },
+                        onClick = { selectedIds = visibleFiles.map { it.id }.toSet() }) { Text("全选") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { selectedIds = emptySet() }) { Text("取消") }
                 }
-                if (showTrash) TextButton(onClick = { changeTrash(selectedIds.toList(), false) }) { Text("恢复") }
-                else {
-                    Box {
-                        TextButton(onClick = { showCategoryMenu = true }) { Text("批量分类") }
-                        DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
-                            categories.filterNotNull().forEach { category -> DropdownMenuItem(text = { Text(category.label()) }, onClick = { showCategoryMenu = false; scope.launch { repository.updateCategory(selectedIds.toList(), category); selectedIds = emptySet() } }) }
-                        }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
+                    val singleSelectedResource = if (selectedIds.size == 1) {
+                        visibleFiles.firstOrNull { it.id == selectedIds.single() }
+                    } else null
+                    if (singleSelectedResource != null) {
+                        TextButton(onClick = { descriptionAsset = singleSelectedResource }) { Text("查看索引") }
                     }
-                    TextButton(onClick = { selectedIds = visibleFiles.map { it.id }.toSet() }) { Text("全选") }
-                    TextButton(onClick = { chooseMove = true }) { Text("移动") }
-                    TextButton(onClick = { confirmBulkRemove = true }) { Text("删除") }
+                    if (showTrash) TextButton(onClick = { changeTrash(selectedIds.toList(), false) }) { Text("恢复") }
+                    else {
+                        Box {
+                            TextButton(onClick = { showCategoryMenu = true }) { Text("批量分类") }
+                            DropdownMenu(expanded = showCategoryMenu, onDismissRequest = { showCategoryMenu = false }) {
+                                categories.filterNotNull().forEach { category -> DropdownMenuItem(text = { Text(category.label()) }, onClick = { showCategoryMenu = false; scope.launch { repository.updateCategory(selectedIds.toList(), category); selectedIds = emptySet() } }) }
+                            }
+                        }
+                        TextButton(onClick = { chooseMove = true }) { Text("移动") }
+                        TextButton(onClick = { confirmBulkRemove = true }) { Text("删除") }
+                    }
                 }
-                TextButton(onClick = { selectedIds = emptySet() }) { Text("取消") }
             }
             }
             }
