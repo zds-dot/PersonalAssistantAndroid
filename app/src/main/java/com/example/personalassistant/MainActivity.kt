@@ -2412,10 +2412,10 @@ private fun AssistantScreen(
             Surface(
                 Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 22.dp)) {
-                    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("←", modifier = Modifier.clickable { showApiDialog = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
-                        Text("API 渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("←", modifier = Modifier.clickable { showApiDialog = false }.padding(end = 18.dp), style = MaterialTheme.typography.titleLarge)
+                        Text("API 渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         TextButton(onClick = {
                             val channel = apiClient.activeChannel()
                             if (channel == null) apiStatus = "先添加并选择一个渠道。"
@@ -2426,43 +2426,36 @@ private fun AssistantScreen(
                             }
                         }) { Text("测试连接") }
                     }
-                    Text("管理你添加的接口和模型", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(
-                        onClick = { showChannelEditor = true },
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 60.dp),
-                        shape = RoundedCornerShape(30.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    ) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-                    if (apiStatus.isNotBlank()) Text(apiStatus, modifier = Modifier.fillMaxWidth().padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    key(channelsVersion) {
-                        val active = apiClient.activeChannel()
-                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 18.dp)) {
-                            Text("已添加渠道", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                            if (apiClient.channels().isEmpty()) {
-                                Surface(Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                                    Text("这里还没有渠道。添加后即可在聊天中选择模型。", modifier = Modifier.padding(20.dp), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            apiClient.channels().forEach { channel ->
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).clickable {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("已添加渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        FilledTonalButton(onClick = { showChannelEditor = true }, shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                            Text("添加渠道")
+                        }
+                    }
+                    if (apiStatus.isNotBlank()) Text(apiStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    val savedChannels = remember(channelsVersion) { apiClient.channels() }
+                    val activeId = apiClient.activeChannel()?.id
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp)) {
+                        if (savedChannels.isEmpty()) Text("还没有渠道", style = MaterialTheme.typography.bodyMedium)
+                        savedChannels.forEach { channel ->
+                            val current = activeId == channel.id
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                CompactApiChoice(channel.name, "${channel.protocol.label} · ${channel.model}",
+                                    current, Modifier.weight(1f)) {
+                                    if (!current) {
                                         apiClient.selectChannel(channel.id)
+                                        channelsVersion++
                                         apiStatus = "当前使用：${channel.name} · ${channel.model}"
-                                    },
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = if (active?.id == channel.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = if (active?.id == channel.id) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                                ) {
-                                    Row(Modifier.padding(horizontal = 18.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(channel.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                                            Text("${channel.protocol.label} · ${channel.model}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        if (active?.id == channel.id) Text("使用中", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                                        IconButton(onClick = { apiClient.deleteChannel(channel.id); channelsVersion++; apiStatus = "渠道已删除。" }) { Icon(Icons.Default.Delete, "删除渠道") }
                                     }
                                 }
+                                IconButton(onClick = {
+                                    apiClient.deleteChannel(channel.id)
+                                    channelsVersion++
+                                    apiStatus = "渠道已删除。"
+                                }) { Icon(Icons.Default.Delete, "删除渠道") }
                             }
+                            Spacer(Modifier.height(6.dp))
                         }
                     }
                 }
@@ -2489,27 +2482,27 @@ private fun AssistantScreen(
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.headlineMedium)
-                    Text("添加渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("←", modifier = Modifier.clickable { showChannelEditor = false }.padding(end = 18.dp), style = MaterialTheme.typography.titleLarge)
+                    Text("添加渠道", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)) {
                     Surface(
-                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
                         color = if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
-                        Column(Modifier.padding(20.dp)) {
+                        Column(Modifier.padding(12.dp)) {
                             Text("基本信息", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                            OutlinedTextField(channelName, { channelName = it }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), singleLine = true, label = { Text("名称") }, placeholder = { Text("例如：我的网关") }, shape = RoundedCornerShape(22.dp))
-                            Text("兼容协议", modifier = Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium)
+                            OutlinedTextField(channelName, { channelName = it }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), singleLine = true, label = { Text("名称") }, placeholder = { Text("例如：我的网关") }, shape = RoundedCornerShape(12.dp))
+                            Text("兼容协议", modifier = Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium)
                             Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(30.dp)).padding(4.dp)) {
                                 listOf(com.example.personalassistant.inference.ApiProtocol.OPENAI, com.example.personalassistant.inference.ApiProtocol.ANTHROPIC).forEach { protocol ->
                                     Surface(
-                                        modifier = Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(28.dp)).clickable {
+                                        modifier = Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(14.dp)).clickable {
                                             channelProtocol = protocol
                                             modelOptions = emptyList()
                                             channelModel = ""
                                         },
-                                        shape = RoundedCornerShape(28.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         color = if (channelProtocol == protocol) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                     ) {
                                         Box(contentAlignment = Alignment.Center) { Text(protocol.label, style = MaterialTheme.typography.titleMedium, fontWeight = if (channelProtocol == protocol) FontWeight.SemiBold else FontWeight.Normal) }
@@ -2518,17 +2511,17 @@ private fun AssistantScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(10.dp))
                     Surface(
-                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp),
+                        modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
                         color = if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color(0xF4364564), border = cyberNeonBorder(),
                     ) {
-                        Column(Modifier.padding(20.dp)) {
+                        Column(Modifier.padding(12.dp)) {
                             Text("连接", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                            OutlinedTextField(channelBaseUrl, { channelBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp), singleLine = true, label = { Text("Base URL") }, placeholder = { Text("https://api.example.com/v1") }, supportingText = { Text("请使用服务商提供的 HTTPS 地址") }, shape = RoundedCornerShape(22.dp))
-                            OutlinedTextField(channelKey, { channelKey = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("API Key") }, placeholder = { Text("粘贴密钥") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), shape = RoundedCornerShape(22.dp))
-                            Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(channelBaseUrl, { channelBaseUrl = it }, modifier = Modifier.fillMaxWidth().padding(top = 6.dp), singleLine = true, label = { Text("Base URL") }, placeholder = { Text("https://api.example.com/v1") }, supportingText = { Text("请使用服务商提供的 HTTPS 地址") }, shape = RoundedCornerShape(12.dp))
+                            OutlinedTextField(channelKey, { channelKey = it }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp), singleLine = true, label = { Text("API Key") }, placeholder = { Text("粘贴密钥") }, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(), shape = RoundedCornerShape(12.dp))
+                            Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 TextButton(enabled = !channelBusy, onClick = {
                                     channelBusy = true
                                     channelStatus = "正在获取模型列表…"
@@ -2549,7 +2542,7 @@ private fun AssistantScreen(
                                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                                     label = { Text("模型名称") }, placeholder = { Text("选择模型或手动输入 ID") },
                                     trailingIcon = { if (modelOptions.isNotEmpty()) TextButton(onClick = { modelMenu = true }) { Text("选择") } },
-                                    shape = RoundedCornerShape(22.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                 )
                                 DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }, modifier = Modifier.fillMaxWidth(0.9f).heightIn(max = 360.dp)) {
                                     modelOptions.forEach { model -> DropdownMenuItem(text = { Text(model) }, onClick = { channelModel = model; modelMenu = false }) }
@@ -2560,9 +2553,9 @@ private fun AssistantScreen(
                     }
                     if (channelStatus.isNotBlank()) Text(channelStatus, modifier = Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                     Text("保存后可在模型选择页切换渠道和模型。密钥会使用 Android Keystore 加密保存在本机。", modifier = Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 44.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(
-                        modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp), enabled = !channelBusy,
                         shape = RoundedCornerShape(30.dp),
                         onClick = {
                             try {
@@ -2584,7 +2577,7 @@ private fun AssistantScreen(
                         },
                     ) { Text(if (channelBusy) "测试中…" else "测试连接", style = MaterialTheme.typography.titleMedium) }
                     Button(
-                        modifier = Modifier.weight(1f).heightIn(min = 58.dp), enabled = !channelBusy,
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp), enabled = !channelBusy,
                         shape = RoundedCornerShape(30.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                         onClick = {
@@ -2621,122 +2614,79 @@ private fun AssistantScreen(
         onDismissRequest = { showModelPicker = false },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        var selectedId by remember(channelsVersion) { mutableStateOf(apiClient.activeChannel()?.id ?: apiClient.channels().firstOrNull()?.id.orEmpty()) }
-        var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
-        var loadingModels by remember { mutableStateOf(false) }
-        var pickerStatus by remember { mutableStateOf("") }
-        val configuredChannels = apiClient.channels()
-        val chosenChannel = configuredChannels.firstOrNull { it.id == selectedId }
+        val configuredChannels = remember(channelsVersion) { apiClient.channels() }
+        val chosenChannel = configuredChannels.firstOrNull { it.id == apiClient.activeChannel()?.id }
+        val channelId = chosenChannel?.id
+        var refresh by remember { mutableIntStateOf(0) }
+        var availableModels by remember(channelId) { mutableStateOf<List<String>>(emptyList()) }
+        var loadingModels by remember(channelId) { mutableStateOf(false) }
+        var pickerStatus by remember(channelId) { mutableStateOf("") }
         val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
-        LaunchedEffect(chosenChannel?.id) {
+        LaunchedEffect(channelId, refresh) {
             val channel = chosenChannel ?: return@LaunchedEffect
             loadingModels = true
-            pickerStatus = "正在从服务商读取模型能力…"
+            pickerStatus = ""
             try {
                 availableModels = apiClient.fetchModelCatalog(channel).map { it.id }
-                pickerStatus = if (availableModels.isEmpty()) "接口未提供模型能力清单；可刷新重试，未确认的调参会隐藏。" else "模型列表与能力已更新"
+                if (availableModels.isEmpty()) pickerStatus = "接口未返回模型列表，已显示当前模型。"
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                pickerStatus = "在线能力读取失败；未确认的调参会隐藏。${e.message.orEmpty()}"
+                pickerStatus = e.message ?: "获取模型失败，可点刷新重试。"
             } finally {
                 loadingModels = false
             }
         }
         AppVisualTheme(redTheme) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
                     TextButton(onClick = { showModelPicker = false }) { Text("完成") }
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 8.dp).padding(bottom = 48.dp)) {
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                     if (configuredChannels.isEmpty()) {
-                        Text("还没有添加渠道。先添加一个兼容 OpenAI 或 Anthropic 的 API 渠道，再回来选择模型。", style = MaterialTheme.typography.bodyLarge)
-                        Button(onClick = { showModelPicker = false; showApiDialog = true }) { Text("管理渠道") }
+                        Text("请先在「管理渠道」里添加 API。", style = MaterialTheme.typography.bodyMedium)
                     } else {
-                        Text("API 渠道", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        configuredChannels.chunked(2).forEach { pair ->
-                            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                pair.forEach { channel ->
-                                    val selected = selectedId == channel.id
-                                    Surface(
-                                        modifier = Modifier.weight(1f).heightIn(min = 78.dp).clickable {
-                                            selectedId = channel.id
-                                            apiClient.selectChannel(channel.id)
-                                            availableModels = emptyList()
-                                            pickerStatus = ""
-                                        },
-                                        shape = RoundedCornerShape(22.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                    ) {
-                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.Center) {
-                                            Text(channel.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                            Text(channel.protocol.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
+                        Text("API 渠道 · ${configuredChannels.size}", style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                        CompactApiGrid(configuredChannels, 184) { channel, cell ->
+                            val id = channel.id
+                            CompactApiChoice(channel.name, channel.protocol.label, id == channelId, cell) {
+                                if (id != channelId) {
+                                    apiClient.selectChannel(id)
+                                    channelsVersion++
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
                         }
                         if (chosenChannel != null) {
-                            Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TextButton(enabled = !loadingModels, onClick = {
-                                    loadingModels = true
-                                    pickerStatus = "正在读取模型…"
-                                    scope.launch {
-                                        try {
-                                            availableModels = apiClient.fetchModels(chosenChannel)
-                                            pickerStatus = if (availableModels.isEmpty()) "服务没有返回模型列表，可在渠道配置里手动添加。" else ""
-                                        } catch (e: Exception) { pickerStatus = e.message ?: "获取模型失败" }
-                                        finally { loadingModels = false }
-                                    }
-                                }) { Text(if (loadingModels) "获取中…" else "刷新模型") }
+                            val models = remember(chosenChannel.model, availableModels) {
+                                (listOf(chosenChannel.model) + availableModels).distinct()
                             }
-                            if (availableModels.isEmpty()) {
-                                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(chosenChannel.model, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                            Text("当前模型 · ${chosenChannel.protocol.label}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                        Text("✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
-                                    }
+                            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("模型 · ${models.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                TextButton(enabled = !loadingModels, onClick = { refresh++ }) {
+                                    Text(if (loadingModels) "获取中…" else "刷新模型")
                                 }
-                            } else {
-                                availableModels.chunked(2).forEach { pair ->
-                                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        pair.forEach { model ->
-                                            val selected = model == chosenChannel.model
-                                            Surface(
-                                                modifier = Modifier.weight(1f).heightIn(min = 76.dp).clickable {
-                                                    apiClient.updateChannelModel(chosenChannel.id, model)
-                                                    apiClient.selectChannel(chosenChannel.id)
-                                                    channelsVersion++
-                                                    pickerStatus = "当前模型：$model"
-                                                },
-                                                shape = RoundedCornerShape(20.dp),
-                                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                                border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                            ) {
-                                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(model, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                                                    if (selected) Text("✓", color = MaterialTheme.colorScheme.primary)
-                                                }
-                                            }
-                                        }
-                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                            CompactApiGrid(models, 230) { model, cell ->
+                                CompactApiChoice(model, null, model == chosenChannel.model, cell) {
+                                    if (model != chosenChannel.model) {
+                                        apiClient.updateChannelModel(chosenChannel.id, model)
+                                        channelsVersion++
                                     }
                                 }
                             }
-                            if (pickerStatus.isNotBlank()) Text(pickerStatus, modifier = Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                            if (pickerStatus.isNotBlank()) Text(pickerStatus, Modifier.padding(top = 6.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (reasoningOptions.isNotEmpty()) {
                         val selectedReasoningOption = reasoningOptions.firstOrNull { it.depth == reasoningDepth }
                             ?: reasoningOptions.firstOrNull { it.depth > 0 }
                             ?: reasoningOptions.firstOrNull()
-                        Text("思考深度", modifier = Modifier.padding(top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("思考深度", modifier = Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(28.dp)).padding(4.dp)) {
                             reasoningOptions.forEach { option ->
                                 Surface(
@@ -2747,7 +2697,7 @@ private fun AssistantScreen(
                             }
                         }
                     }
-                    Text("回复长度", Modifier.padding(top = 18.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("回复长度", Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     var customLength by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(responseBudget > 0) }
                     var digits by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (responseBudget > 0) responseBudget.toString() else "") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2768,7 +2718,6 @@ private fun AssistantScreen(
                             placeholder = { Text(if (customLength) "输入字数上限" else "跟随模型") }, trailingIcon = { Text("字") })
                     }
                     if (customLength && digits.isEmpty()) Text("未填写时使用默认长度", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { showModelPicker = false; showApiDialog = true }, modifier = Modifier.fillMaxWidth().padding(top = 14.dp)) { Text("管理渠道和模型　›") }
                 }
             }
         }
@@ -2873,6 +2822,43 @@ private fun indexFilterTitle(value: String): String = when (value) {
     "partial" -> "半索引"
     "unindexed" -> "未索引"
     else -> "全部"
+}
+
+@Composable
+private fun <T> CompactApiGrid(options: List<T>, minWidthDp: Int, cell: @Composable (T, Modifier) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = ((maxWidth.value + 6) / (minWidthDp + 6)).toInt().coerceIn(1, 4)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            options.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { option -> cell(option, Modifier.weight(1f)) }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, modifier: Modifier, select: () -> Unit) {
+    val palette = MaterialTheme.colorScheme
+    Surface(
+        onClick = select, modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) palette.secondaryContainer else palette.surfaceVariant,
+        border = BorderStroke(1.dp, if (selected) palette.primary else palette.outlineVariant.copy(alpha = .55f)),
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = if (detail == null) 2 else 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = palette.onSurfaceVariant)
+            }
+            if (selected) Text("✓", Modifier.padding(start = 4.dp), color = palette.primary, fontWeight = FontWeight.Bold)
+        }
+    }
 }
 
 @Composable
