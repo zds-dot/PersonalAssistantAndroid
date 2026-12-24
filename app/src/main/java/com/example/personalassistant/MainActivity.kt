@@ -719,6 +719,7 @@ private fun AssistantScreen(
         val query = fileQuery.trim()
         if (page == "search" && query.isNotEmpty()) {
             delay(160)
+            chatTrash = restoreChatSessions(context, true)
             val lexical = repository.searchGlobalText(query, searchCategory?.name)
             if (searchCategory == null || searchCategory == AssetCategory.TEXT) {
                 packageSearchResults = packageDirectory.searchContent(query, searchCategory == AssetCategory.TEXT)
@@ -1580,6 +1581,7 @@ private fun AssistantScreen(
         if (selectedIds.isNotEmpty()) selectedIds = emptySet() else goBack()
     }
 
+    var trashPreviewIndex by remember { mutableIntStateOf(0) }
     var trashChatPreview by remember { mutableStateOf<ChatSession?>(null) }
     fun restoreTrashedChat(session: ChatSession) {
         synchronized(chatTrashLock) {
@@ -1604,7 +1606,7 @@ private fun AssistantScreen(
                 Column(Modifier.fillMaxSize().padding(12.dp)) {
                     Text(session.title, style = MaterialTheme.typography.titleLarge, maxLines = 2)
                     if (session.messages.isEmpty()) Text("这段聊天没有消息。", Modifier.weight(1f).padding(top = 12.dp))
-                    else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                    else LazyColumn(Modifier.weight(1f), state = rememberLazyListState(initialFirstVisibleItemIndex = trashPreviewIndex), verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(vertical = 12.dp)) {
                         items(session.messages) { message ->
                             Surface(color = if (message.fromUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -1995,8 +1997,8 @@ private fun AssistantScreen(
             else LazyColumn(Modifier.weight(1f)) {
                 items(chatTrash, key = { it.id }) { session ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(session.title, Modifier.weight(1f).clickable { trashChatPreview = session }.padding(vertical = 12.dp), maxLines = 2)
-                        TextButton(onClick = { trashChatPreview = session }) { Text("查看") }
+                        Text(session.title, Modifier.weight(1f).clickable { trashPreviewIndex = 0; trashChatPreview = session }.padding(vertical = 12.dp), maxLines = 2)
+                        TextButton(onClick = { trashPreviewIndex = 0; trashChatPreview = session }) { Text("查看") }
                         TextButton(enabled = !sending, onClick = { restoreTrashedChat(session) }) { Text("恢复") }
                     }
                 }
@@ -2024,14 +2026,15 @@ private fun AssistantScreen(
                         }
                     }
                 }
-                val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) {
-                    sessions.flatMap { session ->
-                        val messages = if (session.id == activeSessionId) chatMessages else session.messages
+                fun chatMatches(source: List<ChatSession>) =
+                    source.flatMap { session ->
+                        val messages = session.messages
                         messages.flatMapIndexed { index, message ->
                             literalSearchExcerpts(message.text, fileQuery).map { Triple(session, index, it) to message.fromUser }
                         }
                     }
-                }
+                val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) { chatMatches(snapshotActiveSession()) }
+                val deletedHits = remember(chatTrash, fileQuery) { chatMatches(chatTrash) }
                 val assetHits = remember(searchResults, globalIndexSnippets, fileQuery) {
                     searchResults.flatMap { asset ->
                         val fields = listOf(
@@ -2053,16 +2056,44 @@ private fun AssistantScreen(
                         }
                     }
                 }
-                val resultCount = historyHits.size + assetHits.size + packageSearchResults.size
+                val groups = remember(assetHits) {
+                    val byType = assetHits.groupBy { it.first.inTrash to it.first.category }
+                    listOf(false, true).associateWith { trash ->
+                        categories.filterNotNull().mapNotNull { type ->
+                            byType[trash to type.name]?.let { type.label() to it }
+                        }
+                    }
+                }
+                val libraryGroups = groups.getValue(false)
+                val trashGroups = groups.getValue(true)
+                val libraryCount = libraryGroups.sumOf { it.second.size } + packageSearchResults.size
+                val trashCountHits = trashGroups.sumOf { it.second.size } + deletedHits.size
+                // Keep navigation aligned with LazyColumn headers, including empty sections.
+                val matchRows = remember(historyHits.size, groups, deletedHits.size, packageSearchResults.size) {
+                    buildList<Int> {
+                        var row = 1
+                        repeat(historyHits.size) { add(row++) }
+                        row++
+                        fun subgroup(count: Int) {
+                            if (count == 0) return
+                            row++
+                            repeat(count) { add(row++) }
+                        }
+                        libraryGroups.forEach { subgroup(it.second.size) }
+                        subgroup(packageSearchResults.size)
+                        row++
+                        subgroup(deletedHits.size)
+                        trashGroups.forEach { subgroup(it.second.size) }
+                    }
+                }
+                val resultCount = matchRows.size
                 val resultsList = rememberLazyListState()
                 var selectedMatch by remember(fileQuery, searchCategory) { mutableIntStateOf(0) }
                 val currentMatch = selectedMatch.coerceIn(0, (resultCount - 1).coerceAtLeast(0))
                 fun moveMatch(step: Int) {
                     if (resultCount == 0) return
                     selectedMatch = (currentMatch + step + resultCount) % resultCount
-                    val row = if (selectedMatch < historyHits.size) selectedMatch + 1
-                        else selectedMatch + 2 + if (historyHits.isEmpty()) 1 else 0
-                    scope.launch { resultsList.scrollToItem(row) }
+                    scope.launch { resultsList.scrollToItem(matchRows[selectedMatch]) }
                 }
                 if (fileQuery.isBlank()) {
                     Text("输入一次关键词，同时查聊天记录、资源库和回收站。资源类型筛选适用于资源库和回收站。", modifier = Modifier.padding(vertical = 12.dp))
@@ -2075,13 +2106,8 @@ private fun AssistantScreen(
                             modifier = Modifier.semantics { contentDescription = "下一条结果" }) { Text("↓") }
                     }
                     LazyColumn(state = resultsList, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        item {
-                            Text("聊天记录 · ${historyHits.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
-                        }
-                        if (historyHits.isEmpty()) {
-                            item { Text("没有匹配的聊天记录", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else itemsIndexed(historyHits) { matchIndex, (hit, fromUser) ->
+                        item { SearchHeading("聊天记录", historyHits.size, major = true) }
+                        itemsIndexed(historyHits) { matchIndex, (hit, fromUser) ->
                             val (session, index, snippet) = hit
                             ListItem(
                                 headlineContent = { Text(session.title + if (fromUser) " · 你" else " · 助手", maxLines = 1) },
@@ -2095,22 +2121,28 @@ private fun AssistantScreen(
                                 }
                             )
                         }
-                        item {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = Color(0xFFE4505B),
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
-                            Text("资源库、回收站和打包库 · ${assetHits.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                                color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
+                        fun androidx.compose.foundation.lazy.LazyListScope.resourceGroups(
+                            sections: List<Pair<String, List<Triple<Asset, String, String>>>>, start: Int
+                        ) {
+                            var offset = start
+                            sections.forEach { (title, hits) ->
+                                val base = offset
+                                item { SearchHeading(title, hits.size, major = false) }
+                                itemsIndexed(hits) { index, (file, label, snippet) ->
+                                    SearchResultRow(file, label, snippet, fileQuery, base + index == currentMatch,
+                                        onRename = { editName = file.userLabel ?: file.displayName; editNote = file.note; editAsset = file },
+                                        onIndex = { descriptionAsset = file }
+                                    ) { showAssetPreview(file, searchResults, "搜索结果") }
+                                }
+                                offset += hits.size
+                            }
                         }
-                        if (assetHits.isEmpty() && packageSearchResults.isEmpty()) {
-                            item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
-                        } else itemsIndexed(assetHits) { matchIndex, (file, label, snippet) ->
-                            SearchResultRow(file, if (file.inTrash) "回收站 · $label" else label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onRename = { editName = file.userLabel ?: file.displayName; editNote = file.note; editAsset = file }, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
-                        }
+                        item { SearchHeading("资源库", libraryCount, major = true) }
+                        resourceGroups(libraryGroups, historyHits.size)
+                        val packageStart = historyHits.size + libraryCount - packageSearchResults.size
+                        if (packageSearchResults.isNotEmpty()) item { SearchHeading("打包库", packageSearchResults.size, major = false) }
                         itemsIndexed(packageSearchResults) { matchIndex, hit ->
-                            val current = historyHits.size + assetHits.size + matchIndex == currentMatch
+                            val current = packageStart + matchIndex == currentMatch
                             ListItem(
                                 headlineContent = { Text(highlightSearch(hit.project.name, fileQuery, current), maxLines = 2) },
                                 overlineContent = { Text("打包库") },
@@ -2121,6 +2153,18 @@ private fun AssistantScreen(
                                 },
                             )
                         }
+                        item { SearchHeading("回收站", trashCountHits, major = true) }
+                        val trashStart = historyHits.size + libraryCount
+                        if (deletedHits.isNotEmpty()) item { SearchHeading("聊天记录", deletedHits.size, major = false) }
+                        itemsIndexed(deletedHits) { index, (hit, fromUser) ->
+                            val (session, position, snippet) = hit
+                            ListItem(
+                                headlineContent = { Text(session.title + if (fromUser) " · 你" else " · 助手", maxLines = 1) },
+                                supportingContent = { Text(highlightSearch(snippet, fileQuery, trashStart + index == currentMatch), maxLines = 4) },
+                                modifier = Modifier.clickable { trashPreviewIndex = position; trashChatPreview = session }
+                            )
+                        }
+                        resourceGroups(trashGroups, trashStart + deletedHits.size)
                     }
                 }
             } else if (page == "library") {
@@ -2213,21 +2257,9 @@ private fun AssistantScreen(
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     items(folders) { (folder, files) ->
-                        val cover = remember(files) {
-                            files.firstOrNull { it.category == AssetCategory.IMAGE.name }
-                                ?: files.firstOrNull()
-                        }
-                        Card(onClick = { openedFolder = folder; navigateTo("folder") }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (cover != null) AssetThumbnail(cover, Modifier.width(if (listView) 144.dp else 104.dp).height(if (listView) 106.dp else 96.dp).clip(RoundedCornerShape(7.dp)))
-                            Column(Modifier.weight(1f).padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(folderLabel(folder).substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
-                                if (folder?.contains('/') == true) {
-                                    Text(folder.substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 2)
-                                }
-                                Text("${files.size} 项", style = MaterialTheme.typography.bodySmall)
-                            }
-                            }
+                        FolderPreviewCard(folder, files, listView, compact) {
+                            openedFolder = folder
+                            navigateTo("folder")
                         }
                     }
                 }
@@ -2760,28 +2792,41 @@ private fun AssistantScreen(
     if (chooseMove) {
         val chosen = visibleFiles.filter { it.id in selectedIds }
         val category = chosen.map { it.category }.distinct().singleOrNull()
-        val destinations = if (category != null && Build.VERSION.SDK_INT >= 30 && chosen.all {
-                it.sourceFolder?.isNotEmpty() == true && Uri.parse(it.uri).authority == MediaStore.AUTHORITY
-            }) {
-            activeAssets.filter { it.category == category && Uri.parse(it.uri).authority == MediaStore.AUTHORITY }
-                .mapNotNull { it.sourceFolder }.distinct().filter { target -> target.isNotEmpty() && chosen.none { it.sourceFolder == target } }.sorted()
-        } else emptyList()
-        AlertDialog(
-            onDismissRequest = { chooseMove = false },
-            title = { Text("移动到同类文件夹") },
-            text = {
-                if (destinations.isEmpty()) Text("没有可移动到的同类手机文件夹，或这些文件的来源不支持移动。")
-                else Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    destinations.forEach { target ->
-                        TextButton(onClick = {
-                            chooseMove = false
-                            requestMove(chosen.map { it to target }, undoing = false)
-                        }, modifier = Modifier.fillMaxWidth()) { Text(target) }
+        val destinations = remember(activeAssets, chosen) {
+            val sources = chosen.map { it.sourceFolder }.toSet()
+            if (category == null || Build.VERSION.SDK_INT < 30 || chosen.any {
+                    it.sourceFolder.isNullOrEmpty() || Uri.parse(it.uri).authority != MediaStore.AUTHORITY
+                }) emptyMap() else activeAssets.filter {
+                    it.category == category && !it.sourceFolder.isNullOrEmpty() && it.sourceFolder !in sources &&
+                        Uri.parse(it.uri).authority == MediaStore.AUTHORITY
+                }.groupBy { it.sourceFolder.orEmpty() }.toSortedMap()
+        }
+        val names = remember(destinations) { destinations.keys.groupingBy { it.trimEnd('/').substringAfterLast('/') }.eachCount() }
+        Dialog(onDismissRequest = { chooseMove = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.84f), shape = RoundedCornerShape(18.dp)) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (category == "IMAGE") "移动到相册" else "移动到文件夹", style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f))
+                        Text("已选 ${chosen.size} 项", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { chooseMove = false }) { Text("取消") }
+                    }
+                    if (destinations.isEmpty()) Text("没有可用的同类目标文件夹，请检查所选文件的来源。")
+                    else LazyVerticalGrid(
+                        columns = GridCells.Adaptive(240.dp), modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(destinations.entries.toList(), key = { it.key }) { (target, files) ->
+                            val name = target.trimEnd('/').substringAfterLast('/')
+                            FolderPreviewCard(target, files, listView = false, compact = false, showParent = names[name] != 1) {
+                                chooseMove = false
+                                requestMove(chosen.map { it to target }, undoing = false)
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { chooseMove = false }) { Text("取消") } }
-        )
+            }
+        }
     }
     if (confirmBulkRemove) AlertDialog(
         onDismissRequest = { confirmBulkRemove = false },
@@ -2817,6 +2862,44 @@ private fun indexFilterTitle(value: String): String = when (value) {
     "partial" -> "半索引"
     "unindexed" -> "未索引"
     else -> "全部"
+}
+
+@Composable
+private fun FolderPreviewCard(
+    folder: String?, files: List<Asset>, listView: Boolean, compact: Boolean,
+    showParent: Boolean = true, onOpen: () -> Unit
+) {
+    val cover = remember(files) {
+        files.firstOrNull { it.category == AssetCategory.IMAGE.name }
+            ?: files.firstOrNull()
+    }
+    Card(onClick = { onOpen() }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (cover != null) AssetThumbnail(cover, Modifier.width(if (listView) 144.dp else 104.dp).height(if (listView) 106.dp else 96.dp).clip(RoundedCornerShape(7.dp)))
+        Column(Modifier.weight(1f).padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(folderLabel(folder).trimEnd('/').substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
+            if (showParent && folder?.contains('/') == true) {
+                Text(folder.trimEnd('/').substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+            }
+            Text("${files.size} 项", style = MaterialTheme.typography.bodySmall)
+        }
+        }
+    }
+}
+
+@Composable
+private fun SearchHeading(title: String, count: Int, major: Boolean) {
+    val color = if (major) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    Column(Modifier.fillMaxWidth().padding(top = if (major) 14.dp else 6.dp, bottom = 4.dp)) {
+        HorizontalDivider(color = color)
+        if (major) {
+            Spacer(Modifier.height(3.dp))
+            HorizontalDivider(color = color)
+        }
+        Text("$title · $count", color = if (major) color else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = if (major) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+    }
 }
 
 @Composable
