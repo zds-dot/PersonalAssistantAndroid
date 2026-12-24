@@ -21,6 +21,7 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (!inputData.getBoolean(KEY_API_REQUEST, false)) return@withContext Result.success()
         val database = Room.databaseBuilder(applicationContext, AssistantDatabase::class.java, "assistant-assets.db")
+            .enableMultiInstanceInvalidation()
             .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
             .build()
         val recognizer = ImageTextRecognizer(applicationContext)

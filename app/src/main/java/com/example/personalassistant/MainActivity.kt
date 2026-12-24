@@ -2160,7 +2160,11 @@ private fun AssistantScreen(
                             Text("已完成 ${indexProgress.complete} / ${indexProgress.total} 项 · 半索引 ${indexProgress.partial} 项；新增内容会自动计入。含回收站可读资源。",
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(top = 5.dp))
-                            Text("支持范围内的完成率：${indexProgress.complete}/${indexProgress.total}；未接入的格式 ${indexProgress.unsupported} 项。媒体描述和音频转写使用聊天页当前模型，文件会发送给当前 API 服务处理；不支持的格式不会计作完成。", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp))
+                            Text(
+                                if (indexMode == "ocr") "在本机识别图片文字，无需 API。没有文字的图片在检查后也计入完成。"
+                                else "画面描述使用聊天页当前 API 模型。",
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp)
+                            )
                             if (allIndexActive || allIndexPaused || indexProgress.percent < 100) {
                                 TextButton(
                                     onClick = { if (allIndexActive) pauseAllContentIndex() else indexRequest = emptySet() },
