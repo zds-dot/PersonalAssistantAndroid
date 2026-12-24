@@ -2254,7 +2254,7 @@ private fun AssistantScreen(
                 ) { selectedIds = it }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(visibleFiles, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
-                    AssetTile(asset, isSelected, showTrash, listView, densityLevel, indexStatus = if (showTrash) null else asset.contentIndexStatus(), onClick = {
+                    AssetTile(asset, isSelected, showTrash, listView, densityLevel, indexStatus = asset.contentIndexStatus(), onClick = {
                         if (selectedIds.isNotEmpty()) selectedIds = if (isSelected) selectedIds - asset.id else selectedIds + asset.id
                         else showAssetPreview(asset, visibleFiles, if (page == "folder") "当前文件夹" else "当前资源列表")
                     }, onLongClick = { selectedIds = if (isSelected) selectedIds - asset.id else selectedIds + asset.id })
@@ -2820,6 +2820,22 @@ private fun indexFilterTitle(value: String): String = when (value) {
 }
 
 @Composable
+private fun ImageIndexBadge(asset: Asset) {
+    val ocr = asset.lastIndexedAt?.let { it >= asset.modifiedAt } == true
+    val api = asset.visualIndexedAt?.let { it >= asset.modifiedAt } == true
+    val description = "OCR ${if (ocr) "已完成" else "未完成"}，API ${if (api) "已完成" else "未完成"}"
+    Row(
+        Modifier.clip(RoundedCornerShape(6.dp)).semantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Text("OCR", color = Color.White, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.background(if (ocr) Color(0xFF00695C) else Color(0xFF454954)).padding(horizontal = 4.dp, vertical = 2.dp))
+        Text("API", color = Color.White, style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.background(if (api) Color(0xFF633CB0) else Color(0xFF454954)).padding(horizontal = 4.dp, vertical = 2.dp))
+    }
+}
+
+@Composable
 private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, indexStatus: ContentIndexStatus?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val compact = densityLevel <= 2
     val tileModifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
@@ -2837,7 +2853,8 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                     if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", style = MaterialTheme.typography.bodySmall)
                 }
                 Column(horizontalAlignment = Alignment.End) {
-                    indexStatus?.let { IndexStatusBadge(it) }
+                    if (asset.category == AssetCategory.IMAGE.name) ImageIndexBadge(asset)
+                    else indexStatus?.let { IndexStatusBadge(it) }
                     if (selected) Text("已选", style = MaterialTheme.typography.labelSmall)
                 }
             }
@@ -2850,7 +2867,8 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                 AssetThumbnail(asset, Modifier.fillMaxSize())
                 if (asset.category == AssetCategory.VIDEO.name) Icon(Icons.Default.PlayArrow, "播放视频", modifier = Modifier.align(Alignment.Center).size(42.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .86f), CircleShape).padding(8.dp), tint = MaterialTheme.colorScheme.primary)
                 Row(Modifier.align(Alignment.TopEnd).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    indexStatus?.let { IndexStatusBadge(it) }
+                    if (asset.category == AssetCategory.IMAGE.name) ImageIndexBadge(asset)
+                    else indexStatus?.let { IndexStatusBadge(it) }
                     if (selected || inTrash) Checkbox(checked = selected, onCheckedChange = { onLongClick() }, modifier = Modifier.padding(2.dp))
                 }
                 if (asset.category == AssetCategory.AUDIO.name) Text("音频", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
