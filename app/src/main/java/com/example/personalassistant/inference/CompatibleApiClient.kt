@@ -162,6 +162,13 @@ class CompatibleApiClient(context: Context) {
             相关检索说法：给出 6 到 10 个互不重复的简短中文短语，涵盖口语、近义、氛围、场景和情节记忆入口，例如“很喜庆”“穿白色礼服的人”“像婚礼合照”；只写有画面依据的说法。
             同时写具体特征与较宽泛的类别。对有清晰特征的场景，可写常见正式名称、简称、俗称或地方口语；例如传统宗教画可记录人物数量、排列、手持物和可能的题材称呼，无法确认时标为可能。不要单独用宽泛词替代特征。把画面事实和可能解读分开；不猜身份、关系、经历或画面外信息，不把可能的故事/梗说成事实；避免笼统标签和重复堆词。
         """.trimIndent()
+        if (channel.protocol == ApiProtocol.OPENAI && isGeminiEndpoint(channel.baseUrl)) {
+            val attachments = frames.mapIndexed { index, frame ->
+                ApiAttachmentPart(name = "frame-${index + 1}.jpg", mimeType = "image/jpeg",
+                    base64Data = Base64.encodeToString(frame, Base64.NO_WRAP), kind = "image")
+            }
+            return@withContext completeGemini(channel.model, secret, prompt, 1000, emptyList(), attachments)
+        }
         val content = org.json.JSONArray().apply {
             put(JSONObject().put("type", "text").put("text", prompt))
             frames.forEach { frame ->

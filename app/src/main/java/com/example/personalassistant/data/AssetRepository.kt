@@ -123,10 +123,18 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         if (mediaUris.isEmpty()) null else MediaStore.createTrashRequest(context.contentResolver, mediaUris, trash).intentSender
     }
     suspend fun moveToTrash(ids: List<Long>) = dao.moveToTrash(ids, System.currentTimeMillis())
-    suspend fun restoreFromTrash(ids: List<Long>) = dao.restoreFromTrash(ids)
+    suspend fun restoreFromTrash(ids: List<Long>) {
+        val allowed = dao.getMany(ids).filter {
+            it.source != "media-missing" && (it.source != "album-trash" || Uri.parse(it.uri).authority == MediaStore.AUTHORITY)
+        }
+        require(allowed.size == ids.size) { "小米相册回收站里的原图请在相册恢复；永久删除的原文件无法恢复。" }
+        dao.restoreFromTrash(allowed.map(Asset::id))
+    }
     suspend fun cleanupExpiredTrash(now: Long = System.currentTimeMillis()): Int = withContext(Dispatchers.IO) {
         val cutoff = now - com.example.personalassistant.TRASH_RETENTION_MS
-        val expired = dao.getExpiredTrash(cutoff)
+        val expired = dao.getExpiredTrash(cutoff).filterNot {
+            it.category == AssetCategory.IMAGE.name || it.category == AssetCategory.VIDEO.name
+        }
         val removed = mutableListOf<Long>()
         expired.forEach { asset ->
             val uri = Uri.parse(asset.uri)
@@ -143,7 +151,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     suspend fun updateCategory(ids: List<Long>, category: AssetCategory) = dao.updateCategory(ids, category.name)
 
     suspend fun searchGlobalText(query: String, category: String?): List<Asset> =
-        dao.searchByMetadataTerm(query, category, limit = -1)
+        dao.searchByMetadataTerm(query, category, limit = -1, includeTrash = true)
 
     suspend fun searchByMetadata(query: String, categoryOverride: String? = null, inferCategory: Boolean = true): List<Asset> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().lowercase().filter { it.isLetterOrDigit() || it in "._-" }
@@ -194,6 +202,10 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val newName = requestedName.trim()
         require(newName.isNotBlank()) { "文件名不能为空" }
         val uri = Uri.parse(asset.uri)
+        if (asset.inTrash && (asset.source == "media-missing" || uri.scheme == "file")) {
+            dao.updateDetailsWithLabel(asset.id, newName.takeUnless { it == asset.displayName }, asset.note)
+            return@withContext
+        }
         val renamed = when {
             DocumentsContract.isDocumentUri(context, uri) -> DocumentsContract.renameDocument(context.contentResolver, uri, newName)
             uri.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !consentGranted -> {
@@ -323,9 +335,12 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             val (category, fullAccess) = scanInfo
             onProgress(MediaScanProgress(scanned, total, "正在扫描${collectionNames[category] ?: "媒体"}"))
             val folderColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "_data"
-            val projection = arrayOf(folderColumn, MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+            val projection = arrayOf(folderColumn, MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED) +
+                if (Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.IS_TRASHED) else emptyArray()
             try {
-                val cursor = resolver.query(collection, projection, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC") ?: return@forEach
+                val cursor = (if (Build.VERSION.SDK_INT >= 30) resolver.query(collection, projection,
+                    android.os.Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }, null)
+                    else resolver.query(collection, projection, null, null, null)) ?: return@forEach
                 cursor.use {
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
                 val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -343,20 +358,23 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
                         category = categoryFor(cursor.getString(mimeCol) ?: mime, name).name,
                         sizeBytes = cursor.getLong(sizeCol), modifiedAt = cursor.getLong(dateCol) * 1000,
                         sourceFolder = folder)
+                    val isTrash = Build.VERSION.SDK_INT >= 30 && cursor.getInt(6) != 0
                     val existing = dao.getByUri(asset.uri)
                     val moved = if (existing == null) dao.findMovedMediaCandidates(asset.category, asset.displayName, asset.sizeBytes)
                         .filter { it.uri !in seenUris }.singleOrNull() else null
                     val previous = existing ?: moved
-                    if (previous == null) dao.insert(asset) else {
-                        val unchanged = previous.modifiedAt == asset.modifiedAt
-                        dao.upsert(asset.copy(
+                    val state = syncMediaTrashState(asset, previous, isTrash)
+                    if (previous == null) dao.insert(state) else {
+                        val unchanged = previous.sizeBytes == asset.sizeBytes &&
+                            (previous.modifiedAt == asset.modifiedAt || isTrash || previous.inTrash)
+                        dao.upsert(state.copy(
                             id = previous.id, note = previous.note, userLabel = previous.userLabel,
-                            lastIndexedAt = if (unchanged) previous.lastIndexedAt else null,
+                            lastIndexedAt = if (unchanged) previous.lastIndexedAt?.coerceAtLeast(asset.modifiedAt) else null,
                             visionLabels = if (unchanged) previous.visionLabels else "",
                             imageDescription = if (unchanged) previous.imageDescription else "",
                             visualDescription = if (unchanged) previous.visualDescription else "",
-                            visualIndexedAt = if (unchanged) previous.visualIndexedAt else null,
-                            source = previous.source, inTrash = previous.inTrash, trashedAt = previous.trashedAt
+                            visualIndexedAt = if (unchanged) previous.visualIndexedAt?.coerceAtLeast(asset.modifiedAt) else null,
+                            searchableText = if (unchanged) previous.searchableText else ""
                         ))
                     }
                     scanned++
@@ -374,9 +392,18 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         if (fullyScanned.isNotEmpty()) {
             onProgress(MediaScanProgress(scanned, total, "正在核对已移走或删除的记录"))
             val stale = dao.getDeviceMediaAssets().filter { it.category in fullyScanned && it.uri !in seenUris }
-            stale.forEach { semanticDao.deleteChunksFor(it.id) }
-            stale.map { it.id }.chunked(500).forEach { dao.deleteAssets(it) }
+            val visual = setOf(AssetCategory.IMAGE.name, AssetCategory.VIDEO.name)
+            val retained = stale.filter { it.category in visual } + dao.getExternalTrashRows().filter {
+                it.source == "album-trash" && Uri.parse(it.uri).authority == MediaStore.AUTHORITY &&
+                    it.category in fullyScanned && it.uri !in seenUris
+            }
+            retained.map(Asset::id).chunked(500).forEach { dao.markMediaUnavailable(it, System.currentTimeMillis()) }
+            val other = stale.filterNot { it.category in visual }
+            other.forEach { semanticDao.deleteChunksFor(it.id) }
+            other.map(Asset::id).chunked(500).forEach { dao.deleteAssets(it) }
         }
+        syncVisibleGalleryTrash()
+        enqueueTrashIndexes()
         scanned
     }
 
@@ -392,11 +419,16 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         }
         val folderColumn = if (Build.VERSION.SDK_INT >= 29) MediaStore.MediaColumns.RELATIVE_PATH else "_data"
         val projection = arrayOf(folderColumn, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED)
+            MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED) +
+            if (Build.VERSION.SDK_INT >= 30) arrayOf(MediaStore.MediaColumns.IS_TRASHED) else emptyArray()
         val row = try { resolverQuery(uri, projection) } catch (_: Exception) { return@withContext false }
         if (row == null) {
             val old = dao.getByUri(uri.toString()) ?: return@withContext true
-            if (!old.inTrash && dao.deleteDeviceMediaUri(uri.toString()) > 0) semanticDao.deleteChunksFor(old.id)
+            if (old.category == AssetCategory.IMAGE.name || old.category == AssetCategory.VIDEO.name) {
+                dao.markMediaUnavailable(listOf(old.id), System.currentTimeMillis())
+            } else if (dao.deleteDeviceMediaUri(uri.toString()) > 0) {
+                semanticDao.deleteChunksFor(old.id)
+            }
             return@withContext true
         }
         val name = row.name
@@ -407,22 +439,71 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val existing = dao.getByUri(uri.toString())
         val movedCandidate = if (existing == null) dao.findMovedMediaCandidates(category, name, size).singleOrNull() else null
         val previous = existing ?: movedCandidate
-        val unchanged = previous != null && previous.sizeBytes == size && previous.modifiedAt == modified
-        val updated = Asset(uri = uri.toString(), displayName = name, mimeType = mime, category = category,
+        val unchanged = previous != null && previous.sizeBytes == size &&
+            (previous.modifiedAt == modified || row.trashed || previous.inTrash)
+        val updated = syncMediaTrashState(Asset(uri = uri.toString(), displayName = name, mimeType = mime, category = category,
             sizeBytes = size, modifiedAt = modified, sourceFolder = folder, id = previous?.id ?: 0,
             source = previous?.source ?: "device", note = previous?.note.orEmpty(), userLabel = previous?.userLabel,
             inTrash = previous?.inTrash ?: false, trashedAt = previous?.trashedAt,
             visionLabels = if (unchanged) previous?.visionLabels.orEmpty() else "",
             imageDescription = if (unchanged) previous?.imageDescription.orEmpty() else "",
             searchableText = if (unchanged) previous?.searchableText.orEmpty() else "",
-            lastIndexedAt = if (unchanged) previous?.lastIndexedAt else null,
+            lastIndexedAt = if (unchanged) previous?.lastIndexedAt?.coerceAtLeast(modified) else null,
             visualDescription = if (unchanged) previous?.visualDescription.orEmpty() else "",
-            visualIndexedAt = if (unchanged) previous?.visualIndexedAt else null)
+            visualIndexedAt = if (unchanged) previous?.visualIndexedAt?.coerceAtLeast(modified) else null), previous, row.trashed)
         dao.upsert(updated)
+        if (updated.source == "album-trash" && existing?.source != "album-trash") enqueueTrashIndexes()
         true
     }
 
-    private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long, val folder: String?)
+    private suspend fun enqueueTrashIndexes() {
+        val channel = com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() ?: return
+        val ocr = dao.pendingTrashOcrIds()
+        if (ocr.isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
+        val visual = dao.pendingTrashVisualIds()
+        if (visual.isNotEmpty()) VisionImageIndexWorker.enqueueAllPending(context, channel.id)
+    }
+
+    private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long,
+                                     val folder: String?, val trashed: Boolean)
+
+    private fun syncMediaTrashState(asset: Asset, previous: Asset?, trashed: Boolean): Asset {
+        if (!trashed) return asset.copy(source = "device", inTrash = false, trashedAt = null)
+        val readable = runCatching {
+            context.contentResolver.openFileDescriptor(Uri.parse(asset.uri), "r")?.use { true } ?: false
+        }.getOrDefault(false)
+        return asset.copy(source = if (readable) "album-trash" else "media-missing", inTrash = true,
+            trashedAt = previous?.trashedAt ?: System.currentTimeMillis())
+    }
+
+    private suspend fun syncVisibleGalleryTrash() {
+        if (Build.VERSION.SDK_INT >= 30 && !android.os.Environment.isExternalStorageManager()) return
+        val folder = java.io.File(android.os.Environment.getExternalStorageDirectory(), "DCIM/.globalTrash")
+        val files = folder.listFiles() ?: return
+        val previous = dao.getExternalTrashRows()
+        val byUri = previous.associateBy(Asset::uri)
+        val missing = previous.filter { it.source == "media-missing" }.groupBy { it.displayName to it.sizeBytes }
+        val seen = mutableSetOf<String>()
+        val claimed = mutableSetOf<Long>()
+        for (file in files) {
+            if (!file.isFile || !file.canRead() || file.length() <= 0L) continue
+            val name = file.name.removePrefix(".")
+            val mime = android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(file.extension.lowercase()) ?: continue
+            val category = categoryFor(mime, name)
+            if (category != AssetCategory.IMAGE && category != AssetCategory.VIDEO) continue
+            val uri = Uri.fromFile(file).toString()
+            seen += uri
+            val old = byUri[uri] ?: missing[name to file.length()]?.singleOrNull()?.takeIf { claimed.add(it.id) }
+            if (old?.uri == uri && old.source == "album-trash") continue
+            val record = old ?: Asset(uri = uri, displayName = name, mimeType = mime, category = category.name,
+                sizeBytes = file.length(), modifiedAt = file.lastModified(), sourceFolder = "DCIM/.globalTrash")
+            dao.upsert(record.copy(uri = uri, source = "album-trash", inTrash = true,
+                trashedAt = record.trashedAt ?: System.currentTimeMillis()))
+        }
+        val gone = previous.filter { it.source == "album-trash" && Uri.parse(it.uri).scheme == "file" && it.uri !in seen }
+        gone.map(Asset::id).chunked(500).forEach { dao.markMediaUnavailable(it, System.currentTimeMillis()) }
+    }
 
     private fun resolverQuery(uri: Uri, projection: Array<String>): MediaStoreRow? {
         val cursor = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -440,7 +521,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             val modified = it.getLong(4) * 1000
             val location = it.getString(0)
             val folder = if (Build.VERSION.SDK_INT >= 29) location?.trimEnd('/') else location?.substringBeforeLast('/', "")
-            return MediaStoreRow(name, mime, size, modified, folder)
+            return MediaStoreRow(name, mime, size, modified, folder, it.columnCount > 5 && it.getInt(5) != 0)
         }
     }
 

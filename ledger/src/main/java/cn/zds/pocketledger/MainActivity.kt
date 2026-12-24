@@ -234,7 +234,7 @@ private fun LedgerScreen(model: LedgerViewModel) {
                         Text("确认悬浮记账后，整屏截图和 OCR 原文会一起发给助手当前的图片模型。")
                         Spacer(Modifier.height(8.dp))
                         Text("此版本暂无备份与还原功能。卸载应用或清除应用数据会删除本机流水。")
-                        HistoricalBillImport(model)
+                        HistoricalBillImport(model, categoryBook, period, previewDay)
                     }
                 }
             }
@@ -700,27 +700,48 @@ private fun ScreenLedgerButton() {
 }
 
 @Composable
-private fun HistoricalBillImport(model: LedgerViewModel) {
+private fun HistoricalBillImport(model: LedgerViewModel, book: CategoryBook, period: LedgerPeriod, selectedDay: LocalDate) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var preview by remember { mutableStateOf<BillPreview?>(null) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var useApi by rememberSaveable { mutableStateOf(true) }
+    var previewPeriod by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             busy = true
+            val targetPeriod = period
+            val targetDay = selectedDay
+            val analyze = useApi
             scope.launch {
                 try {
-                    preview = withContext(Dispatchers.IO) {
+                    message = "正在读取账单…"
+                    val parsed = withContext(Dispatchers.IO) {
                         val bytes = context.contentResolver.openInputStream(uri)?.use { readBillBytes(it) }
                             ?: throw java.io.IOException()
                         parseBill(bytes)
                     }
+                    val categorized = if (analyze && parsed.rows.isNotEmpty()) {
+                        message = "正在用助手当前模型分析账单…"
+                        categorizeBill(parsed, book, context.ledgerRecognition()) { done, total ->
+                            message = "AI 已分类 $done / $total 笔"
+                        }
+                    } else parsed
+                    val selected = targetDay.toString()
+                    preview = categorized.copy(rows = categorized.rows.map {
+                        if (targetPeriod.matches(it.date)) it else it.copy(date = selected)
+                    })
+                    previewPeriod = "${targetPeriod.label}。超出所选范围的交易记到 $selected。"
                     message = ""
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: IllegalArgumentException) {
-                    message = e.message ?: "无法识别账单。"
+                    message = e.message ?: "无法识别账单，可关闭 AI 分类后重新选择文件。"
                 } catch (_: java.io.IOException) {
                     message = "无法打开账单。"
+                } catch (e: Exception) {
+                    message = "AI 分类未完成。可以关闭 AI 分类重新导入。 ${e.message.orEmpty().take(120)}"
                 } finally {
                     busy = false
                 }
@@ -729,7 +750,11 @@ private fun HistoricalBillImport(model: LedgerViewModel) {
     }
     Spacer(Modifier.height(12.dp))
     Text("历史账单", style = MaterialTheme.typography.titleMedium)
-    Text("在微信或支付宝导出个人账单后，选择已解压的 CSV。选取文件后先核对可导入条数。")
+    Text("导入范围：${period.label}")
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Switch(checked = useApi, onCheckedChange = { useApi = it }, enabled = !busy)
+        Text("用当前 AI 模型分类")
+    }
     OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !busy) {
         Text("导入微信／支付宝 CSV")
     }
@@ -739,10 +764,14 @@ private fun HistoricalBillImport(model: LedgerViewModel) {
             onDismissRequest = { if (!busy) preview = null },
             title = { Text("核对账单") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(previewPeriod)
                     Text("可识别 ${bill.rows.size} 笔，跳过 ${bill.skipped} 笔。导入时按交易编号去重。")
-                    bill.rows.take(5).forEach { row ->
-                        Text("${row.date} · ${row.title} · ${row.kind.label} ${money(row.cents)}")
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(bill.rows, key = { it.id }) { row ->
+                            Text("${row.date} · ${row.title} · ${row.category} · ${row.kind.label} ${money(row.cents)}",
+                                modifier = Modifier.padding(vertical = 4.dp))
+                        }
                     }
                 }
             },
@@ -754,7 +783,7 @@ private fun HistoricalBillImport(model: LedgerViewModel) {
                         preview = null
                         message = if (count == null) "导入失败，请重试。" else "已新增 ${count} 笔，${bill.rows.size - count} 笔已存在。"
                     }
-                }) { Text("导入") }
+                }) { Text("继续导入") }
             },
             dismissButton = { TextButton(onClick = { preview = null }, enabled = !busy) { Text("取消") } }
         )

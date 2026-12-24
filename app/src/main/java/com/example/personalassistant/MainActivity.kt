@@ -2026,13 +2026,13 @@ private fun AssistantScreen(
                                 color = Color(0xFFE4505B),
                                 modifier = Modifier.padding(vertical = 12.dp),
                             )
-                            Text("资源库和打包库 · ${assetHits.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            Text("资源库、回收站和打包库 · ${assetHits.size + packageSearchResults.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                                 color = if (isWarmVisualTheme()) Color(0xFF252525) else Color(0xFF36E7FF), modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (assetHits.isEmpty() && packageSearchResults.isEmpty()) {
                             item { Text("没有匹配的资源", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 10.dp)) }
                         } else itemsIndexed(assetHits) { matchIndex, (file, label, snippet) ->
-                            SearchResultRow(file, label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
+                            SearchResultRow(file, if (file.inTrash) "回收站 · $label" else label, snippet, fileQuery, historyHits.size + matchIndex == currentMatch, onIndex = { descriptionAsset = file }) { showAssetPreview(file, searchResults, "搜索结果") }
                         }
                         itemsIndexed(packageSearchResults) { matchIndex, hit ->
                             val current = historyHits.size + assetHits.size + matchIndex == currentMatch
@@ -3066,7 +3066,13 @@ private fun AssetCollectionViewer(
             VerticalPager(state = pager, userScrollEnabled = !videoLocked, modifier = Modifier.fillMaxSize(), key = { assets[it].id }) { index ->
                 val asset = assets[index]
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    when (asset.category) {
+                    if (asset.source == "media-missing") {
+                        Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("原文件当前不可读取，已保留回收站索引。", color = Color.White)
+                            val index = asset.visualDescription.ifBlank { asset.imageDescription }
+                            if (index.isNotBlank()) Text(index.take(450), color = Color.LightGray)
+                        }
+                    } else when (asset.category) {
                         AssetCategory.IMAGE.name -> {
                             val zoomState = imageZoomStates.getOrPut(asset.uri) { ImageZoomState() }
                             ClearImagePreview(asset, Modifier.fillMaxSize(), zoomState)
