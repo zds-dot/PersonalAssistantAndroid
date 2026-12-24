@@ -409,7 +409,7 @@ private fun chatContext(messages: List<ChatMessage>): String = messages.takeLast
     message.text.takeIf { it.isNotBlank() }?.let { "${if (message.fromUser) "用户" else "助手"}：$it" }
 }.joinToString("\n").takeLast(5_500)
 
-private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|图像|图里|图中|那张|这张|一张|画面|画着|拍到|视频|片段|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|记得|印象|模糊|大概|相近|类似|像是|情节|内容大概|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
+private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜一下|有没有|哪个文件|文件名|照片|图片|图像|图里|图中|那张|这张|一张|画面|画着|拍到|视频|片段|录音|音频|文档|word|pdf|excel|ppt|资源库|之前保存|我存|文件夹|文件|回收站|垃圾桶|记得|印象|模糊|大概|相近|类似|像是|情节|内容大概|以前|曾经|那篇|某篇|提到|写过|看过", RegexOption.IGNORE_CASE).containsMatchIn(text)
 
 private const val TEXT_SEARCH_GROUP = "TEXTLIKE"
 private fun requestedResourceCategory(text: String): String? = when {
@@ -1358,7 +1358,7 @@ private fun AssistantScreen(
                 val evidence = found.mapIndexed { index, asset ->
                     val snippet = assetEvidenceSnippet(asset, message)
                     val lane = if (textSupplements.any { it.id == asset.id }) "补充文本" else "主结果"
-                    "${index + 1}. $lane；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；关键词匹配；命中片段：${snippet.ifBlank { "无" }}"
+                    "${index + 1}. $lane；位置：${if (asset.inTrash) "回收站（未恢复）" else "资源库"}；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；关键词匹配；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
@@ -1731,14 +1731,14 @@ private fun AssistantScreen(
                     Text("${apiClient.activeChannel()?.model ?: "选择模型"} ▾", maxLines = 1, color = if (redTheme) Color(0xFF353535) else MaterialTheme.colorScheme.primary)
                 }
                 ThemeStyleSwitch(redTheme, onThemeChange)
-                ChatIconHint("统一搜索聊天记录和资源库") {
+                ChatIconHint("统一搜索聊天记录、资源库和回收站") {
                     IconButton(onClick = {
                         fileQuery = ""
                         searchCategory = null
                         searchReturnPage = "chat"
                         navigateTo("search")
                     }) {
-                        Icon(Icons.Default.Search, "搜索聊天记录和资源库", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.Search, "搜索聊天记录、资源库和回收站", tint = if (redTheme) Color(0xFF252525) else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 ChatIconHint("打开资源库") {
@@ -1931,7 +1931,7 @@ private fun AssistantScreen(
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
                         modifier = Modifier.weight(1f).background(if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color.Transparent, RoundedCornerShape(12.dp)), singleLine = true,
-                        label = { Text("搜索聊天记录与资源库") }
+                        label = { Text("搜索聊天记录、资源库和回收站") }
                     )
                     Box {
                         TextButton(onClick = { searchScopeMenu = true }) {
@@ -1990,7 +1990,7 @@ private fun AssistantScreen(
                     scope.launch { resultsList.scrollToItem(row) }
                 }
                 if (fileQuery.isBlank()) {
-                    Text("输入一次关键词，同时查聊天记录和资源库。资源类型筛选只影响资源库结果。", modifier = Modifier.padding(vertical = 12.dp))
+                    Text("输入一次关键词，同时查聊天记录、资源库和回收站。资源类型筛选适用于资源库和回收站。", modifier = Modifier.padding(vertical = 12.dp))
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("第 ${if (resultCount == 0) 0 else currentMatch + 1} 处 / 共 $resultCount 处", modifier = Modifier.weight(1f))
@@ -2795,7 +2795,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
                 AssetThumbnail(asset, Modifier.size((48 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
                 Column(Modifier.weight(1f).padding(horizontal = (4 + densityLevel * 2).dp)) {
-                    Text(asset.userLabel ?: asset.displayName, maxLines = if (compact) 1 else 2)
+                    Text((if (asset.inTrash) "回收站 · " else "") + (asset.userLabel ?: asset.displayName), maxLines = if (compact) 1 else 2)
                     if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
                     if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", style = MaterialTheme.typography.bodySmall)
                 }
@@ -2819,7 +2819,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
                 if (asset.category == AssetCategory.AUDIO.name) Text("音频", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 5.dp else 8.dp, vertical = (2 + densityLevel).dp)) {
-                Text(asset.userLabel ?: asset.displayName, maxLines = if (compact) 1 else 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                Text((if (asset.inTrash) "回收站 · " else "") + (asset.userLabel ?: asset.displayName), maxLines = if (compact) 1 else 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
@@ -2840,7 +2840,7 @@ private fun ChatResourceResultTile(asset: Asset, rank: Int, onIndex: () -> Unit,
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text("$rank. ${asset.userLabel ?: asset.displayName}", maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                Text("$rank. ${if (asset.inTrash) "回收站 · " else ""}${asset.userLabel ?: asset.displayName}", maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 Text("${categoryLabel(asset.category)} · ${asset.sourceFolder ?: "资源库"}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 val preview = asset.visualDescription.ifBlank { asset.imageDescription.ifBlank { asset.searchableText } }
                     .replace(Regex("\\s+"), " ").take(96)

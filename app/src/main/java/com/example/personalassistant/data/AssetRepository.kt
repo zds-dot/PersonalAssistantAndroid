@@ -151,7 +151,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     suspend fun updateCategory(ids: List<Long>, category: AssetCategory) = dao.updateCategory(ids, category.name)
 
     suspend fun searchGlobalText(query: String, category: String?): List<Asset> =
-        dao.searchByMetadataTerm(query, category, limit = -1, includeTrash = true)
+        dao.searchByMetadataTerm(query, category)
 
     suspend fun searchByMetadata(query: String, categoryOverride: String? = null, inferCategory: Boolean = true): List<Asset> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().lowercase().filter { it.isLetterOrDigit() || it in "._-" }
@@ -175,17 +175,21 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             }
         }.distinct()
         val matches = linkedMapOf<Long, Asset>()
+        val excerpts = semanticDao.matchingIndexText(subject, category).associate { it.assetId to it.text }
         dao.searchByMetadataTerm(query.trim(), category).forEach { matches[it.id] = it }
         if (subject != query.trim()) dao.searchByMetadataTerm(subject, category).forEach { matches[it.id] = it }
         visionTerms.forEach { term -> dao.searchByMetadataTerm(term, category).forEach { matches[it.id] = it } }
-        matches.values.map { asset ->
+        matches.values.map { original ->
+            val excerpt = excerpts[original.id]
+            val asset = if (excerpt == null || original.searchableText.contains(excerpt)) original
+                else original.copy(searchableText = excerpt + "\n" + original.searchableText)
             val labels = listOf(asset.displayName, asset.userLabel.orEmpty(), asset.note, asset.sourceFolder.orEmpty(), asset.visionLabels, asset.imageDescription, asset.visualDescription, asset.searchableText)
             val metadata = labels.joinToString(" ").lowercase()
             val exactSubject = labels.any { it.contains(subject, ignoreCase = true) }
             val originalHits = terms.count { metadata.contains(it) }
             val visualHits = visionTerms.drop(terms.size).count { asset.imageDescription.contains(it, ignoreCase = true) || asset.visualDescription.contains(it, ignoreCase = true) }
             val bodyHits = terms.count { asset.searchableText.contains(it, ignoreCase = true) }
-            asset to (originalHits * 2 + bodyHits * 4 + visualHits * 2 + if (exactSubject) 32 else 0)
+            asset to (originalHits * 4 + bodyHits * 4 + visualHits * 2 + if (exactSubject) 32 else 0)
         }.filter { (_, score) -> score >= 4 }
             .sortedWith(compareByDescending<Pair<Asset, Int>> { it.second }.thenByDescending { it.first.modifiedAt })
             .take(10).map { it.first }

@@ -41,7 +41,7 @@ data class IndexTextMatch(val assetId: Long, val text: String)
 
 @Dao
 interface SemanticDao {
-    @Query("SELECT c.assetId, c.text FROM asset_chunks c JOIN assets a ON a.id = c.assetId WHERE a.inTrash = 0 AND (:category IS NULL OR a.category = :category) AND instr(lower(c.text), lower(:query)) > 0 ORDER BY c.chunkIndex")
+    @Query("SELECT c.assetId, c.text FROM asset_chunks c JOIN assets a ON a.id = c.assetId WHERE (:category IS NULL OR (:category = 'TEXTLIKE' AND a.category IN ('TEXT','WORD','EXCEL','PPT','PDF')) OR a.category = :category) AND instr(lower(c.text), lower(:query)) > 0 ORDER BY c.chunkIndex")
     suspend fun matchingIndexText(query: String, category: String?): List<IndexTextMatch>
     @Query("SELECT * FROM asset_chunks WHERE assetId = :assetId ORDER BY chunkIndex")
     suspend fun chunksFor(assetId: Long): List<AssetChunk>
@@ -55,7 +55,7 @@ interface SemanticDao {
     @Query("SELECT * FROM asset_chunks ORDER BY assetId, chunkIndex")
     suspend fun allChunks(): List<AssetChunk>
 
-    @Query("SELECT asset_chunks.* FROM asset_chunks INNER JOIN assets ON assets.id = asset_chunks.assetId WHERE assets.inTrash = 0 AND (:category IS NULL OR (:category = 'TEXTLIKE' AND assets.category IN ('TEXT','WORD','EXCEL','PPT','PDF')) OR assets.category = :category) ORDER BY asset_chunks.assetId, asset_chunks.chunkIndex")
+    @Query("SELECT asset_chunks.* FROM asset_chunks INNER JOIN assets ON assets.id = asset_chunks.assetId WHERE (:category IS NULL OR (:category = 'TEXTLIKE' AND assets.category IN ('TEXT','WORD','EXCEL','PPT','PDF')) OR assets.category = :category) ORDER BY asset_chunks.assetId, asset_chunks.chunkIndex")
     suspend fun chunksForSearch(category: String?): List<AssetChunk>
 
     @Query("SELECT COUNT(*) FROM asset_chunks")
@@ -65,11 +65,11 @@ interface SemanticDao {
     suspend fun indexedAssetCount(): Int
 
     /** Text-bearing assets (searchableText filled by the text indexer). */
-    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category IN ('TEXT','WORD','EXCEL','PPT','PDF') AND length(searchableText) > 0 ORDER BY modifiedAt DESC")
+    @Query("SELECT * FROM assets WHERE category IN ('TEXT','WORD','EXCEL','PPT','PDF') AND length(searchableText) > 0 ORDER BY modifiedAt DESC")
     suspend fun assetsWithEmbeddableText(): List<Asset>
 
     /** Images that carry a description/note/label worth embedding. */
-    @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (length(imageDescription) > 0 OR length(visualDescription) > 0 OR length(note) > 0 OR length(COALESCE(userLabel,'')) > 0) ORDER BY modifiedAt ASC")
+    @Query("SELECT * FROM assets WHERE category = 'IMAGE' AND (length(imageDescription) > 0 OR length(visualDescription) > 0 OR length(note) > 0 OR length(COALESCE(userLabel,'')) > 0) ORDER BY modifiedAt ASC")
     suspend fun imagesWithDescription(): List<Asset>
 
     @Query("SELECT * FROM assets WHERE id IN (:ids)")

@@ -28,7 +28,7 @@ internal fun resourceReadKind(message: String): ResourceReadKind? {
 internal fun ResourceReadKind.accepts(asset: Asset): Boolean {
     val image = asset.category == AssetCategory.IMAGE.name
     val document = asset.category in setOf("TEXT", "WORD", "EXCEL", "PPT", "PDF")
-    return !asset.inTrash && when (this) {
+    return when (this) {
         ResourceReadKind.IMAGE -> image
         ResourceReadKind.DOCUMENT -> document
         ResourceReadKind.EITHER -> image || document
