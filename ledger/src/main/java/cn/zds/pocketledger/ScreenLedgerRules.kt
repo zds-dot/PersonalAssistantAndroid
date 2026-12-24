@@ -30,10 +30,10 @@ internal sealed interface ScreenRead {
 
 private val refundStates = listOf("退款已到账", "退款完成", "退款成功", "退款到账", "已退款")
 private val transferStates = listOf("转入成功", "转出成功", "转账成功", "转账已收款", "转账已到账")
-private val incomeStates = listOf("工资到账", "转账已入账", "收款成功", "收款到账", "实收款")
+private val incomeStates = listOf("卖家已收款", "货款到账", "工资到账", "转账已入账", "收款成功", "收款到账", "实收款")
 private val paidStates = listOf("扣款成功", "消费成功", "已扣款", "支付成功", "付款成功", "支付完成", "已支付", "已付款", "付款完成", "微信支付成功", "已完成支付")
 private val neutralStates = listOf("交易成功", "交易完成", "已完成", "订单已完成")
-private val pendingStates = listOf("未扣款", "待入账", "未到账", "交易失败", "退款处理中", "待收款", "待支付", "待付款", "未支付", "未付款", "支付中", "支付失败", "转账失败", "付款失败", "已取消", "已退回", "等待付款", "请输入支付密码")
+private val pendingStates = listOf("未扣款", "待入账", "待结算", "未到账", "交易失败", "退款处理中", "待收款", "待支付", "待付款", "未支付", "未付款", "支付中", "支付失败", "转账失败", "付款失败", "已取消", "已退回", "等待付款", "请输入支付密码")
 private val amountNumber = "(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]{1,2})?"
 private val exactAmount = Regex("^([+−-])?\\s*¥?\\s*($amountNumber)\\s*元?$")
 private val shownAmount = Regex("^([+−-])?\\s*(?:¥\\s*($amountNumber)|([0-9]+\\.[0-9]{2})|([0-9]+)\\s*元)\\s*元?$")
@@ -41,7 +41,7 @@ private val dateTime = Regex("(?<![0-9])([0-9]{4})\\s*[-/.年]\\s*([0-9]{1,2})\\
 private val refLabels = listOf("微信支付单号", "交易订单号", "支付宝交易号", "转账单号", "交易单号", "交易号")
 private val goodsLabels = listOf("商品名称", "商品说明", "商品描述", "商品信息", "商品详情名称", "商品", "交易商品", "货物名称", "货物", "货品名称", "货品",
     "菜品名称", "菜品", "服务名称", "服务项目", "消费项目", "项目名称", "订单标题", "订单名称", "商品或服务", "消费内容", "项目内容", "货物信息", "购买商品", "购买项目", "费用项目", "商品全称")
-private val merchantLabels = listOf("商家名称", "商户全称", "商户简称", "商户名称", "交易对方", "收款方", "商户", "商家", "店铺名称", "门店名称", "门店")
+private val merchantLabels = listOf("商家名称", "商户全称", "商户简称", "商户名称", "交易对方", "转账人", "付款方", "付款人", "收款方", "商户", "商家", "店铺名称", "门店名称", "门店")
 private val payTimeLabels = listOf("入账时间", "扣款时间", "消费时间", "支付时间", "付款时间", "转账时间", "到账时间", "退款时间", "收款时间")
 private val generalTimeLabels = listOf("交易日期", "记账日期", "入账日期", "交易时间", "完成时间", "下单时间", "订单时间")
 private val channelLabels = listOf("支付机构", "支付渠道", "支付平台")
@@ -49,7 +49,7 @@ private val orderPlatformLabels = listOf("购物平台", "订单平台", "订单
 private val methodLabels = listOf("支付方式", "付款方式", "扣款账户", "付款账户")
 private val statusLabels = listOf("交易状态", "支付状态", "当前状态", "订单状态", "退款状态", "账单状态")
 private val payLabels = listOf("支出金额", "扣款金额", "消费金额", "实际扣款", "实付金额", "实付", "实际支付", "实际付款", "支付金额", "付款金额", "实付款", "实付款项", "合计实付")
-private val incomeLabels = listOf("收入金额", "入账金额", "实收金额", "实收", "到账金额", "收款金额", "实际到账")
+private val incomeLabels = listOf("收入金额", "入账金额", "实收金额", "结算到账金额", "实收", "到账金额", "收款金额", "实际到账")
 private val refundLabels = listOf("退款金额", "实退金额", "退款到账金额")
 private val transferLabels = listOf("转账金额", "转出金额", "转入金额", "实转金额")
 private val genericAmountLabels = listOf("交易金额", "金额")
@@ -243,7 +243,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         it in listOf("账单详情", "交易详情", "订单详情", "订单明细", "支付详情", "转账详情", "退款详情")
     }
     val transferPage = compact.any { it in listOf("转账详情", "微信转账", "支付宝转账", "转账记录") }
-    val receivedTransfer = transferPage && has(listOf("已收款", "对方已收款", "已到账"))
+    val receivedTransfer = transferPage && has(listOf("已收款", "对方已收款", "你已收款", "我已收款", "已到账"))
     val fallback = fields.mainAmounts()
     val paid = fields.labeledAmounts(payLabels)
     val income = fields.labeledAmounts(incomeLabels)
@@ -260,7 +260,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
         compact.none { "先用后付" in it || "待入账" in it || "冻结" in it || "处理中" in it || "未到账" in it }
     val kind = when {
         has(refundStates) -> Kind.REFUND
-        has(transferStates) || receivedTransfer || (transferPage && has(paidStates + neutralStates)) -> Kind.TRANSFER
+        has(transferStates + listOf("收到转账", "你已收款", "我已收款", "对方已收款")) || receivedTransfer || (transferPage && has(paidStates + neutralStates)) -> Kind.TRANSFER
         has(incomeStates) || (has(neutralStates) && income.isNotEmpty() && paid.isEmpty()) -> Kind.INCOME
         has(paidStates) -> Kind.EXPENSE
         has(neutralStates) && (detail || orderPlatform != null) && paid.isNotEmpty() -> Kind.EXPENSE
@@ -295,7 +295,7 @@ internal fun readScreen(text: String, today: LocalDate): ScreenRead {
             val direction = (candidates + fallback).filter { it.cents == amount }
                 .mapNotNull(SourcedAmount::direction).distinct().singleOrNull()
             when {
-                direction == Kind.INCOME || has(listOf("收到转账", "转入成功", "我已收款")) -> ScreenFlow.RECEIVE
+                direction == Kind.INCOME || has(listOf("收到转账", "转入成功", "你已收款", "我已收款")) -> ScreenFlow.RECEIVE
                 direction == Kind.EXPENSE || has(listOf("对方已收款", "转出成功")) ||
                     fields.labeledAmounts(listOf("转出金额")).isNotEmpty() -> ScreenFlow.PAY
                 fields.labeledAmounts(listOf("转入金额")).isNotEmpty() -> ScreenFlow.RECEIVE

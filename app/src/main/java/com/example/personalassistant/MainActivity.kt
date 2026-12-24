@@ -1708,7 +1708,10 @@ private fun AssistantScreen(
             editingTxtAsset = null
         }
     }
-    descriptionAsset?.let { asset ->
+    descriptionAsset?.let { selectedAsset ->
+        val asset by produceState(selectedAsset, selectedAsset.id) {
+            if (selectedAsset.id > 0) value = repository.assetDao.get(selectedAsset.id) ?: selectedAsset
+        }
         AlertDialog(
             onDismissRequest = { descriptionAsset = null },
             title = { Text("查看索引") },
@@ -2214,11 +2217,11 @@ private fun AssistantScreen(
             if (selectedIds.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
-                val singleSelectedImage = if (selectedIds.size == 1) {
-                    visibleFiles.firstOrNull { it.id == selectedIds.single() && it.category == AssetCategory.IMAGE.name }
+                val singleSelectedResource = if (selectedIds.size == 1) {
+                    visibleFiles.firstOrNull { it.id == selectedIds.single() }
                 } else null
-                if (singleSelectedImage != null && !showTrash) {
-                    TextButton(onClick = { descriptionAsset = singleSelectedImage }) { Text("查看描述") }
+                if (singleSelectedResource != null) {
+                    TextButton(onClick = { descriptionAsset = singleSelectedResource }) { Text("查看索引") }
                 }
                 if (showTrash) TextButton(onClick = { changeTrash(selectedIds.toList(), false) }) { Text("恢复") }
                 else {
