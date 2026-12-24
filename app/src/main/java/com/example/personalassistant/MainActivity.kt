@@ -2930,24 +2930,48 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
     val isPdf = asset.category == AssetCategory.PDF.name
     val isAudio = asset.category == AssetCategory.AUDIO.name
     val isText = asset.category in setOf("TEXT", "WORD", "EXCEL", "PPT")
-    val thumbKey = "${asset.uri}@${asset.modifiedAt}:${asset.category}"
+    var previewSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val targetWidth = ((previewSize.width + 63) / 64) * 64
+    val targetHeight = ((previewSize.height + 63) / 64) * 64
+    val thumbKey = if (isImage && (targetWidth == 0 || targetHeight == 0)) "" else
+        "${asset.uri}@${asset.modifiedAt}:${asset.category}" +
+            if (isImage) ":original:${targetWidth}x$targetHeight" else ""
     val bitmap by produceState<Bitmap?>(initialValue = if (thumbKey.isEmpty()) null else ThumbnailCache.get(thumbKey), thumbKey, isImage, isVideo) {
         if (thumbKey.isEmpty()) { value = null; return@produceState }
         value = ThumbnailCache.get(thumbKey) ?: withContext(Dispatchers.IO) {
             val cached = ThumbnailCache.get(thumbKey)
             if (cached != null) return@withContext cached
             val uri = Uri.parse(asset.uri)
-            val thumbnail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val thumbnail = if (!isImage && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 runCatching { context.contentResolver.loadThumbnail(uri, Size(384, 384), CancellationSignal()) }.getOrNull()
             } else null
             val loaded = thumbnail ?: runCatching {
                 if (isImage) {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                    val options = BitmapFactory.Options().apply {
-                        inSampleSize = (maxOf(bounds.outWidth, bounds.outHeight) / 384).coerceAtLeast(1)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val source = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+                        android.graphics.ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                            val width = info.size.width
+                            val height = info.size.height
+                            val scale = minOf(1f, maxOf(targetWidth.toFloat() / width, targetHeight.toFloat() / height))
+                            val scaledWidth = (width * scale).toInt().coerceAtLeast(1)
+                            val scaledHeight = (height * scale).toInt().coerceAtLeast(1)
+                            decoder.setTargetSize(scaledWidth, scaledHeight)
+                            val cropWidth = minOf(scaledWidth, targetWidth)
+                            val cropHeight = minOf(scaledHeight, targetHeight)
+                            val left = (scaledWidth - cropWidth) / 2
+                            val top = (scaledHeight - cropHeight) / 2
+                            decoder.crop = android.graphics.Rect(left, top, left + cropWidth, top + cropHeight)
+                        }
+                    } else {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        val options = BitmapFactory.Options()
+                        while (bounds.outWidth / (options.inSampleSize.coerceAtLeast(1) * 2) >= targetWidth &&
+                            bounds.outHeight / (options.inSampleSize.coerceAtLeast(1) * 2) >= targetHeight) {
+                            options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+                        }
+                        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
                     }
-                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
                 } else if (isPdf) {
                     context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
                         android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
@@ -3002,7 +3026,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             }
         }
     }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    Box(modifier.onSizeChanged { if (isImage) previewSize = it }.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
         val preview = bitmap
         when {
             preview != null -> androidx.compose.foundation.Image(
