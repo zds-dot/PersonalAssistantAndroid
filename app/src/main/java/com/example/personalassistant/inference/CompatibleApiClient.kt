@@ -350,6 +350,9 @@ class CompatibleApiClient(context: Context) {
                 .put("protocol", item.protocol.name).put("baseUrl", item.baseUrl).put("model", item.model)) }
         }
         val edit = prefs.edit().putString("channels", encoded.toString()).putString("active_channel", channelId)
+        if (key.isNotBlank() || old?.baseUrl != normalizedUrl || old.protocol != protocol) {
+            prefs.all.keys.filter { it.startsWith("probe_${channelId}_") }.forEach { edit.remove(it) }
+        }
         if (key.isNotBlank()) {
             val encrypted = encrypt(key.trim())
             edit.putString("channel_secret_$channelId", Base64.encodeToString(encrypted, Base64.NO_WRAP))
@@ -517,6 +520,38 @@ class CompatibleApiClient(context: Context) {
             status.compareAndSet(previous, previous.first to "上次调用失败")
             throw e
         }
+    }
+
+    fun probeResult(channel: ApiChannel, model: String): String {
+        val value = prefs.getString("probe_${channel.id}_$model", null) ?: return "未测"
+        val time = value.substringBefore('|').toLongOrNull() ?: return "未测"
+        if (System.currentTimeMillis() - time !in 0L..3600000L) return "待复测"
+        return value.substringAfter('|')
+    }
+
+    suspend fun probeModel(channel: ApiChannel, model: String): String {
+        val state = try {
+            check(channels().contains(channel))
+            val reply = completeChannel(channel.copy(model = model), "Reply only OK", 64, emptyList(), null, false, emptyList())
+            if (reply.isNotBlank()) "实测可用" else "无正文"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = e.message.orEmpty()
+            val code = Regex("HTTP ([0-9]{3})").find(message)?.groupValues?.get(1)
+            when {
+                "地区" in message -> "地区限制"
+                code == "429" -> "限流或额度不足"
+                code == "402" -> "余额不足"
+                code != null -> "调用失败 HTTP $code"
+                e is java.io.IOException -> "网络异常"
+                else -> "未获得有效回复"
+            }
+        }
+        if (channels().contains(channel)) {
+            prefs.edit().putString("probe_${channel.id}_$model", "${System.currentTimeMillis()}|$state").apply()
+        }
+        return state
     }
 
     private suspend fun completeChannel(channel: ApiChannel, prompt: String, maxTokens: Int, history: List<Pair<String, String>>, reasoningEffort: String?, webSearchEnabled: Boolean, attachments: List<ApiAttachmentPart>): String = withContext(Dispatchers.IO) {

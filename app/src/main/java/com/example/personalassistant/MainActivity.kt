@@ -2546,6 +2546,8 @@ private fun AssistantScreen(
         val channelId = chosenChannel?.id
         var refresh by remember { mutableIntStateOf(0) }
         var availableModels by remember(channelId) { mutableStateOf<List<ApiModelInfo>>(emptyList()) }
+        var testing by remember(channelId) { mutableStateOf("") }
+        var tested by remember(channelId) { mutableIntStateOf(0) }
         var loadingModels by remember(channelId) { mutableStateOf(false) }
         var pickerStatus by remember(channelId) { mutableStateOf("") }
         val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
@@ -2595,14 +2597,31 @@ private fun AssistantScreen(
                             }
                             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("模型 · ${models.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                TextButton(enabled = !loadingModels, onClick = { refresh++ }) {
+                                val freeModels = models.filter { it.rate.group <= 1 }
+                                TextButton(enabled = !loadingModels && testing.isEmpty() && freeModels.isNotEmpty(), onClick = {
+                                    scope.launch {
+                                        try {
+                                            for (entry in freeModels) {
+                                                testing = entry.id
+                                                apiClient.probeModel(chosenChannel, entry.id)
+                                                tested++
+                                                kotlinx.coroutines.delay(1500)
+                                            }
+                                        } finally {
+                                            testing = ""
+                                        }
+                                    }
+                                }) { Text(if (testing.isEmpty()) "实测免费档" else "测试中…") }
+                                TextButton(enabled = !loadingModels && testing.isEmpty(), onClick = { refresh++ }) {
                                     Text(if (loadingModels) "获取中…" else "刷新模型")
                                 }
                             }
+                            if (testing.isNotEmpty()) Text("正在测试 $testing", style = MaterialTheme.typography.labelSmall)
                             RateLegend(chosenChannel.baseUrl)
                             CompactApiGrid(models, 255) { info, cell ->
                                 val model = info.id
-                                CompactApiChoice(model, null, model == chosenChannel.model, cell, info) {
+                                val status = remember(chosenChannel, model, tested, refresh) { apiClient.probeResult(chosenChannel, model) }
+                                CompactApiChoice(model, null, model == chosenChannel.model, cell, info, status) {
                                     if (model != chosenChannel.model) {
                                         apiClient.updateChannelModel(chosenChannel.id, model)
                                         channelsVersion++
@@ -2796,7 +2815,18 @@ private fun AssistantScreen(
                                 )
                                 DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }, modifier = Modifier.fillMaxWidth(0.9f).heightIn(max = 360.dp)) {
                                     RateLegend(channelBaseUrl)
-                                    modelOptions.forEach { model -> DropdownMenuItem(text = { Column { Text(model.id); RateText(model) } }, onClick = { channelModel = model.id; modelMenu = false }) }
+                                    val stored = apiClient.channels().firstOrNull {
+                                        it.id == savedChannelId && it.baseUrl == channelBaseUrl.trim() &&
+                                            it.protocol == channelProtocol && channelKey.isBlank()
+                                    }
+                                    modelOptions.forEach { model ->
+                                        DropdownMenuItem(text = {
+                                            Column {
+                                                Text(model.id)
+                                                RateText(model, stored?.let { apiClient.probeResult(it, model.id) } ?: "未测")
+                                            }
+                                        }, onClick = { channelModel = model.id; modelMenu = false })
+                                    }
                                 }
                             }
                             TextButton(onClick = { manualModelId = ""; showManualModelDialog = true }) { Icon(Icons.Default.Add, null); Text("手动添加") }
@@ -3042,7 +3072,7 @@ private fun RateLegend(url: String) {
         "api.inferway.ai" -> "https://inferway.ai/models"
         else -> null
     }
-    Text("输入 / 输出 · 美元/百万 Token · 免费优先，同档按两项合计升序",
+    Text("绿字为一小时内文字实测成功 · 免费档按账户计费 · 输入/输出 美元/百万 Token",
         style = MaterialTheme.typography.labelSmall)
     if (link != null) Text((when (host) {
         "generativelanguage.googleapis.com" -> "有免费档不代表当前项目免费 · 查项目额度"
@@ -3053,20 +3083,21 @@ private fun RateLegend(url: String) {
 }
 
 @Composable
-private fun RateText(info: ApiModelInfo) {
+private fun RateText(info: ApiModelInfo, status: String = "未测") {
     val rate = info.rate
     val dark = MaterialTheme.colorScheme.surface.let { it.red + it.green + it.blue < 1.5f }
-    val tint = when (rate.group) {
-        0, 1 -> if (dark) Color(0xFF63ECB1) else Color(0xFF006344)
-        2 -> if (dark) Color(0xFFFFB49D) else Color(0xFF963211)
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = when (status) {
+        "实测可用" -> if (dark) Color(0xFF63ECB1) else Color(0xFF006344)
+        "未测", "待复测" -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> if (dark) Color(0xFFFFB49D) else Color(0xFF963211)
     }
-    Text(rate.label, color = tint, style = MaterialTheme.typography.labelMedium)
+    Text(status, color = tint, style = MaterialTheme.typography.labelMedium)
+    Text(rate.label, style = MaterialTheme.typography.labelMedium)
     if (rate.note.isNotEmpty()) Text(rate.note, style = MaterialTheme.typography.labelSmall)
 }
 
 @Composable
-private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, modifier: Modifier, info: ApiModelInfo? = null, select: () -> Unit) {
+private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, modifier: Modifier, info: ApiModelInfo? = null, status: String = "未测", select: () -> Unit) {
     val palette = MaterialTheme.colorScheme
     Surface(
         onClick = select, modifier = modifier.heightIn(min = 48.dp),
@@ -3079,7 +3110,7 @@ private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, 
                 Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = if (detail == null) 2 else 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
-                if (info != null) RateText(info)
+                if (info != null) RateText(info, status)
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = palette.onSurfaceVariant)
             }
