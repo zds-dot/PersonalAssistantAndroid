@@ -505,6 +505,8 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             visualIndexedAt = if (unchanged) previous?.visualIndexedAt?.coerceAtLeast(modified) else null), previous, row.trashed)
         dao.upsert(updated)
         if (updated.source == "album-trash" && existing?.source != "album-trash") enqueueTrashIndexes()
+        else if (updated.category in setOf("IMAGE","VIDEO") && updated.visualIndexedAt?.let { it >= updated.modifiedAt } != true)
+            VisionRun.wake(context)
         true
     }
 
@@ -512,10 +514,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         val prefs = context.getSharedPreferences("index_scope", 0)
         val mode = prefs.getString("auto", null) ?: return
         if (mode != "api" && dao.pendingTrashOcrIds().isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
-        if (mode != "ocr" && dao.pendingTrashVisualIds().isNotEmpty()) {
-            val channel = com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() ?: return
-            VisionImageIndexWorker.enqueueAllPending(context, channel.id)
-        }
+        if (mode != "ocr") VisionRun.wake(context)
     }
 
     private data class MediaStoreRow(val name: String, val mime: String, val size: Long, val modified: Long,

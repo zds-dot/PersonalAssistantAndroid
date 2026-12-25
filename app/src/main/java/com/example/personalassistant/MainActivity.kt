@@ -118,6 +118,9 @@ import androidx.room.Room
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.personalassistant.data.VisionRun
+import com.example.personalassistant.inference.supportsVisionBatch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.personalassistant.data.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -592,7 +595,7 @@ private fun ChatIconHint(label: String, content: @Composable () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun AssistantScreen(
     repository: AssetRepository,
@@ -641,7 +644,10 @@ private fun AssistantScreen(
     var textIndexJob by remember { mutableStateOf<Job?>(null) }
     var textIndexActive by remember { mutableStateOf(false) }
     var imageOcrActive by remember { mutableStateOf(false) }
-    var visionIndexActive by remember { mutableStateOf(false) }
+    val visionJob by remember { VisionRun.observe(context.applicationContext) }.collectAsState(initial = VisionRun.state(context))
+    val visionIndexActive = visionJob.active
+    var cloudBatch by remember { mutableStateOf(false) }
+    val recognizedMedia by remember(repository) { repository.assetDao.countRecognizedMedia().distinctUntilChanged() }.collectAsState(initial = 0)
     var audioIndexActive by remember { mutableStateOf(false) }
     var batchIndexIds by remember { mutableStateOf<List<Long>>(emptyList()) }
     var batchIndexTotal by remember { mutableIntStateOf(0) }
@@ -652,6 +658,7 @@ private fun AssistantScreen(
     var batchIndexTracksVisual by remember { mutableStateOf(false) }
     var batchIndexTracksAudio by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
+    var messageMenu by remember { mutableStateOf<String?>(null) }
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val selectedChatAttachments = remember { androidx.compose.runtime.mutableStateListOf<ChatAttachment>() }
     var composerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -718,6 +725,10 @@ private fun AssistantScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
+    DisposableEffect(sending) {
+        VisionRun.chatBusy.value = sending
+        onDispose { VisionRun.chatBusy.value = false }
+    }
     var activeSendJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val packageDirectory = remember(context) { PackageDirectory(context) }
     var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
@@ -841,22 +852,20 @@ private fun AssistantScreen(
     var indexRequest by remember { mutableStateOf<Set<Long>?>(null) }
     val indexProgress by remember(repository, indexMode) { repository.assetDao.observeIndexProgress(indexMode) }
         .collectAsState(initial = IndexProgress())
-    val allIndexActive = imageOcrActive || visionIndexActive || audioIndexActive || textIndexActive
+    val allIndexActive = imageOcrActive || visionIndexActive || visionJob.auto || audioIndexActive || textIndexActive
     LaunchedEffect(showIndexProgress) {
         if (!showIndexProgress) return@LaunchedEffect
         val manager = WorkManager.getInstance(context)
         while (true) {
             val states = withContext(Dispatchers.IO) {
                 val ocr = runCatching { manager.getWorkInfosForUniqueWork(ImageOcrWorker.UNIQUE_WORK).get() }.getOrDefault(emptyList())
-                val vision = runCatching { manager.getWorkInfosForUniqueWork(VisionImageIndexWorker.UNIQUE_WORK).get() }.getOrDefault(emptyList())
+
                 val audio = runCatching { manager.getWorkInfosForUniqueWork(AudioTranscriptionIndexWorker.UNIQUE_WORK).get() }.getOrDefault(emptyList())
                 ocr.any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.BLOCKED } to
-                    (vision.any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.BLOCKED } to
-                    audio.any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.BLOCKED })
+                    audio.any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.RUNNING || it.state == androidx.work.WorkInfo.State.BLOCKED }
             }
             imageOcrActive = states.first
-            visionIndexActive = states.second.first
-            audioIndexActive = states.second.second
+            audioIndexActive = states.second
             delay(1000)
         }
     }
@@ -1541,6 +1550,9 @@ private fun AssistantScreen(
         batchIndexTextActive = textDocs.isNotEmpty()
         batchIndexMessage = if (batchIndexTotal > 0) "${selected?.label() ?: "当前分类"}批量索引进行中" else "所选文件没有当前可处理的索引类型"
         val notes = mutableListOf<String>()
+        imageChannelForBatch?.let {
+            VisionImageIndexWorker.enqueue(context, visualMedia.map { file -> file.id }, it.id, cloudBatch)
+        }
         if (visualMedia.isNotEmpty()) {
             scope.launch {
                 val chunks = visualMedia.chunked(VisionImageIndexWorker.MAX_SELECTED_IMAGES)
@@ -1549,11 +1561,6 @@ private fun AssistantScreen(
                     if (mode != "api" && imageIds.isNotEmpty()) {
                         repository.assetDao.resetImageOcrIndexes(imageIds)
                         ImageOcrWorker.enqueue(context, assetIds = imageIds)
-                    }
-                    if (imageChannelForBatch != null) {
-                        val mediaIds = chunk.map { it.id }
-                        repository.assetDao.resetImageVisualIndexes(mediaIds)
-                        VisionImageIndexWorker.enqueue(context, mediaIds, imageChannelForBatch.id)
                     }
                 }
                 snackbarHostState.showSnackbar("已提交 ${visualMedia.size} 个文件，分 ${chunks.size} 批处理")
@@ -1589,7 +1596,7 @@ private fun AssistantScreen(
         showIndexProgress = true
         allIndexPaused = false
         if (indexMode != "api") ImageOcrWorker.enqueueAllPending(context)
-        if (indexMode != "ocr") imageChannel?.let { VisionImageIndexWorker.enqueueAllPending(context, it.id) }
+        if (indexMode != "ocr") imageChannel?.let { VisionImageIndexWorker.enqueueAllPending(context, it.id, cloudBatch) }
         if (indexMode != "both") return
         audioChannel?.let { AudioTranscriptionIndexWorker.enqueueAllPending(context, it.id) }
         textIndexJob?.cancel()
@@ -1613,24 +1620,65 @@ private fun AssistantScreen(
         indexPrefs.edit().remove("auto").apply()
         allIndexPaused = true
         WorkManager.getInstance(context).cancelUniqueWork(ImageOcrWorker.UNIQUE_WORK)
-        WorkManager.getInstance(context).cancelUniqueWork(VisionImageIndexWorker.UNIQUE_WORK)
+        VisionImageIndexWorker.cancel(context)
         WorkManager.getInstance(context).cancelUniqueWork(AudioTranscriptionIndexWorker.UNIQUE_WORK)
         textIndexJob?.cancel()
         textIndexJob = null
         textIndexActive = false
     }
+    messageMenu?.let { body ->
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        fun insertMessage(value: String) {
+            if (value.isNotBlank()) query = if (query.isEmpty()) value else query + "\n" + value
+            else android.widget.Toast.makeText(context, "剪贴板里没有文字", android.widget.Toast.LENGTH_SHORT).show()
+            messageMenu = null
+        }
+        AlertDialog(onDismissRequest = { messageMenu = null }, title = { Text("消息操作") },
+            text = {
+                Column {
+                    Text(body.take(120), maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    TextButton(enabled = body.isNotBlank(), onClick = {
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("聊天消息", body))
+                        messageMenu = null
+                    }) { Text("复制全文") }
+                    TextButton(onClick = { insertMessage(body) }) { Text("放入输入框") }
+                    TextButton(onClick = {
+                        val clip = clipboard.primaryClip
+                        insertMessage(if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else "")
+                    }) { Text("粘贴剪贴板到输入框") }
+                }
+            }, confirmButton = { TextButton(onClick = { messageMenu = null }) { Text("关闭") } })
+    }
+    val indexNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     indexRequest?.let { ids ->
+        val supportsBatch = apiClient.activeImageChannel()?.supportsVisionBatch() == true
+        var useCloud by remember(ids) { mutableStateOf(supportsBatch && visionJob.cloud) }
         AlertDialog(onDismissRequest = { indexRequest = null },
             title = { Text(if (ids.isEmpty()) "全部索引" else "为选中的 ${ids.size} 项选择索引方式") },
             text = { Column {
                 Text(if (ids.isEmpty()) "含回收站可读资源，仅补建缺失或过期的索引。" else "仅重建选中的索引，保留另一种结果。")
+                if (supportsBatch) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(useCloud, { useCloud = it })
+                        Text("使用云端批处理 · 提交后可离线")
+                    }
+                    if (useCloud) Text("图片或视频抽帧将分批上传至所选模型的官方批处理服务，含可读回收站文件。可能产生 API 费用。离线期间云端继续处理已提交批次，联网后回写。", style = MaterialTheme.typography.bodySmall)
+                } else Text("当前渠道使用设备后台队列。云端批处理需原厂 Gemini 或 OpenAI 视觉渠道。", style = MaterialTheme.typography.bodySmall)
                 listOf("ocr" to "仅 OCR · 本机提取图片文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
                     TextButton(onClick = {
                         indexRequest = null
                         if (mode != "ocr" && apiClient.activeImageChannel() == null) {
                             scope.launch { snackbarHostState.showSnackbar("请先选择支持图片的 API 模型") }
                         } else {
-                            pauseAllContentIndex()
+                            if (visionJob.active || visionJob.auto) {
+                                scope.launch { snackbarHostState.showSnackbar("画面索引已开启，请先手动停止再切换任务") }
+                                return@TextButton
+                            }
+                            cloudBatch = supportsBatch && useCloud && mode != "ocr"
+                            if (Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context,
+                                    android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                runCatching { indexNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                            }
                             if (ids.isEmpty()) {
                                 indexMode = mode
                                 indexPrefs.edit().putString("last", mode).apply()
@@ -1678,7 +1726,9 @@ private fun AssistantScreen(
                                 shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(if (message.fromUser) "我" else "AI 助手", style = MaterialTheme.typography.labelMedium)
-                                    if (message.text.isNotBlank()) Text(message.text)
+                                    if (message.text.isNotBlank()) Text(message.text, Modifier.combinedClickable(
+                                        onClick = {}, onLongClick = { messageMenu = message.text }
+                                    ))
                                     message.attachments.forEach { Text(it.name, style = MaterialTheme.typography.bodySmall) }
                                     message.assets.forEach { Text(it.userLabel ?: it.displayName, style = MaterialTheme.typography.bodySmall) }
                                 }
@@ -1822,7 +1872,13 @@ private fun AssistantScreen(
     Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
         LibraryPalette(page in setOf("library", "browse", "folder", "trash", "search")) {
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = if (page == "chat") 18.dp else 5.dp)) {
-            if (page == "chat") {
+            if (page != "library" && (visionJob.active || visionJob.auto)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(visionJob.label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                TextButton(onClick = { pauseAllContentIndex() }) { Text("停止索引") }
+            }
+        }
+        if (page == "chat") {
             Row(
                 Modifier.fillMaxWidth()
                     .background(if (redTheme) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFFAED), Color(0xFFFFF5DB), Color(0xFFFFFDFA))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
@@ -1933,7 +1989,11 @@ private fun AssistantScreen(
                                     shape = visualBubbleShape(12.dp),
                                     elevation = cyberGlassElevation(),
                                 ) {
-                                    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                    Column(Modifier.fillMaxWidth().combinedClickable(
+                                        onClick = {}, onLongClick = {
+                                            messageMenu = message.text.ifBlank { message.attachments.joinToString("\n") { it.name } }
+                                        }
+                                    ).padding(horizontal = 10.dp, vertical = 5.dp)) {
                                         Text(message.text, style = MaterialTheme.typography.bodySmall)
                                         galleryTasks[activeSession.id]?.takeIf { it.replyIndex == messageIndex }?.let { task ->
                                             GalleryChatPlan(task) { moves, report ->
@@ -2270,28 +2330,21 @@ private fun AssistantScreen(
                         }
                     }
                 }
-                if (showIndexProgress) {
+                if (showIndexProgress || visionJob.active || visionJob.auto || visionJob.phase.isNotBlank()) {
                     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(when (indexMode) { "ocr" -> "本机 OCR 进度"; "api" -> "API 画面识别进度"; else -> "双重索引进度" }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                                Text("${indexProgress.percent}%")
+                                TextButton(onClick = {
+                                    if (allIndexActive) pauseAllContentIndex() else indexRequest = emptySet()
+                                }) { Text(if (allIndexActive) "停止" else "启动索引") }
                             }
-                            CyberProgressIndicator(indexProgress.percent / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
-                            Text("已完成 ${indexProgress.complete} / ${indexProgress.total} 项 · 半索引 ${indexProgress.partial} 项；新增内容会自动计入。含回收站可读资源。",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(top = 5.dp))
-                            Text(
-                                if (indexMode == "ocr") "在本机识别图片文字，无需 API。没有文字的图片在检查后也计入完成。"
-                                else "画面描述使用聊天页当前 API 模型。",
-                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 3.dp)
-                            )
-                            if (allIndexActive || allIndexPaused || indexProgress.percent < 100) {
-                                TextButton(
-                                    onClick = { if (allIndexActive) pauseAllContentIndex() else indexRequest = emptySet() },
-                                    modifier = Modifier.align(Alignment.End)
-                                ) { Text(if (allIndexActive) "暂停" else if (allIndexPaused) "继续" else "继续索引") }
+                            if (indexMode != "ocr" || visionJob.active || visionJob.auto) {
+                                Text(visionJob.label, style = MaterialTheme.typography.titleSmall)
+                                Text("库内有效画面索引 $recognizedMedia 个", style = MaterialTheme.typography.bodySmall)
                             }
+                            if (indexMode != "api") Text("完整索引 ${indexProgress.complete} 项 · 部分索引 ${indexProgress.partial} 项",
+                                style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -2314,7 +2367,7 @@ private fun AssistantScreen(
                     }
                 }
             } else {
-            if (page == "browse" && batchIndexTotal > 0) {
+            if (page == "browse" && batchIndexTotal > 0 && (batchIndexTracksOcr || batchIndexTracksAudio || batchIndexTextActive)) {
                 Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -88,6 +88,65 @@ class PackageCanvasActivity : ComponentActivity() {
     private var activeProjectId: String? = null
     private val preferences get() = packageCanvasPreferences(this, activeProjectId)
 
+    private var pendingCopy: Pair<String, String>? = null
+    private val exportItem = registerForActivityResult(StartActivityForResult()) { result ->
+        val item = pendingCopy
+        pendingCopy = null
+        val target = result.data?.data
+        if (result.resultCode == RESULT_OK && target != null && item != null) {
+            lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val (kind, value) = item
+                        val input = when (kind) {
+                            "text", "link" -> value.byteInputStream(Charsets.UTF_8)
+                            else -> {
+                                val source = Uri.parse(value)
+                                require(source != target) { "请选择其他保存位置" }
+                                checkNotNull(contentResolver.openInputStream(source)) { "原文件已移动或无法访问" }
+                            }
+                        }
+                        input.use { from ->
+                            checkNotNull(contentResolver.openOutputStream(target, "wt")) { "无法写入所选位置" }
+                                .use { to -> from.copyTo(to, 64 * 1024) }
+                        }
+                    }
+                    Toast.makeText(this@PackageCanvasActivity, "已保存到所选位置", Toast.LENGTH_SHORT).show()
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) {
+                    Toast.makeText(this@PackageCanvasActivity, "保存失败：" + e.message.orEmpty().take(70), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun saveItem(element: Element) {
+        val value = element.value
+        val uri = Uri.parse(value)
+        val textOnly = element.kind == "text" || element.kind == "link"
+        val name = if (textOnly) (if (element.kind == "link") "链接.txt" else "正文.txt")
+            else runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } }.getOrNull()
+                ?: uri.lastPathSegment ?: "媒体"
+        val mime = if (textOnly) "text/plain" else runCatching { contentResolver.getType(uri) }.getOrNull()
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: "application/octet-stream"
+        pendingCopy = element.kind to value
+        exportItem.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime).putExtra(Intent.EXTRA_TITLE, name.substringAfterLast('/')))
+    }
+
+    private fun itemActions(frame: View) {
+        val element = frame.tag as? Element ?: return
+        PopupMenu(this, frame).apply {
+            menu.add("保存到本机").setOnMenuItemClickListener { saveItem(element); true }
+            if (element.kind == "text") menu.add("小说阅读模式").setOnMenuItemClickListener {
+                showNovelReader(element)
+                true
+            }
+        }.show()
+    }
+
     private val pick = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -97,6 +156,9 @@ class PackageCanvasActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         applyVisualSystemBars(window, isRedThemeEnabled(this))
+        state?.getString("exportKind")?.let { kind ->
+            state.getString("exportSource")?.let { pendingCopy = kind to it }
+        }
         activeProjectId = state?.getString(PACKAGE_PROJECT_ID) ?: intent.getStringExtra(PACKAGE_PROJECT_ID)
         pendingKind = state?.getString("kind").orEmpty()
         pendingX = state?.getFloat("x", .1f) ?: .1f
@@ -733,6 +795,7 @@ class PackageCanvasActivity : ComponentActivity() {
         private var multi = false
         private var readerLongPress = false
         private var mediaSeekGesture = false
+        private var dragged = false
         private var drag: FrameLayout? = null
         private var target: FrameLayout? = null
         private var original = RectF()
@@ -743,12 +806,7 @@ class PackageCanvasActivity : ComponentActivity() {
                 select(element)
                 if (element.kind == "text") {
                     readerLongPress = true
-                    PopupMenu(this@PackageCanvasActivity, frame).apply {
-                        menu.add("小说阅读模式").setOnMenuItemClickListener {
-                            showNovelReader(element)
-                            true
-                        }
-                    }.show()
+                    itemActions(frame)
                 } else {
                     original = RectF(element.area)
                     drag = frame
@@ -782,6 +840,7 @@ class PackageCanvasActivity : ComponentActivity() {
                     downX = event.x; downY = event.y
                     lastX = downX; lastY = downY
                     multi = false
+                    dragged = false
                     readerLongPress = false
                     mediaSeekGesture = false
                     drag = null
@@ -843,6 +902,8 @@ class PackageCanvasActivity : ComponentActivity() {
                     val frame = drag
                     if (frame != null) {
                         val element = frame.tag as Element
+                        if (!dragged && abs(event.x - downX) < slop && abs(event.y - downY) < slop) return true
+                        dragged = true
                         val left = (original.left + (event.x - downX) / (canvasWidth * zoom)).coerceIn(0f, 1f - original.width())
                         val top = (original.top + (event.y - downY) / (canvasHeight * zoom)).coerceIn(0f, 1f - original.height())
                         move(element, frame, RectF(left, top, left + original.width(), top + original.height()))
@@ -854,7 +915,11 @@ class PackageCanvasActivity : ComponentActivity() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(longPress)
-                    if (drag != null) save()
+                    val held = drag
+                    if (held != null) {
+                        if (dragged) save()
+                        else if (!multi && event.actionMasked == MotionEvent.ACTION_UP) itemActions(held)
+                    }
                     else if (event.actionMasked == MotionEvent.ACTION_UP && !multi && zoom == 1f) {
                         val dy = event.y - downY
                         if (abs(dy) > dp(72) && abs(dy) > abs(event.x - downX)) flip(if (dy < 0) 1 else -1)
@@ -988,6 +1053,10 @@ class PackageCanvasActivity : ComponentActivity() {
         outState.putString("kind", pendingKind)
         outState.putFloat("x", pendingX)
         outState.putFloat("y", pendingY)
+        pendingCopy?.let { (kind, value) ->
+            outState.putString("exportKind", kind)
+            outState.putString("exportSource", value)
+        }
         super.onSaveInstanceState(outState)
     }
 

@@ -6,12 +6,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.media.MediaMetadataRetriever
 import androidx.room.Room
+import com.example.personalassistant.inference.VisionBatch
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.workDataOf
 import com.example.personalassistant.inference.CompatibleApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,84 +22,159 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             .enableMultiInstanceInvalidation()
             .addMigrations(splitOfficeMigration, sourceFolderMigration, imageLabelsMigration, imageDescriptionMigration, searchableTextMigration, assetChunksMigration, visualDescriptionMigration)
             .build()
+        val app = applicationContext
+        val prefs = VisionRun.prefs(app)
+        val token = inputData.getString(VisionRun.TOKEN)
+        if (token == null || token != prefs.getString(VisionRun.TOKEN, null)) {
+            database.close()
+            return@withContext Result.success()
+        }
+        fun running() = !isStopped && token == prefs.getString(VisionRun.TOKEN, null)
+        fun save(change: android.content.SharedPreferences.Editor.() -> Unit) = synchronized(VisionRun) {
+            if (running()) check(prefs.edit().apply(change).commit())
+        }
+        var lastUpdate = 0L
+        fun notifyCount() {
+            val time = android.os.SystemClock.elapsedRealtime()
+            if (time - lastUpdate < 1200 || !running()) return
+            lastUpdate = time
+            runCatching { app.getSystemService(android.app.NotificationManager::class.java)
+                .notify(VisionRun.NOTICE, VisionRun.notification(app, VisionRun.state(app))) }
+        }
         try {
-            val api = CompatibleApiClient(applicationContext)
-            val channelId = inputData.getString(KEY_CHANNEL_ID).orEmpty()
-            check(channelId.isNotBlank()) { "没有记录当前聊天 API 渠道，请重新启动图片索引。" }
-            val channel = api.channels().firstOrNull { it.id == channelId }
-                ?: error("图片索引使用的聊天 API 渠道已不存在。")
+            val api = CompatibleApiClient(app)
+            val channelId = prefs.getString("channel", null) ?: return@withContext Result.success()
+            val channel = api.channels().firstOrNull { it.id == channelId } ?: error("原索引渠道不可用，请恢复渠道或停止")
             val dao = database.assetDao()
-            val ids = inputData.getLongArray(KEY_ASSET_IDS)?.distinct()?.toList().orEmpty()
-            val allPending = inputData.getBoolean(KEY_ALL_PENDING, false)
-            check(ids.isNotEmpty() || allPending) { "请先选择要索引的图片或视频。" }
-            if (!allPending) check(ids.size <= MAX_SELECTED_IMAGES) { "一次最多选择 $MAX_SELECTED_IMAGES 个图片或视频。" }
-            val batch = if (allPending) dao.getPendingVisualIndexes(BATCH_SIZE) else dao.getPendingVisualIndexesForIds(ids, BATCH_SIZE)
-            if (batch.isEmpty()) return@withContext Result.success(workDataOf(KEY_REMAINING to 0, KEY_DONE to ids.size))
-            var completed = 0
-            for (asset in batch) {
-                if (isStopped) break
-                setProgress(workDataOf(KEY_PROGRESS to completed, KEY_TOTAL to batch.size, KEY_REMAINING to dao.countPendingVisualIndexes()))
-                val frames = try {
-                    if (asset.category == AssetCategory.VIDEO.name) loadIndexVideoFrames(applicationContext, Uri.parse(asset.uri)) else listOf(loadIndexJpeg(applicationContext, Uri.parse(asset.uri)))
-                } catch (e: Exception) {
-                    throw IllegalStateException("读取媒体“${asset.displayName}”失败：源文件可能已移动，或系统读取授权已失效。请重新扫描媒体库后重试。", e)
-                }
-                val description = if (asset.category == AssetCategory.VIDEO.name) api.describeVideoFramesWithChannel(frames, channelId)
-                    else api.describeImageWithChannel(frames.single(), channelId)
-                dao.updateVisualIndex(asset.id, description.take(MAX_DESCRIPTION_CHARS), System.currentTimeMillis())
-                completed++
+            val cloud = prefs.getBoolean("cloud", false)
+            if (cloud) check(channel.model == prefs.getString("model", "") && channel.baseUrl == prefs.getString("base", "")) { "请恢复原渠道配置" }
+            val pending = if (cloud) VisionBatch(api, channel, token) else null
+            val known = prefs.getString("ids", null)
+            val ids = known?.split(',')?.mapNotNull(String::toLongOrNull) ?: dao.pendingVisionIds()
+            if (!prefs.getBoolean("auto", false) && !prefs.getBoolean("prepared", false)) {
+                ids.chunked(MAX_SELECTED_IMAGES).forEach { dao.resetImageVisualIndexes(it) }
+                save { putBoolean("prepared", true) }
             }
-
-            val remaining = if (allPending) dao.countPendingVisualIndexes() else dao.countPendingVisualIndexesForIds(ids)
-            if (!isStopped && remaining > 0) enqueueContinue(applicationContext, ids, allPending, channelId)
-            Result.success(workDataOf(KEY_DONE to (ids.size - remaining).coerceAtLeast(0), KEY_REMAINING to remaining, KEY_BATCH_DONE to completed))
+            if (known == null) save { putString("ids", ids.joinToString(",")) }
+            var offset = prefs.getInt("offset", 0)
+            var ok = prefs.getInt("done", 0)
+            var failed = prefs.getInt("failed", 0)
+            var sent = prefs.getInt("sent", 0)
+            if (offset < ids.size) {
+                save { putBoolean("active", true).putString("phase", if (cloud) "正在提交" else "后台识别中") }
+                val info = VisionRun.notification(app, VisionRun.state(app))
+                try {
+                    setForeground(if (android.os.Build.VERSION.SDK_INT >= 29)
+                        androidx.work.ForegroundInfo(VisionRun.NOTICE, info, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    else androidx.work.ForegroundInfo(VisionRun.NOTICE, info))
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { /* Background launch restrictions: bounded WorkManager slices still run. */ }
+            }
+            val deadline = android.os.SystemClock.elapsedRealtime() + 210_000
+            fun checkpoint() {
+                save { putInt("offset", offset).putInt("done", ok).putInt("failed", failed).putInt("sent", sent) }
+                notifyCount()
+            }
+            fun keepGoing() { if (!running()) throw kotlinx.coroutines.CancellationException("索引已停止") }
+            while (offset < ids.size && android.os.SystemClock.elapsedRealtime() < deadline) {
+                keepGoing()
+                if (VisionRun.chatBusy.value) kotlinx.coroutines.delay(650)
+                val chunk = if (cloud) 5 else 1
+                val next = ids.subList(offset, minOf(offset + chunk, ids.size))
+                val media = dao.getPendingVisualIndexesForIds(next, chunk)
+                val packed = mutableListOf<Pair<Asset, List<ByteArray>>>()
+                for (asset in media) {
+                    keepGoing()
+                    val frames = try {
+                        val uri = Uri.parse(asset.uri)
+                        if (asset.category == "VIDEO") loadIndexVideoFrames(app, uri) else listOf(loadIndexJpeg(app, uri))
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { failed++; continue }
+                    packed.add(asset to frames)
+                }
+                keepGoing()
+                if (pending != null && packed.isNotEmpty()) {
+                    // Keep inline requests comfortably below the provider payload limit.
+                    val ticket = pending.submit(packed)
+                    if (!running()) {
+                        pending.cancel(ticket)
+                        keepGoing()
+                    }
+                    sent += packed.size
+                    save { putString("ticket:" + ticket.getString("name"), ticket.toString())
+                        .putInt("offset", offset + next.size).putInt("sent", sent).putInt("failed", failed) }
+                } else if (packed.isNotEmpty()) {
+                    val (asset, frames) = packed.single()
+                    val answer = try {
+                        if (asset.category == "VIDEO") api.describeVideoFramesWithChannel(frames, channelId)
+                        else api.describeImageWithChannel(frames.single(), channelId)
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (e is java.io.IOException || e.message.orEmpty().contains(Regex("HTTP (401|403|429|5[0-9]{2})"))) throw e
+                        if (runAttemptCount < 2) throw e
+                        null
+                    }
+                    keepGoing()
+                    if (answer.isNullOrBlank()) failed++ else {
+                        ok += dao.saveVisionVersion(asset.id, asset.modifiedAt, answer.take(1200), System.currentTimeMillis())
+                    }
+                }
+                offset += next.size
+                checkpoint()
+                kotlinx.coroutines.delay(if (VisionRun.chatBusy.value) 1100 else 110)
+            }
+            if (pending != null) {
+                for ((key, receipt) in prefs.all.filterKeys { it.startsWith("ticket:") }.entries.take(16)) {
+                    keepGoing()
+                    val ticket = org.json.JSONObject(receipt as String)
+                    val answers = pending.results(ticket) ?: continue
+                    val refs = ticket.getJSONObject("versions")
+                    for (id in refs.keys()) {
+                        keepGoing()
+                        val answer = answers[id]
+                        if (answer.isNullOrBlank()) failed++
+                        else ok += dao.saveVisionVersion(id.toLong(), refs.getLong(id), answer.take(1200), System.currentTimeMillis())
+                    }
+                    save { remove(key).putInt("done", ok).putInt("failed", failed) }
+                    pending.cleanup(ticket)
+                    notifyCount()
+                    if (android.os.SystemClock.elapsedRealtime() >= deadline) break
+                }
+            }
+            keepGoing()
+            val queued = prefs.all.keys.any { it.startsWith("ticket:") }
+            val auto = prefs.getBoolean("auto", false)
+            val more = offset < ids.size
+            val again = !more && !queued && auto && failed == 0 && dao.countPendingVisualIndexes() > 0
+            if (more || queued || again) {
+                if (!more) save {
+                    putString("phase", if (queued) "云端处理中" else "检查新增文件")
+                    if (again) { remove("ids"); putInt("offset", 0) }
+                }
+                if (running()) VisionRun.schedule(app, token, ExistingWorkPolicy.APPEND_OR_REPLACE, if (more || again) 0 else 35)
+            } else save {
+                putBoolean("active", false).remove("ids").putInt("offset", 0)
+                putString("phase", if (auto) "自动索引已开启" else "本批已处理")
+            }
+            Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(workDataOf(KEY_ERROR to (e.message ?: "图片画面识别失败"), KEY_REMAINING to runCatching { database.assetDao().countPendingVisualIndexes() }.getOrDefault(-1)))
+            save { putString("phase", (e.message ?: "请求暂时失败").take(65) + " · 将自动重试") }
+            Result.retry()
         } finally { database.close() }
     }
 
     companion object {
-        const val UNIQUE_WORK = "image-visual-caption-index"
-        const val KEY_PROGRESS = "progress"
-        const val KEY_ASSET_IDS = "assetIds"
-        const val KEY_TOTAL = "total"
-        const val KEY_DONE = "done"
-        const val KEY_REMAINING = "remaining"
-        const val KEY_BATCH_DONE = "batchDone"
-        const val KEY_ERROR = "error"
-        const val KEY_ALL_PENDING = "allPending"
-        const val KEY_CHANNEL_ID = "channelId"
-        private const val BATCH_SIZE = 8
+        const val UNIQUE_WORK = VisionRun.WORK
         const val MAX_SELECTED_IMAGES = 100
-        private const val MAX_DESCRIPTION_CHARS = 1200
-
-        fun enqueue(context: Context, assetIds: List<Long>, channelId: String) {
-            require(assetIds.isNotEmpty()) { "请先选择至少一张图片" }
-            val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
-                .setInputData(workDataOf(KEY_ASSET_IDS to assetIds.distinct().toLongArray(), KEY_CHANNEL_ID to channelId))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        fun enqueue(context: Context, assetIds: List<Long>, channelId: String, cloud: Boolean = false) {
+            if (assetIds.isNotEmpty()) VisionRun.start(context, channelId, cloud, assetIds)
         }
-
-        fun enqueueAllPending(context: Context, channelId: String) {
-            val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
-                .setInputData(workDataOf(KEY_ALL_PENDING to true, KEY_CHANNEL_ID to channelId))
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        fun enqueueAllPending(context: Context, channelId: String, cloud: Boolean = false) {
+            VisionRun.start(context, channelId, cloud)
         }
-
-        private fun enqueueContinue(context: Context, assetIds: List<Long>, allPending: Boolean, channelId: String) {
-            val data = if (allPending) workDataOf(KEY_ALL_PENDING to true, KEY_CHANNEL_ID to channelId)
-                else workDataOf(KEY_ASSET_IDS to assetIds.toLongArray(), KEY_CHANNEL_ID to channelId)
-            val request = OneTimeWorkRequestBuilder<VisionImageIndexWorker>()
-                .setInputData(data)
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
-        }
-
-        fun cancel(context: Context) = WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK)
+        fun cancel(context: Context) = VisionRun.stop(context)
     }
 }
 

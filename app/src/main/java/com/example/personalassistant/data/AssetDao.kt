@@ -33,6 +33,15 @@ interface AssetDao {
     @Query("UPDATE assets SET imageDescription = :description, lastIndexedAt = :indexedAt WHERE id = :id") suspend fun updateImageIndex(id: Long, description: String, indexedAt: Long)
     @Query("UPDATE assets SET lastIndexedAt = NULL WHERE id IN (:ids) AND source != 'media-missing' AND category = 'IMAGE'") suspend fun resetImageOcrIndexes(ids: List<Long>)
     @Query("UPDATE assets SET visualIndexedAt = NULL WHERE id IN (:ids) AND source != 'media-missing' AND category IN ('IMAGE','VIDEO')") suspend fun resetImageVisualIndexes(ids: List<Long>)
+    @Query("SELECT id FROM assets WHERE source != 'media-missing' AND category IN ('IMAGE','VIDEO') AND (visualIndexedAt IS NULL OR visualIndexedAt < modifiedAt) ORDER BY id")
+    suspend fun pendingVisionIds(): List<Long>
+
+    @Query("SELECT COUNT(*) FROM assets WHERE source != 'media-missing' AND category IN ('IMAGE','VIDEO') AND visualIndexedAt IS NOT NULL AND visualIndexedAt >= modifiedAt")
+    fun countRecognizedMedia(): Flow<Int>
+
+    @Query("UPDATE assets SET visualDescription = :caption, visualIndexedAt = :now WHERE id = :id AND modifiedAt = :version AND source != 'media-missing'")
+    suspend fun saveVisionVersion(id: Long, version: Long, caption: String, now: Long): Int
+
     @Query("SELECT * FROM assets WHERE source != 'media-missing' AND category IN ('IMAGE','VIDEO') AND (visualIndexedAt IS NULL OR visualIndexedAt < modifiedAt) ORDER BY displayName COLLATE NOCASE ASC, modifiedAt ASC LIMIT :limit") suspend fun getPendingVisualIndexes(limit: Int): List<Asset>
     @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND visualIndexedAt IS NOT NULL AND visualIndexedAt >= modifiedAt ORDER BY displayName COLLATE NOCASE ASC LIMIT :limit OFFSET :offset") suspend fun getVisualIndexedImages(limit: Int, offset: Int): List<Asset>
     @Query("SELECT * FROM assets WHERE inTrash = 0 AND category = 'IMAGE' AND (:term = '' OR displayName LIKE '%' || :term || '%' OR COALESCE(userLabel, '') LIKE '%' || :term || '%' OR note LIKE '%' || :term || '%' OR sourceFolder LIKE '%' || :term || '%') AND (:folderTerm = '' OR COALESCE(sourceFolder, '') LIKE '%' || :folderTerm || '%') ORDER BY displayName COLLATE NOCASE ASC LIMIT :limit OFFSET :offset") suspend fun getImagesForPilotPicker(term: String, folderTerm: String, limit: Int, offset: Int): List<Asset>
