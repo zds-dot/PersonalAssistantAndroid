@@ -658,7 +658,7 @@ private fun AssistantScreen(
     var batchIndexTracksVisual by remember { mutableStateOf(false) }
     var batchIndexTracksAudio by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("资源仅保存在本机") }
-    var messageMenu by remember { mutableStateOf<String?>(null) }
+
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val selectedChatAttachments = remember { androidx.compose.runtime.mutableStateListOf<ChatAttachment>() }
     var composerExpanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -1626,29 +1626,6 @@ private fun AssistantScreen(
         textIndexJob = null
         textIndexActive = false
     }
-    messageMenu?.let { body ->
-        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-        fun insertMessage(value: String) {
-            if (value.isNotBlank()) query = if (query.isEmpty()) value else query + "\n" + value
-            else android.widget.Toast.makeText(context, "剪贴板里没有文字", android.widget.Toast.LENGTH_SHORT).show()
-            messageMenu = null
-        }
-        AlertDialog(onDismissRequest = { messageMenu = null }, title = { Text("消息操作") },
-            text = {
-                Column {
-                    Text(body.take(120), maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    TextButton(enabled = body.isNotBlank(), onClick = {
-                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("聊天消息", body))
-                        messageMenu = null
-                    }) { Text("复制全文") }
-                    TextButton(onClick = { insertMessage(body) }) { Text("放入输入框") }
-                    TextButton(onClick = {
-                        val clip = clipboard.primaryClip
-                        insertMessage(if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else "")
-                    }) { Text("粘贴剪贴板到输入框") }
-                }
-            }, confirmButton = { TextButton(onClick = { messageMenu = null }) { Text("关闭") } })
-    }
     val indexNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     indexRequest?.let { ids ->
         val supportsBatch = apiClient.activeImageChannel()?.supportsVisionBatch() == true
@@ -1726,9 +1703,7 @@ private fun AssistantScreen(
                                 shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(10.dp)) {
                                     Text(if (message.fromUser) "我" else "AI 助手", style = MaterialTheme.typography.labelMedium)
-                                    if (message.text.isNotBlank()) Text(message.text, Modifier.combinedClickable(
-                                        onClick = {}, onLongClick = { messageMenu = message.text }
-                                    ))
+                                    if (message.text.isNotBlank()) SelectableChatText(message.text, androidx.compose.material3.LocalTextStyle.current)
                                     message.attachments.forEach { Text(it.name, style = MaterialTheme.typography.bodySmall) }
                                     message.assets.forEach { Text(it.userLabel ?: it.displayName, style = MaterialTheme.typography.bodySmall) }
                                 }
@@ -1989,12 +1964,8 @@ private fun AssistantScreen(
                                     shape = visualBubbleShape(12.dp),
                                     elevation = cyberGlassElevation(),
                                 ) {
-                                    Column(Modifier.fillMaxWidth().combinedClickable(
-                                        onClick = {}, onLongClick = {
-                                            messageMenu = message.text.ifBlank { message.attachments.joinToString("\n") { it.name } }
-                                        }
-                                    ).padding(horizontal = 10.dp, vertical = 5.dp)) {
-                                        Text(message.text, style = MaterialTheme.typography.bodySmall)
+                                    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                        if (message.text.isNotBlank()) SelectableChatText(message.text, MaterialTheme.typography.bodySmall)
                                         galleryTasks[activeSession.id]?.takeIf { it.replyIndex == messageIndex }?.let { task ->
                                             GalleryChatPlan(task) { moves, report ->
                                                 requestMove(moves, undoing = false, report = report)
@@ -4289,4 +4260,17 @@ internal fun cleanupExpiredChatTrash(context: android.content.Context) = synchro
     val cutoff = System.currentTimeMillis() - TRASH_RETENTION_MS
     val retained = (0 until trash.length()).map(trash::getJSONObject).filter { it.optLong("trashedAt") > cutoff }
     if (retained.size != trash.length()) prefs.edit().putString("trash_sessions", JSONArray(retained).toString()).apply()
+}
+
+@Composable
+private fun SelectableChatText(text: String, style: androidx.compose.ui.text.TextStyle) {
+    // Keep the selection local to one message, including during streamed replies.
+    var selection by remember { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
+    androidx.compose.foundation.text.BasicTextField(
+        value = androidx.compose.ui.text.input.TextFieldValue(text, selection),
+        onValueChange = { selection = it.selection },
+        readOnly = true,
+        textStyle = style.copy(color = androidx.compose.material3.LocalContentColor.current),
+        modifier = Modifier.fillMaxWidth()
+    )
 }
