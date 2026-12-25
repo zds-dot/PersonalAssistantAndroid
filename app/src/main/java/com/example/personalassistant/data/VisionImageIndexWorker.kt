@@ -173,6 +173,13 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e.message?.startsWith("云端批处理 HTTP 400") == true && prefs.getInt("sent", 0) == 0) {
+                save {
+                    putBoolean("active", false).putBoolean("auto", false)
+                    putString("phase", "${e.message} · 已暂停，可关闭云端批处理后重启索引")
+                }
+                return@withContext Result.success()
+            }
             save { putString("phase", (e.message ?: "请求暂时失败").take(65) + " · 将自动重试") }
             Result.retry()
         } finally { database.close() }

@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 internal data class VisionProgress(
     val phase: String = "", val done: Int = 0, val failed: Int = 0, val sent: Int = 0,
     val cloud: Boolean = false, val active: Boolean = false, val auto: Boolean = false,
-    val total: Int = 0, val processed: Int = 0, val pending: Int = 0
+    val total: Int = 0, val processed: Int = 0, val pending: Int = 0, val model: String = ""
 ) {
     val fraction get() = if (total > 0) (processed.toFloat() / total).coerceIn(0f, 1f) else 0f
     val skipped get() = (processed - done - failed).coerceAtLeast(0)
@@ -47,7 +47,7 @@ internal object VisionRun {
     fun state(context: Context): VisionProgress = with(prefs(context)) {
         VisionProgress(getString("phase", "").orEmpty(), getInt("done", 0), getInt("failed", 0),
             getInt("sent", 0), getBoolean("cloud", false), getBoolean("active", false), getBoolean("auto", false),
-            getInt("total", 0), getInt("processed", 0), getInt("pending", 0))
+            getInt("total", 0), getInt("processed", 0), getInt("pending", 0), getString("model", "").orEmpty())
     }
 
     fun observe(context: Context) = callbackFlow {
@@ -129,7 +129,7 @@ internal object VisionRun {
             Intent(context, com.example.personalassistant.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(context, "visual-index").setContentTitle("资源库 · 画面索引")
-            .setProgress(progress.total, progress.processed, progress.total == 0 && progress.active)
+            .setProgress(progress.total.coerceAtLeast(1), progress.processed, false)
             .setStyle(NotificationCompat.BigTextStyle().bigText(progress.label))
             .setContentText(progress.label).setSmallIcon(android.R.drawable.stat_sys_download)
             .setOnlyAlertOnce(true).setSilent(true).setOngoing(true).setContentIntent(open)

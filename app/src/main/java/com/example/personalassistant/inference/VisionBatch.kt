@@ -39,6 +39,20 @@ internal class VisionBatch(private val client: CompatibleApiClient, private val 
             }
             val code = link.responseCode
             if (code == 404 && method == "GET" && path.startsWith("batches/")) return """{"status":"expired"}"""
+            if (code == 400) {
+                val message = runCatching {
+                    val body = link.errorStream.bufferedReader().use { it.readText() }
+                    JSONObject(body).getJSONObject("error").optString("message")
+                }.getOrNull().orEmpty()
+                val hint = when {
+                    message.contains("free tier", true) || message.contains("billing", true) -> "请检查项目计费资格"
+                    message.contains("not supported", true) || message.contains("unsupported", true) -> "模型或请求格式不支持批处理"
+                    message.contains("size", true) -> "请检查批次大小"
+                    message.contains("key", true) -> "请检查密钥或请求字段"
+                    else -> "批处理请求被拒绝"
+                }
+                throw IOException("云端批处理 HTTP 400 · $hint")
+            }
             if (code !in 200..299) throw IOException("云端批处理 HTTP $code")
             return link.inputStream.bufferedReader().use { it.readText() }
         } finally { link.disconnect() }

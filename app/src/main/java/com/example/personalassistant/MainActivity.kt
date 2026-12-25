@@ -1631,7 +1631,7 @@ private fun AssistantScreen(
     val indexNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     indexRequest?.let { ids ->
         val supportsBatch = apiClient.activeImageChannel()?.supportsVisionBatch() == true
-        var useCloud by remember(ids) { mutableStateOf(supportsBatch && visionJob.cloud) }
+        var useCloud by remember(ids) { mutableStateOf(supportsBatch && visionJob.cloud && !visionJob.phase.contains("HTTP 400")) }
         AlertDialog(onDismissRequest = { indexRequest = null },
             title = { Text(if (ids.isEmpty()) "全部索引" else "为选中的 ${ids.size} 项选择索引方式") },
             text = { Column {
@@ -2318,6 +2318,9 @@ private fun AssistantScreen(
                             if (indexMode != "ocr" || visionJob.active || visionJob.auto) {
                                 Text(visionJob.label, style = MaterialTheme.typography.titleSmall)
                                 VisionBar(visionJob)
+                                if (visionJob.model.isNotBlank()) {
+                                    Text("索引模型 · ${visionJob.model}", style = MaterialTheme.typography.bodySmall)
+                                }
                                 if (visionJob.active && visionJob.total > 0) {
                                     val left = visionJob.total - visionJob.processed - visionJob.pending
                                     Text(if (visionJob.cloud) "待提交 $left · 云端待返回 ${visionJob.pending}"
@@ -4329,6 +4332,10 @@ private fun SelectableChatText(text: String, style: androidx.compose.ui.text.Tex
 @Composable
 private fun VisionBar(job: com.example.personalassistant.data.VisionProgress) {
     val bar = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(6.dp)
-    if (job.total > 0) androidx.compose.material3.LinearProgressIndicator(progress = { job.fraction }, modifier = bar)
-    else if (job.active) androidx.compose.material3.LinearProgressIndicator(modifier = bar)
+    val fraction = job.fraction
+    Box(bar.clip(RoundedCornerShape(3.dp)).background(Color(0xFF848A96).copy(alpha = 0.28f))) {
+        if (fraction > 0f) {
+            Box(Modifier.fillMaxWidth(fraction).height(6.dp).background(Color(0xFF19BE78)))
+        }
+    }
 }
