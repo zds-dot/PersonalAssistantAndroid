@@ -1851,7 +1851,10 @@ private fun AssistantScreen(
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = if (page == "chat") 18.dp else 5.dp)) {
             if (page != "library" && (visionJob.active || visionJob.auto)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(visionJob.label, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                Column(Modifier.weight(1f)) {
+                    Text(visionJob.label, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                    VisionBar(visionJob)
+                }
                 TextButton(onClick = { pauseAllContentIndex() }) { Text("停止索引") }
             }
         }
@@ -2314,6 +2317,13 @@ private fun AssistantScreen(
                             }
                             if (indexMode != "ocr" || visionJob.active || visionJob.auto) {
                                 Text(visionJob.label, style = MaterialTheme.typography.titleSmall)
+                                VisionBar(visionJob)
+                                if (visionJob.active && visionJob.total > 0) {
+                                    val left = visionJob.total - visionJob.processed - visionJob.pending
+                                    Text(if (visionJob.cloud) "待提交 $left · 云端待返回 ${visionJob.pending}"
+                                        else "剩余 $left 个 · 失败 ${visionJob.failed} · 跳过 ${visionJob.skipped}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
                                 Text("库内有效画面索引 $recognizedMedia 个", style = MaterialTheme.typography.bodySmall)
                             }
                             if (indexMode != "api") Text("完整索引 ${indexProgress.complete} 项 · 部分索引 ${indexProgress.partial} 项",
@@ -4314,4 +4324,11 @@ private fun SelectableChatText(text: String, style: androidx.compose.ui.text.Tex
         textStyle = style.copy(color = androidx.compose.material3.LocalContentColor.current),
         modifier = Modifier.fillMaxWidth()
     )
+}
+
+@Composable
+private fun VisionBar(job: com.example.personalassistant.data.VisionProgress) {
+    val bar = Modifier.fillMaxWidth().padding(vertical = 4.dp).height(6.dp)
+    if (job.total > 0) androidx.compose.material3.LinearProgressIndicator(progress = { job.fraction }, modifier = bar)
+    else if (job.active) androidx.compose.material3.LinearProgressIndicator(modifier = bar)
 }

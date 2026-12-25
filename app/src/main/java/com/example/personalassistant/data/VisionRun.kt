@@ -15,13 +15,22 @@ import java.util.concurrent.TimeUnit
 
 internal data class VisionProgress(
     val phase: String = "", val done: Int = 0, val failed: Int = 0, val sent: Int = 0,
-    val cloud: Boolean = false, val active: Boolean = false, val auto: Boolean = false
+    val cloud: Boolean = false, val active: Boolean = false, val auto: Boolean = false,
+    val total: Int = 0, val processed: Int = 0, val pending: Int = 0
 ) {
+    val fraction get() = if (total > 0) (processed.toFloat() / total).coerceIn(0f, 1f) else 0f
+    val skipped get() = (processed - done - failed).coerceAtLeast(0)
+    val percent get() = if (total <= 0) "—" else {
+        val n = processed.toLong() * 10000 / total
+        "${n / 100}.${(n % 100).toString().padStart(2, '0')}%"
+    }
     val label: String get() = buildString {
         append(if (cloud) "云端" else "API")
-        append(" 已识别 $done 个文件")
+        if (total > 0) append(" 处理 $processed/$total · $percent")
+        append(" · 已识别 $done")
         if (cloud) append(" · 已提交 $sent")
         if (failed > 0) append(" · 失败 $failed")
+        if (skipped > 0) append(" · 跳过 $skipped")
         if (phase.isNotEmpty()) append(" · $phase")
     }
 }
@@ -37,7 +46,8 @@ internal object VisionRun {
 
     fun state(context: Context): VisionProgress = with(prefs(context)) {
         VisionProgress(getString("phase", "").orEmpty(), getInt("done", 0), getInt("failed", 0),
-            getInt("sent", 0), getBoolean("cloud", false), getBoolean("active", false), getBoolean("auto", false))
+            getInt("sent", 0), getBoolean("cloud", false), getBoolean("active", false), getBoolean("auto", false),
+            getInt("total", 0), getInt("processed", 0), getInt("pending", 0))
     }
 
     fun observe(context: Context) = callbackFlow {
@@ -57,7 +67,7 @@ internal object VisionRun {
         prefs.edit().clear().putString(TOKEN, token).putString("channel", channel)
             .putString("model", saved.model).putString("base", saved.baseUrl)
             .putBoolean("active", true).putBoolean("auto", ids == null).putBoolean("cloud", cloud)
-            .putString("phase", "正在准备").putString("ids", ids?.distinct()?.joinToString(",")).apply()
+            .putInt("total", ids?.distinct()?.size ?: 0).putString("phase", "正在准备").putString("ids", ids?.distinct()?.joinToString(",")).apply()
         val manager = WorkManager.getInstance(context)
         if (ids == null) {
             val watch = PeriodicWorkRequestBuilder<VisionWatchWorker>(15, TimeUnit.MINUTES).build()
@@ -119,6 +129,8 @@ internal object VisionRun {
             Intent(context, com.example.personalassistant.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(context, "visual-index").setContentTitle("资源库 · 画面索引")
+            .setProgress(progress.total, progress.processed, progress.total == 0 && progress.active)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(progress.label))
             .setContentText(progress.label).setSmallIcon(android.R.drawable.stat_sys_download)
             .setOnlyAlertOnce(true).setSilent(true).setOngoing(true).setContentIntent(open)
             .addAction(0, "停止画面索引", stop).build()

@@ -55,8 +55,19 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 ids.chunked(MAX_SELECTED_IMAGES).forEach { dao.resetImageVisualIndexes(it) }
                 save { putBoolean("prepared", true) }
             }
-            if (known == null) save { putString("ids", ids.joinToString(",")) }
+            val base = prefs.getInt("baseCount", (prefs.getInt("done", 0) + prefs.getInt("failed", 0) - prefs.getInt("offset", 0)).coerceAtLeast(0))
+            var waiting = if (cloud) prefs.all.filterKeys { it.startsWith("ticket:") }.values.sumOf {
+                org.json.JSONObject(it as String).getJSONObject("versions").length()
+            } else 0
+            fun android.content.SharedPreferences.Editor.track(cursor: Int) {
+                putInt("processed", base + cursor - waiting).putInt("pending", waiting)
+            }
             var offset = prefs.getInt("offset", 0)
+            save {
+                if (known == null) putString("ids", ids.joinToString(","))
+                putInt("baseCount", base).putInt("total", base + ids.size)
+                track(offset)
+            }
             var ok = prefs.getInt("done", 0)
             var failed = prefs.getInt("failed", 0)
             var sent = prefs.getInt("sent", 0)
@@ -72,7 +83,7 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             }
             val deadline = android.os.SystemClock.elapsedRealtime() + 210_000
             fun checkpoint() {
-                save { putInt("offset", offset).putInt("done", ok).putInt("failed", failed).putInt("sent", sent) }
+                save { track(offset); putInt("offset", offset).putInt("done", ok).putInt("failed", failed).putInt("sent", sent) }
                 notifyCount()
             }
             fun keepGoing() { if (!running()) throw kotlinx.coroutines.CancellationException("索引已停止") }
@@ -101,7 +112,8 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                         keepGoing()
                     }
                     sent += packed.size
-                    save { putString("ticket:" + ticket.getString("name"), ticket.toString())
+                    waiting += ticket.getJSONObject("versions").length()
+                    save { track(offset + next.size); putString("ticket:" + ticket.getString("name"), ticket.toString())
                         .putInt("offset", offset + next.size).putInt("sent", sent).putInt("failed", failed) }
                 } else if (packed.isNotEmpty()) {
                     val (asset, frames) = packed.single()
@@ -135,7 +147,8 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                         if (answer.isNullOrBlank()) failed++
                         else ok += dao.saveVisionVersion(id.toLong(), refs.getLong(id), answer.take(1200), System.currentTimeMillis())
                     }
-                    save { remove(key).putInt("done", ok).putInt("failed", failed) }
+                    waiting -= refs.length()
+                    save { track(offset); remove(key).putInt("done", ok).putInt("failed", failed) }
                     pending.cleanup(ticket)
                     notifyCount()
                     if (android.os.SystemClock.elapsedRealtime() >= deadline) break
@@ -149,11 +162,11 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
             if (more || queued || again) {
                 if (!more) save {
                     putString("phase", if (queued) "云端处理中" else "检查新增文件")
-                    if (again) { remove("ids"); putInt("offset", 0) }
+                    if (again) { putInt("baseCount", base + ids.size); remove("ids"); putInt("offset", 0) }
                 }
                 if (running()) VisionRun.schedule(app, token, ExistingWorkPolicy.APPEND_OR_REPLACE, if (more || again) 0 else 35)
             } else save {
-                putBoolean("active", false).remove("ids").putInt("offset", 0)
+                putInt("baseCount", base + ids.size).putBoolean("active", false).remove("ids").putInt("offset", 0)
                 putString("phase", if (auto) "自动索引已开启" else "本批已处理")
             }
             Result.success()
