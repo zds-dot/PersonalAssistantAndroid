@@ -2553,13 +2553,15 @@ private fun AssistantScreen(
         }
         AppVisualTheme(redTheme) {
         Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 14.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("选择模型", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     TextButton(onClick = { showApiDialog = true }) { Text("管理渠道") }
                     TextButton(onClick = { showModelPicker = false }) { Text("完成") }
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                // Keep the last control scrollable above the tablet taskbar and gesture area.
+                val endSpace = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 5).coerceIn(112, 224).dp
+                Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = endSpace)) {
                     if (configuredChannels.isEmpty()) {
                         Text("请先在「管理渠道」里添加 API。", style = MaterialTheme.typography.bodyMedium)
                     } else {
