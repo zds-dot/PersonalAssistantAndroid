@@ -58,6 +58,7 @@ data class ApiModelInfo(
     val supportedFeatures: Set<String> = emptySet(),
     val inputModalities: Set<String> = emptySet(),
     val reasoningEfforts: List<String> = emptyList(),
+    val rate: ModelRate = ModelRate(),
 )
 data class ApiAttachmentPart(
     val name: String,
@@ -447,8 +448,8 @@ class CompatibleApiClient(context: Context) {
                     val default = item.optString("default_effort").takeIf(String::isNotBlank)
                     efforts = listOfNotNull(off, default).distinct()
                 }
-                ApiModelInfo(id, params + if (supportsReasoningEffort) setOf("reasoning_effort") else emptySet(), features, modalities, efforts)
-            }.distinctBy { it.id }.sortedBy { it.id }
+                ApiModelInfo(id, params + if (supportsReasoningEffort) setOf("reasoning_effort") else emptySet(), features, modalities, efforts, modelRate(connection.url.host, id, item))
+            }.distinctBy { it.id }.sortedWith(rateOrder)
             rememberModelCatalog(protocol, baseUrl, models)
             models
         } finally { connection.disconnect() }

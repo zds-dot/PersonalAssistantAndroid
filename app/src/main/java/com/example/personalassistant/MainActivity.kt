@@ -1,4 +1,6 @@
 package com.example.personalassistant
+import com.example.personalassistant.inference.ApiModelInfo
+import com.example.personalassistant.inference.rateOrder
 import androidx.compose.foundation.combinedClickable
 
 import androidx.compose.ui.semantics.semantics
@@ -2530,7 +2532,7 @@ private fun AssistantScreen(
         val chosenChannel = configuredChannels.firstOrNull { it.id == apiClient.activeChannel()?.id }
         val channelId = chosenChannel?.id
         var refresh by remember { mutableIntStateOf(0) }
-        var availableModels by remember(channelId) { mutableStateOf<List<String>>(emptyList()) }
+        var availableModels by remember(channelId) { mutableStateOf<List<ApiModelInfo>>(emptyList()) }
         var loadingModels by remember(channelId) { mutableStateOf(false) }
         var pickerStatus by remember(channelId) { mutableStateOf("") }
         val reasoningOptions = apiClient.reasoningOptions(chosenChannel)
@@ -2539,7 +2541,7 @@ private fun AssistantScreen(
             loadingModels = true
             pickerStatus = ""
             try {
-                availableModels = apiClient.fetchModelCatalog(channel).map { it.id }
+                availableModels = apiClient.fetchModelCatalog(channel)
                 if (availableModels.isEmpty()) pickerStatus = "接口未返回模型列表，已显示当前模型。"
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -2574,7 +2576,7 @@ private fun AssistantScreen(
                         }
                         if (chosenChannel != null) {
                             val models = remember(chosenChannel.model, availableModels) {
-                                (listOf(chosenChannel.model) + availableModels).distinct()
+                                (availableModels + ApiModelInfo(chosenChannel.model)).distinctBy { it.id }.sortedWith(rateOrder)
                             }
                             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("模型 · ${models.size}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -2582,8 +2584,10 @@ private fun AssistantScreen(
                                     Text(if (loadingModels) "获取中…" else "刷新模型")
                                 }
                             }
-                            CompactApiGrid(models, 230) { model, cell ->
-                                CompactApiChoice(model, null, model == chosenChannel.model, cell) {
+                            RateLegend(chosenChannel.baseUrl)
+                            CompactApiGrid(models, 255) { info, cell ->
+                                val model = info.id
+                                CompactApiChoice(model, null, model == chosenChannel.model, cell, info) {
                                     if (model != chosenChannel.model) {
                                         apiClient.updateChannelModel(chosenChannel.id, model)
                                         channelsVersion++
@@ -2702,7 +2706,7 @@ private fun AssistantScreen(
         var channelBaseUrl by remember { mutableStateOf("") }
         var channelKey by remember { mutableStateOf("") }
         var channelModel by remember { mutableStateOf("") }
-        var modelOptions by remember { mutableStateOf<List<String>>(emptyList()) }
+        var modelOptions by remember(channelBaseUrl, channelKey, channelProtocol) { mutableStateOf<List<ApiModelInfo>>(emptyList()) }
         var modelMenu by remember { mutableStateOf(false) }
         var channelBusy by remember { mutableStateOf(false) }
         var channelStatus by remember { mutableStateOf("") }
@@ -2758,9 +2762,9 @@ private fun AssistantScreen(
                                     channelStatus = "正在获取模型列表…"
                                     scope.launch {
                                         try {
-                                            modelOptions = apiClient.fetchModels(channelProtocol, channelBaseUrl, channelKey)
+                                            modelOptions = apiClient.fetchModelCatalog(channelProtocol, channelBaseUrl, channelKey)
                                             channelStatus = if (modelOptions.isEmpty()) "接口已响应，但没有返回模型列表；可手动填写模型 ID。" else "已获取 ${modelOptions.size} 个模型"
-                                            if (channelModel.isBlank()) channelModel = modelOptions.firstOrNull().orEmpty()
+                                            if (channelModel.isBlank()) channelModel = modelOptions.firstOrNull()?.id.orEmpty()
                                         } catch (e: Exception) { channelStatus = e.message ?: "获取模型失败" }
                                         finally { channelBusy = false }
                                     }
@@ -2776,7 +2780,8 @@ private fun AssistantScreen(
                                     shape = RoundedCornerShape(12.dp),
                                 )
                                 DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }, modifier = Modifier.fillMaxWidth(0.9f).heightIn(max = 360.dp)) {
-                                    modelOptions.forEach { model -> DropdownMenuItem(text = { Text(model) }, onClick = { channelModel = model; modelMenu = false }) }
+                                    RateLegend(channelBaseUrl)
+                                    modelOptions.forEach { model -> DropdownMenuItem(text = { Column { Text(model.id); RateText(model) } }, onClick = { channelModel = model.id; modelMenu = false }) }
                                 }
                             }
                             TextButton(onClick = { manualModelId = ""; showManualModelDialog = true }) { Icon(Icons.Default.Add, null); Text("手动添加") }
@@ -2834,7 +2839,7 @@ private fun AssistantScreen(
             confirmButton = { TextButton(onClick = {
                 if (manualModelId.isNotBlank()) {
                     channelModel = manualModelId.trim()
-                    modelOptions = (modelOptions + channelModel).distinct()
+                    modelOptions = (modelOptions + ApiModelInfo(channelModel)).distinctBy { it.id }.sortedWith(rateOrder)
                 }
                 showManualModelDialog = false
             }) { Text("添加") } },
@@ -3013,7 +3018,40 @@ private fun <T> CompactApiGrid(options: List<T>, minWidthDp: Int, cell: @Composa
 }
 
 @Composable
-private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, modifier: Modifier, select: () -> Unit) {
+private fun RateLegend(url: String) {
+    val host = runCatching { java.net.URI(url).host }.getOrNull()
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val link = when (host) {
+        "generativelanguage.googleapis.com" -> "https://aistudio.google.com/rate-limit"
+        "api.deepseek.com" -> "https://api-docs.deepseek.com/quick_start/pricing/"
+        "api.inferway.ai" -> "https://inferway.ai/models"
+        else -> null
+    }
+    Text("输入 / 输出 · 美元/百万 Token · 免费优先，同档按两项合计升序",
+        style = MaterialTheme.typography.labelSmall)
+    if (link != null) Text((when (host) {
+        "generativelanguage.googleapis.com" -> "有免费档不代表当前项目免费 · 查项目额度"
+        "api.deepseek.com" -> "未命中缓存 · 查看峰谷时段"
+        else -> "接口参考价 · 查看免费条件"
+    }) + " ↗", Modifier.clickable { runCatching { uri.openUri(link) } }.padding(vertical = 5.dp),
+        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+}
+
+@Composable
+private fun RateText(info: ApiModelInfo) {
+    val rate = info.rate
+    val dark = MaterialTheme.colorScheme.surface.let { it.red + it.green + it.blue < 1.5f }
+    val tint = when (rate.group) {
+        0, 1 -> if (dark) Color(0xFF63ECB1) else Color(0xFF006344)
+        2 -> if (dark) Color(0xFFFFB49D) else Color(0xFF963211)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(rate.label, color = tint, style = MaterialTheme.typography.labelMedium)
+    if (rate.note.isNotEmpty()) Text(rate.note, style = MaterialTheme.typography.labelSmall)
+}
+
+@Composable
+private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, modifier: Modifier, info: ApiModelInfo? = null, select: () -> Unit) {
     val palette = MaterialTheme.colorScheme
     Surface(
         onClick = select, modifier = modifier.heightIn(min = 48.dp),
@@ -3026,6 +3064,7 @@ private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, 
                 Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = if (detail == null) 2 else 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                if (info != null) RateText(info)
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, color = palette.onSurfaceVariant)
             }
