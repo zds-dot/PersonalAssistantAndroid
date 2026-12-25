@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -66,17 +67,17 @@ import java.nio.charset.CodingErrorAction
 import kotlin.math.roundToInt
 
 private val readerBackgrounds = listOf(
-    Color(0xFFF3F0E5), Color(0xFFE9E3CF), Color(0xFFDCE8DD), Color(0xFFE1E8F1), Color(0xFFEBDDC2),
+    Color.White, Color.Black, markedGreen,
 )
-private val readerInk = Color(0xFF302D27)
-private val readerMuted = Color(0xFF716A5C)
-private val readerHighlight = Color(0xFFF5D58D)
+private val readerInk = Color.Black
+private val readerMuted = Color.Black
+private val readerHighlight = markedGreen
 
 @Composable
 internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: () -> Unit) {
     val context = LocalContext.current
     val title = asset.userLabel ?: asset.displayName
-    var colorIndex by rememberSaveable { mutableIntStateOf(1) }
+    var colorIndex by rememberSaveable { mutableIntStateOf(0) }
     var fontSize by rememberSaveable { mutableFloatStateOf(19f) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable(asset.uri) { mutableStateOf(false) }
@@ -129,7 +130,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                     ?: throw IOException("无法读取这个 TXT 文件，请检查文件权限")
                 input.use {
                     val charset = detectReaderCharset(input)
-                    PushbackReader(input.reader(charset).buffered(), 2).use { reader ->
+                    PushbackReader(input.reader(charset).buffered(), 4096).use { reader ->
                         cache.outputStream().buffered().writer(Charsets.UTF_16BE).use { writer ->
                             val prefix = StringBuilder()
                             val starts = mutableListOf<Int>()
@@ -139,7 +140,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                             var lineStart = 0
                             var position = 0
                             var previewPublished = false
-                            val buffer = CharArray(800)
+                            val buffer = CharArray(4096)
                             while (true) {
                                 currentCoroutineContext().ensureActive()
                                 var count = 0
@@ -151,6 +152,15 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                 if (count == 0) break
                                 if (count == buffer.size && (buffer[count - 1].isHighSurrogate() || buffer[count - 1] == '\r')) {
                                     reader.unread(buffer[--count].code)
+                                }
+                                // Keep a URL or address together across reader blocks.
+                                if (count >= 2048 && !buffer[count - 1].isWhitespace()) {
+                                    var cut = count
+                                    while (cut > 0 && !buffer[cut - 1].isWhitespace() && buffer[cut - 1] !in "，。！？；、") cut--
+                                    if (cut in 1 until count && (cut until count).any { buffer[it] in ".@:/0123456789" }) {
+                                        reader.unread(buffer, cut, count - cut)
+                                        count = cut
+                                    }
                                 }
                                 val block = String(buffer, 0, count).replace("\r\n", "\n").replace('\r', '\n')
                                 starts += position
@@ -253,7 +263,9 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
         onDismissRequest = ::back,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = readerBackgrounds[colorIndex]) {
+        val readerInk = if (readerBackgrounds[colorIndex.coerceIn(readerBackgrounds.indices)] == Color.Black) Color.White else Color.Black
+        val readerMuted = readerInk
+        Surface(Modifier.fillMaxSize(), color = readerBackgrounds[colorIndex.coerceIn(readerBackgrounds.indices)], contentColor = readerInk) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                     Row(
@@ -273,7 +285,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                     val book = document
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         when {
-                            error != null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(28.dp), color = Color(0xFF7B392F))
+                            error != null -> Text(error.orEmpty(), Modifier.align(Alignment.Center).padding(28.dp), color = readerInk)
                             book == null -> CircularProgressIndicator(Modifier.align(Alignment.Center), color = readerMuted)
                             book.length == 0 -> Text("这个文件没有正文", Modifier.align(Alignment.Center), color = readerMuted)
                             else -> LazyColumn(
@@ -291,13 +303,14 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                     }
                                     val display = if (index < book.starts.lastIndex) block.removeSuffix("\n") else block
                                     val displayEnd = start + display.length
-                                    val body = remember(display, start, selectedMatch) {
+                                    val body = remember(display, start, selectedMatch, colorIndex) {
                                         buildAnnotatedString {
                                             append(display)
+                                            markTxtTargets(display, readerBackgrounds[colorIndex.coerceIn(readerBackgrounds.indices)] == Color.Black)
                                             selectedMatch?.let { match ->
                                                 val from = maxOf(start, match.start)
                                                 val to = minOf(displayEnd, match.end)
-                                                if (from < to) addStyle(SpanStyle(background = readerHighlight), from - start, to - start)
+                                                if (from < to) addStyle(SpanStyle(color = Color.Black, background = readerHighlight), from - start, to - start)
                                             }
                                         }
                                     }
@@ -307,7 +320,11 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                     Text(
                                         text = body,
                                         // Long-pressing the reading content opens the TXT edit page.
-                                        modifier = Modifier.fillMaxWidth().pointerInput(index, onEdit) { detectTapGestures(onLongPress = { onEdit() }) },
+                                        modifier = Modifier.fillMaxWidth().pointerInput(index, book, display, onEdit) {
+                                            detectTapGestures(onLongPress = { onEdit() }, onTap = { point ->
+                                                blockLayouts[index]?.openTxtTarget(context, point)
+                                            })
+                                        },
                                         color = readerInk,
                                         fontSize = fontSize.sp,
                                         lineHeight = (fontSize * 1.85f).sp,
@@ -328,7 +345,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                 Text("背景", color = readerMuted, style = MaterialTheme.typography.labelMedium)
                                 readerBackgrounds.forEachIndexed { index, color ->
                                     Box(
-                                        Modifier.size(36.dp).clip(CircleShape).background(color)
+                                        Modifier.size(36.dp).border(if (index == colorIndex) 4.dp else 1.dp, readerInk, CircleShape).padding(5.dp).clip(CircleShape).background(color)
                                             .selectable(selected = index == colorIndex, onClick = { colorIndex = index })
                                             .semantics { contentDescription = "背景色 " + (index + 1) },
                                     )
@@ -370,7 +387,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                         Column(
                             Modifier.fillMaxHeight().fillMaxWidth(.82f)
                                 .shadow(16.dp, RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
-                                .background(Color(0xFFF0F1F4), RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
+                                .background(readerBackgrounds[colorIndex.coerceIn(readerBackgrounds.indices)], RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
                                 .safeDrawingPadding(),
                         ) {
                             Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -393,7 +410,7 @@ internal fun TextAssetReaderDialog(asset: Asset, onClose: () -> Unit, onEdit: ()
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                                     ) {
-                                        Text(entry.title, Modifier.fillMaxWidth(), maxLines = 2, color = if (current == entry) Color(0xFFD68B38) else readerInk)
+                                        Text(entry.title, Modifier.fillMaxWidth(), maxLines = 2, color = if (current == entry && readerInk == Color.White) markedGreen else readerInk)
                                     }
                                 }
                             }

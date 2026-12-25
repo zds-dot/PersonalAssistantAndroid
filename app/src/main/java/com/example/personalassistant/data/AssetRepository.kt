@@ -202,15 +202,60 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
 
     class RenameNeedsConsent(val intentSender: IntentSender) : Exception("需要系统确认才能重命名此媒体文件")
 
+    private val albums by lazy { context.getSharedPreferences("created-albums", Context.MODE_PRIVATE) }
+
+    suspend fun emptyAlbumPaths(): Set<String> = withContext(Dispatchers.IO) {
+        val paths = albums.getStringSet("paths", emptySet()).orEmpty().toSet()
+        if (Build.VERSION.SDK_INT < 30 || !android.os.Environment.isExternalStorageManager()) paths
+        else {
+            val root = android.os.Environment.getExternalStorageDirectory()
+            paths.filterTo(mutableSetOf()) { java.io.File(root, it).isDirectory }
+        }
+    }
+
+    suspend fun createAlbum(name: String, existing: Set<String>): String = withContext(Dispatchers.IO) {
+        require(name.isNotBlank() && !name.startsWith('.') && !name.endsWith('.') &&
+            name.toByteArray().size <= 240 && !unsafeName.containsMatchIn(name)) { "请使用有效的相册名，不能包含路径符或特殊符号" }
+        val path = "Pictures/$name"
+        val saved = emptyAlbumPaths()
+        require((existing + saved).none { it.trimEnd('/').equals(path, ignoreCase = true) }) { "相册已存在，请换个名称" }
+        if (Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()) {
+            val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+            val folder = java.io.File(root, path)
+            require(folder.canonicalFile == folder.absoluteFile && !folder.exists()) { "该位置已存在同名文件或相册" }
+            check(folder.mkdirs()) { "无法创建相册，请检查存储权限" }
+        }
+        // With scoped storage MediaStore creates the folder when the first image arrives.
+        check(albums.edit().putStringSet("paths", saved + path).commit()) { "相册信息保存失败" }
+        path
+    }
+
+    private val unsafeName = Regex("""[\\/:*?"<>|\p{Cc}]""")
+
     suspend fun renameAsset(asset: Asset, requestedName: String, consentGranted: Boolean = false) = withContext(Dispatchers.IO) {
         val newName = requestedName.trim()
-        require(newName.isNotBlank()) { "文件名不能为空" }
+        require(newName.isNotBlank() && !newName.startsWith('.') && !newName.endsWith('.') &&
+            newName.toByteArray().size <= 255 && !unsafeName.containsMatchIn(newName)) { "请检查文件名，不能包含路径符、特殊符号或以点开头" }
+        if (newName == asset.displayName) return@withContext
         val uri = Uri.parse(asset.uri)
         if (asset.inTrash) {
             dao.updateDetailsWithLabel(asset.id, newName.takeUnless { it == asset.displayName }, asset.note)
             return@withContext
         }
         val renamed = when {
+            uri.authority == context.packageName + ".sharedfiles" || uri.scheme == "file" -> {
+                val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+                val file = if (uri.scheme == "file") java.io.File(checkNotNull(uri.path))
+                else java.io.File(root, checkNotNull(uri.path).removePrefix("/shared/"))
+                require(file.isFile && file.canonicalFile == file.absoluteFile &&
+                    file.toPath().startsWith(root.toPath()) && file.name == asset.displayName) { "文件位置已变化，请重新扫描" }
+                val target = java.io.File(file.parentFile, newName)
+                require(!target.exists()) { "已存在同名文件" }
+                val newUri = if (uri.scheme == "file") Uri.fromFile(target)
+                    else androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".sharedfiles", target)
+                java.nio.file.Files.move(file.toPath(), target.toPath())
+                newUri
+            }
             DocumentsContract.isDocumentUri(context, uri) -> DocumentsContract.renameDocument(context.contentResolver, uri, newName)
             uri.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !consentGranted -> {
                 val request = MediaStore.createWriteRequest(context.contentResolver, listOf(uri))

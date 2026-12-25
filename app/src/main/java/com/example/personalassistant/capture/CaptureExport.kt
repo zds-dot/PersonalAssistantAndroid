@@ -59,8 +59,8 @@ private suspend fun registerDownload(context: Context, uri: Uri, mime: String) {
     } finally { db.close() }
 }
 
-internal suspend fun saveCapturedText(context: Context, text: String) = withContext(Dispatchers.IO) {
-    val name = "正文-${System.currentTimeMillis()}.txt"
+internal suspend fun saveCapturedText(context: Context, text: String, textName: String) = withContext(Dispatchers.IO) {
+    val name = "${textName}.txt"
     if (Build.VERSION.SDK_INT >= 29) {
         val resolver = context.contentResolver
         val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
@@ -79,7 +79,7 @@ internal suspend fun saveCapturedText(context: Context, text: String) = withCont
         registerDownload(context, uri, "text/plain")
     } else {
         val folder = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
-        File(folder, name).writeText(text)
+        availableCaptureFile(folder, name).writeText(text)
     }
 }
 
@@ -89,7 +89,7 @@ internal suspend fun saveCapturePackage(
     context: Context,
     text: String,
     media: List<CaptureMedia>,
-
+    textName: String,
 ): PackageExportResult {
     val id = UUID.randomUUID().toString()
     val name = "页面采集 · " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date())
@@ -98,8 +98,8 @@ internal suspend fun saveCapturePackage(
 
     try {
         withContext(Dispatchers.IO) {
-            media.forEachIndexed { index, item ->
-                if (item.category == "链接") return@forEachIndexed
+            media.forEach { item ->
+                if (item.category == "链接") return@forEach
                 check(folder.isDirectory || folder.mkdirs())
                 val kind = when (item.category) {
                     "音频" -> "music"
@@ -108,7 +108,7 @@ internal suspend fun saveCapturePackage(
                     else -> error("不支持的媒体类别")
                 }
                 val file = try {
-                    prepareCaptureMedia(context, item, folder, "${index + 1}-")
+                    prepareCaptureMedia(context, item, folder)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -119,7 +119,7 @@ internal suspend fun saveCapturePackage(
         }
         if (text.isNotBlank()) withContext(Dispatchers.IO) {
             check(folder.isDirectory || folder.mkdirs())
-            File(folder, "正文.txt").writeText(text, Charsets.UTF_8)
+            File(folder, "${textName}.txt").writeText(text, Charsets.UTF_8)
         }
         val groups = linkedMapOf(
             "text" to listOfNotNull(text.takeIf { it.isNotBlank() }),
@@ -281,11 +281,11 @@ private suspend fun downloadCapture(url: String, file: File, referer: String? = 
     }
 }
 
-private enum class CaptureFormat(val extension: String, val mime: String) {
+internal enum class CaptureFormat(val extension: String, val mime: String) {
     VIDEO("mp4", "video/mp4"), AUDIO("mp3", "audio/mpeg"), IMAGE("png", "image/png"),
 }
 
-private fun CaptureMedia.format(): CaptureFormat = when (category) {
+internal fun captureFormat(category: String): CaptureFormat = when (category) {
     "视频" -> CaptureFormat.VIDEO
     "音频" -> CaptureFormat.AUDIO
     "图片" -> CaptureFormat.IMAGE
@@ -486,9 +486,8 @@ private suspend fun muxPublicHls(context: Context, url: String, output: File) {
 }
 
 private suspend fun prepareCaptureMedia(context: Context, media: CaptureMedia, folder: File, prefix: String = ""): File {
-    val format = media.format()
-    val safeName = File(media.name).nameWithoutExtension.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(90).ifBlank { "媒体" }
-    val target = File(folder, "$prefix$safeName.${format.extension}")
+    val format = captureFormat(media.category)
+    val target = availableCaptureFile(folder, "$prefix${media.name}.${format.extension}")
     val input = File.createTempFile("capture-source-", ".media", context.cacheDir)
     try {
         val uri = Uri.parse(media.url)
@@ -518,12 +517,12 @@ internal suspend fun downloadCapturedMedia(context: Context, media: CaptureMedia
     val folder = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "capture-download-").toFile()
     try {
         val file = prepareCaptureMedia(context, media, folder)
-        val name = "${file.nameWithoutExtension}-${UUID.randomUUID().toString().take(8)}.${file.extension}"
+        val name = file.name
         if (Build.VERSION.SDK_INT >= 29) {
             val resolver = context.contentResolver
             val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, media.format().mime)
+                put(MediaStore.MediaColumns.MIME_TYPE, captureFormat(media.category).mime)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/个人AI助手")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }))
@@ -535,9 +534,10 @@ internal suspend fun downloadCapturedMedia(context: Context, media: CaptureMedia
                 resolver.delete(uri, null, null)
                 throw failure
             }
-            registerDownload(context, uri, media.format().mime)
+            registerDownload(context, uri, captureFormat(media.category).mime)
         } else {
-            file.copyTo(File(checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)), name))
+            val downloads = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS))
+            file.copyTo(availableCaptureFile(downloads, name))
         }
         Unit
     } finally { folder.deleteRecursively() }

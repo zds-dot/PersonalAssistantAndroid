@@ -16,6 +16,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.view.KeyEvent
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -162,10 +164,13 @@ class FloatingAssistantService : Service() {
         expanded = true
 
         val sourceApp = PageCaptureAccessibilityService.foregroundApp?.invoke()
+        var dismissEditor: (() -> Unit)? = null
         val root = object : LinearLayout(this) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) collapse()
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        dismissEditor?.invoke() ?: collapse()
+                    }
                     return true
                 }
                 return super.dispatchKeyEvent(event)
@@ -211,6 +216,8 @@ class FloatingAssistantService : Service() {
         var derivedAudioFailed = 0
         var selectedText = true
         var exportText = ""
+        val customNames = mutableMapOf<String, String>()
+        val textKey = "body"
         var shareCaption = ""
         var readingBody = false
         val feedback = label("", 14f, 0xffc0cee2.toInt()).apply { visibility = View.GONE }
@@ -229,6 +236,10 @@ class FloatingAssistantService : Service() {
                 publicPage = null
                 linkReadFailed = false
                 derivedAudioFailed = 0
+                if (sourceInputLink != value) {
+                    dismissEditor?.invoke()
+                    customNames.clear()
+                }
                 sourceInputLink = value
                 shareCaption = link.text.toString().replace(value, "").trim()
                 readingBody = true
@@ -322,6 +333,55 @@ class FloatingAssistantService : Service() {
         }, LinearLayout.LayoutParams(dp(80), dp(44)))
         val urlParams = LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) }
         root.addView(urlRow, urlParams)
+        // Keep the editor outside the list: results can refresh while audio is being extracted.
+        val renameRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xff141d32.toInt(), 12)
+            visibility = View.GONE
+        }
+        val filename = EditText(this).apply {
+            setSingleLine(true)
+            textSize = 16f
+            setTextColor(panelInk())
+            setSelectAllOnFocus(true)
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            contentDescription = "文件名"
+        }
+        val suffix = label("", 14f, panelInk())
+        val keyboard = getSystemService(InputMethodManager::class.java)
+        val selected = linkedMapOf<String, CheckBox>()
+        var textBox: CheckBox? = null
+        var editingKey = ""
+        var editingExtension = ""
+        fun finishRename(): Boolean {
+            if (dismissEditor == null) return true
+            val stem = captureStem(filename.text.toString(), editingExtension)
+            if (stem.isEmpty()) {
+                filename.error = "请输入文件名"
+                return false
+            }
+            customNames[editingKey] = stem
+            val current = if (editingKey == textKey) textBox else selected[editingKey]
+            current?.text = "$stem.$editingExtension"
+            dismissEditor?.invoke()
+            return true
+        }
+        fun dismissRename() {
+            dismissEditor = null
+            filename.error = null
+            keyboard.hideSoftInputFromWindow(filename.windowToken, 0)
+            renameRow.visibility = View.GONE
+            urlRow.visibility = View.VISIBLE
+            root.requestFocus()
+        }
+        renameRow.addView(filename, LinearLayout.LayoutParams(0, -1, 1f))
+        renameRow.addView(suffix)
+        renameRow.addView(action("取消") { dismissRename() }, LinearLayout.LayoutParams(dp(60), dp(44)))
+        renameRow.addView(action("完成") { finishRename() }, LinearLayout.LayoutParams(dp(60), dp(44)))
+        root.addView(renameRow, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) })
+        filename.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_DONE) { finishRename(); true } else false
+        }
         root.addView(feedback)
 
         root.addView(label("可提取内容  ·  多选", 17f, panelInk(), true).apply { setPadding(4, 16, 4, 8) })
@@ -332,8 +392,27 @@ class FloatingAssistantService : Service() {
 
         val bottom = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val all = CheckBox(this).apply { setText("全选"); setTextColor(panelInk()) }
-        val selected = linkedMapOf<String, CheckBox>()
-        var textBox: CheckBox? = null
+        fun addNameButton(row: LinearLayout, box: CheckBox, key: String, extension: String, defaultName: String) {
+            val original = box.text
+            customNames[key]?.let { box.text = "$it.$extension" }
+            val button = action("改名") {
+                if (!finishRename()) return@action
+                editingKey = key
+                editingExtension = extension
+                dismissEditor = ::dismissRename
+                urlRow.visibility = View.GONE
+                renameRow.visibility = View.VISIBLE
+                suffix.text = ".$extension"
+                filename.setText(customNames[key] ?: defaultName)
+                filename.requestFocus()
+                filename.selectAll()
+                filename.post { if (filename.hasFocus()) keyboard.showSoftInput(filename, 0) }
+            }.apply {
+                contentDescription = "改名：$original"
+                setPadding(0, 0, 0, 0)
+            }
+            row.addView(button, LinearLayout.LayoutParams(dp(56), dp(40)))
+        }
         var updatingSelection = false
         fun syncSelection() {
             updatingSelection = true
@@ -368,7 +447,10 @@ class FloatingAssistantService : Service() {
                     selectedText = checked
                     if (!updatingSelection) syncSelection()
                 }
-                textContent.addView(this)
+                val row = LinearLayout(this@FloatingAssistantService).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+                addNameButton(row, this, textKey, "txt", "正文")
+                textContent.addView(row)
             }
             textContent.addView(label(body.ifBlank { "未发现可读文字" }, 14f, panelInk()))
             list.addView(contentCard("正文文字", "${body.length} 字", textContent))
@@ -407,6 +489,10 @@ class FloatingAssistantService : Service() {
                     selected[url] = box
                     box.setOnCheckedChangeListener { _, _ -> if (!updatingSelection) syncSelection() }
                     row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (category != "链接") {
+                        val extension = captureFormat(category).extension
+                        addNameButton(row, box, url, extension, captureDownloadName(Uri.parse(url)))
+                    }
                     items.addView(row)
                 }
                 if (matches.isEmpty()) {
@@ -424,16 +510,20 @@ class FloatingAssistantService : Service() {
         }
         refreshResults?.invoke()
         bottom.addView(all, LinearLayout.LayoutParams(0, dp(54), 1f))
+        fun selectedItems(): List<CaptureMedia> = selected.filterValues { it.isChecked }.keys.map { url ->
+            val category = if (url == sourceInputLink) "链接" else publicPage?.media?.get(url) ?: mediaCategory(url)
+            val name = customNames[url] ?: captureDownloadName(Uri.parse(url))
+            CaptureMedia(url, category, name, sourceInputLink,
+                originalPlayback = category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty())
+        }
         var exporting = false
         bottom.addView(action("存入打包库") {
+            if (!finishRename()) return@action
             if (exporting) return@action
             if (readingBody) { showFeedback("网页正文读取中，完成后再存入"); return@action }
             val body = exportText.takeIf { textBox?.isChecked == true }.orEmpty()
-            val media = selected.filterValues { it.isChecked }.keys.map { url ->
-                val category = if (url == sourceInputLink) "链接" else publicPage?.media?.get(url) ?: mediaCategory(url)
-                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink,
-                    originalPlayback = category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty())
-            }
+            val media = selectedItems()
+            val textName = customNames[textKey] ?: "正文"
             if (body.isBlank() && media.isEmpty()) {
                 showFeedback("请勾选要保存的内容")
                 return@action
@@ -443,7 +533,7 @@ class FloatingAssistantService : Service() {
             showFeedback("正在下载并整理打包项目…")
             scope.launch {
                 try {
-                    val result = saveCapturePackage(applicationContext, body, media)
+                    val result = saveCapturePackage(applicationContext, body, media, textName)
                     val counts = result.counts
                     showFeedback("已存入打包库：正文 ${counts["text"]} · 视频 ${counts["video"]} · 图片 ${counts["image"]} · 音频 ${counts["music"]} · 链接 ${counts["link"]} · 媒体索引 ${result.indexedMedia}")
                 } catch (cancelled: CancellationException) {
@@ -457,13 +547,15 @@ class FloatingAssistantService : Service() {
             }
         }, LinearLayout.LayoutParams(-2, dp(54)))
         bottom.addView(action("批量下载") {
-            val chosen = selected.filterValues { it.isChecked }.keys
-            val (linksToSave, urls) = chosen.partition { (publicPage?.media?.get(it) ?: mediaCategory(it)) == "链接" }
+            if (!finishRename()) return@action
+            val (links, downloads) = selectedItems().partition { it.category == "链接" }
+            val linksToSave = links.map { it.url }
+            val textName = customNames[textKey] ?: "正文-${System.currentTimeMillis()}"
             val body = (listOfNotNull(exportText.takeIf { textBox?.isChecked == true }) + linksToSave).joinToString("\n")
             if (body.isNotBlank()) scope.launch {
                 showFeedback("正在保存正文…")
                 try {
-                    saveCapturedText(applicationContext, body)
+                    saveCapturedText(applicationContext, body, textName)
                     showFeedback("正文 TXT 已保存")
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -472,11 +564,6 @@ class FloatingAssistantService : Service() {
                 }
             }
 
-            val downloads = urls.map { url ->
-                val category = publicPage?.media?.get(url) ?: mediaCategory(url)
-                CaptureMedia(url, category, captureDownloadName(Uri.parse(url)), sourceInputLink,
-                    originalPlayback = category == "视频" && isDouyinPage(sourceInputLink.orEmpty()) && url in publicPage?.playbackVideos.orEmpty())
-            }
             if (downloads.isNotEmpty()) scope.launch {
                 showFeedback("正在转换并保存媒体…")
                 var saved = 0
@@ -602,8 +689,10 @@ class FloatingAssistantService : Service() {
             else -> ""
         }
         if (name.isNotBlank() && name.endsWith(suffix) && suffix.isNotEmpty() &&
-            name.length <= 80 && name.all { it.isLetterOrDigit() || it in "._-" }) return name
-        return "采集-${java.util.UUID.randomUUID().toString().take(12)}$suffix"
+            name.length <= 80 && name.all { it.isLetterOrDigit() || it in "._-" }) {
+            name.removeSuffix(suffix).trim('.').takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return "采集-${java.util.UUID.randomUUID().toString().take(12)}"
     }
 
     private fun captureDisplayLabel(rawUrl: String, category: String): String {

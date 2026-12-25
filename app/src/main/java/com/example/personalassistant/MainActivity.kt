@@ -1,4 +1,5 @@
 package com.example.personalassistant
+import androidx.compose.foundation.combinedClickable
 
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -616,6 +617,14 @@ private fun AssistantScreen(
     var captureEnabled by remember { mutableStateOf(false) }
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var albumSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var creatingAlbum by remember { mutableStateOf(false) }
+    var newAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val inPictures = selected == AssetCategory.IMAGE && page in setOf("browse", "folder")
+    LaunchedEffect(inPictures) {
+        if (inPictures) newAlbums = repository.emptyAlbumPaths()
+    }
+
     var descriptionAsset by remember { mutableStateOf<Asset?>(null) }
     var editingTxtAsset by remember { mutableStateOf<Asset?>(null) }
     var previewAsset by remember { mutableStateOf<Asset?>(null) }
@@ -906,6 +915,27 @@ private fun AssistantScreen(
     }
     val visibleFiles = syncLibraryView?.first ?: asyncVisibleFiles
     val folders = syncLibraryView?.second ?: asyncFolders
+    val albumRows = remember(folders, newAlbums, inPictures, indexFilter, sort) {
+        if (inPictures && indexFilter == "all") {
+            val present = folders.mapNotNullTo(hashSetOf()) { it.first }
+            folders + (newAlbums - present).sorted().map { it to emptyList<Asset>() }
+        } else folders
+    }
+    val albumKeys = remember(albumRows) { albumRows.map { it.first ?: "\u0000" } }
+    LaunchedEffect(page, selected, indexFilter) { albumSelection = emptySet() }
+    LaunchedEffect(albumKeys, albumSelection.isNotEmpty()) {
+        if (albumSelection.isNotEmpty() && albumKeys.isNotEmpty()) albumSelection = albumSelection.intersect(albumKeys.toSet())
+    }
+    val chosenFiles = remember(visibleFiles, selectedIds, albumRows, albumSelection, page) {
+        if (page == "browse" && albumSelection.isNotEmpty())
+            albumRows.filter { (it.first ?: "\u0000") in albumSelection }.flatMap { it.second }
+        else visibleFiles.filter { it.id in selectedIds }
+    }
+    fun startRename(file: Asset) {
+        editName = file.userLabel ?: file.displayName
+        editNote = file.note
+        editAsset = file
+    }
     LaunchedEffect(page, pendingChatJump, chatMessages.size) {
         if (page == "chat" && pendingChatJump >= 0 && chatMessages.isNotEmpty()) {
             chatListState.animateScrollToItem(pendingChatJump.coerceIn(0, chatMessages.lastIndex))
@@ -975,14 +1005,22 @@ private fun AssistantScreen(
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         chatAttachmentPicker.launch(intent)
     }
+    var renameQueue by remember { mutableStateOf(emptyList<Asset>()) }
+    fun nextRename() {
+        editAsset = null
+        if (renameQueue.isNotEmpty()) {
+            startRename(renameQueue.first())
+            renameQueue = renameQueue.drop(1)
+        } else selectedIds = emptySet()
+    }
     var pendingRename by remember { mutableStateOf<Pair<Asset, String>?>(null) }
     val renameConsent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val pending = pendingRename
         pendingRename = null
         if (result.resultCode == android.app.Activity.RESULT_OK && pending != null) scope.launch {
-            try { repository.renameAsset(pending.first, pending.second, consentGranted = true); repository.updateDetails(pending.first.id, pending.second, pending.first.note); renameRevision++; status = "文件已重命名" }
+            try { repository.renameAsset(pending.first, pending.second, consentGranted = true); repository.updateDetails(pending.first.id, pending.second, pending.first.note); renameRevision++; nextRename(); status = "文件已重命名" }
             catch (e: Exception) { status = e.message ?: "重命名失败" }
-        } else status = "已取消重命名"
+        } else { renameQueue = emptyList(); status = "已取消重命名" }
     }
     var pendingUndoMoves by remember { mutableStateOf<List<Pair<Asset, String>>>(emptyList()) }
     var chooseMove by remember { mutableStateOf(false) }
@@ -1008,6 +1046,7 @@ private fun AssistantScreen(
                     // Keep successful moves available for undo even if a provider rejects another file.
                 }
             }
+            albumSelection = emptySet()
             selectedIds = emptySet()
             report?.invoke(completed.map { it.first.id }.toSet())
             if (completed.isNotEmpty() && !undoing) {
@@ -1455,6 +1494,10 @@ private fun AssistantScreen(
         page = destination
     }
     fun goBack() {
+        if (albumSelection.isNotEmpty()) {
+            albumSelection = emptySet()
+            return
+        }
         if (selectedIds.isNotEmpty()) {
             selectedIds = emptySet()
             return
@@ -1777,7 +1820,8 @@ private fun AssistantScreen(
     }
 
     Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 18.dp)) {
+        LibraryPalette(page in setOf("library", "browse", "folder", "trash", "search")) {
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = if (page == "chat") 18.dp else 5.dp)) {
             if (page == "chat") {
             Row(
                 Modifier.fillMaxWidth()
@@ -1963,18 +2007,18 @@ private fun AssistantScreen(
             )
             } else {
             Row(
-                Modifier.fillMaxWidth()
-                    .background(if (isWarmVisualTheme()) androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFFFFFAED), Color(0xFFFFF5DB), Color(0xFFFFFDFA))) else androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = ::goBack) { Text("‹", color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
+                IconButton(onClick = ::goBack) { Text("‹", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.semantics { contentDescription = "返回" }) }
                 Column(Modifier.weight(1f)) {
-                    Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder); else -> "资源库" },
-                        color = if (isWarmVisualTheme()) Color(0xFF252525) else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
-                    if (page != "library" && page != "search") Text(if (showTrash) "${trashCount + chatTrash.size} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
-                        color = if (isWarmVisualTheme()) Color(0xFF353535) else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(when (page) { "trash" -> "回收站"; "search" -> "统一搜索"; "browse" -> selected?.label() ?: "全部资源"; "folder" -> folderLabel(openedFolder).trimEnd('/').substringAfterLast('/'); else -> "资源库" },
+                        color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (page != "library" && page != "search") Text(if (page == "browse") "${albumRows.size} 个文件夹 · ${visibleFiles.size} 项" else if (showTrash) "${trashCount + chatTrash.size} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (inPictures) TextButton(onClick = { creatingAlbum = true }) { Text("＋ 新建相册") }
             }
             if (showTrash) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2162,7 +2206,7 @@ private fun AssistantScreen(
                                 item { SearchHeading(title, hits.size, major = false) }
                                 itemsIndexed(hits) { index, (file, label, snippet) ->
                                     SearchResultRow(file, label, snippet, fileQuery, base + index == currentMatch,
-                                        onRename = { editName = file.userLabel ?: file.displayName; editNote = file.note; editAsset = file },
+                                        onRename = { startRename(file) },
                                         onIndex = { descriptionAsset = file }
                                     ) { showAssetPreview(file, searchResults, "搜索结果") }
                                 }
@@ -2255,16 +2299,16 @@ private fun AssistantScreen(
                 LazyColumn(
                     state = libraryListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
                     item {
-                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { context.startActivity(Intent(context, PackageDirectoryActivity::class.java)) }, shape = androidx.compose.ui.graphics.RectangleShape, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
                             LibraryCategoryRow(Icons.Default.FolderOpen, "打包库")
                         }
                     }
                     items(categories) { category ->
-                        Card(onClick = { selected = category; scope.launch { folderListState.scrollToItem(0) }; navigateTo("browse") }, shape = visualPanelShape(10.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
+                        Card(onClick = { selected = category; scope.launch { folderListState.scrollToItem(0) }; navigateTo("browse") }, shape = androidx.compose.ui.graphics.RectangleShape, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
                             LibraryCategoryRow(category?.let { categoryIcon(it.name) } ?: Icons.Default.FolderOpen, category?.label() ?: "全部资源")
                         }
                     }
@@ -2282,22 +2326,38 @@ private fun AssistantScreen(
                     }
                 }
             }
-            if (page == "browse" && folders.isNotEmpty()) {
+            if (page == "browse" && (albumRows.isNotEmpty() || inPictures)) {
                 LazyVerticalGrid(
-                    columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(230.dp),
+                    columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(196.dp),
                     state = folderListState,
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 12.dp)
+                    modifier = Modifier.weight(1f).rowSelection(
+                        folderListState, listOf(page, selected, listView), albumKeys, albumSelection, { it }
+                    ) { albumSelection = it },
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(folders) { (folder, files) ->
-                        FolderPreviewCard(folder, files, listView, compact) {
-                            openedFolder = folder
-                            navigateTo("folder")
+                    items(albumRows, key = { it.first ?: "\\u0000" }) { (folder, files) ->
+                        val key = folder ?: "\\u0000"
+                        val marked = key in albumSelection
+                        fun toggle() {
+                            albumSelection = if (marked) albumSelection - key else albumSelection + key
+                        }
+                        FolderPreviewCard(folder, files, listView, compact, marked = marked, onHold = ::toggle) {
+                            if (albumSelection.isNotEmpty()) toggle() else {
+                                openedFolder = folder
+                                navigateTo("folder")
+                            }
                         }
                     }
                 }
+                if (albumRows.isEmpty()) Text("还没有相册，点右上角新建", modifier = Modifier.align(Alignment.CenterHorizontally))
+                if (albumSelection.isNotEmpty()) {
+                    SelectionBar(albumSelection.size, { albumSelection = albumKeys.toSet() }, { albumSelection = emptySet() }) {
+                        TextButton(enabled = chosenFiles.isNotEmpty(), onClick = { chooseMove = true }) {
+                            Text("移动 ${chosenFiles.size} 项")
+                        }
+                    }
+                } else
                 TextButton(onClick = { listView = !listView }) { Text(if (listView) "切换方格" else "切换列表") }
             } else {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2310,15 +2370,20 @@ private fun AssistantScreen(
             val fileGridState = rememberLazyGridState()
             if (visibleFiles.isEmpty()) {
                 Column(Modifier.fillMaxWidth().weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    if (inPictures && openedFolder.orEmpty() in newAlbums) {
+                        Text("空相册", fontWeight = FontWeight.SemiBold)
+                        Text("选择照片后点「移动」，即可放进这个相册", style = MaterialTheme.typography.bodySmall)
+                    } else {
                     Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp)); Spacer(Modifier.height(6.dp))
                     if (page != "library" && page != "search") Text(if (showTrash) "回收站是空的" else "资源库还是空的", fontWeight = FontWeight.SemiBold); Text(if (showTrash) "删除的项目会在这里保留 30 天" else "扫描手机媒体，或手动导入文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (!showTrash) { Spacer(Modifier.height(8.dp)); Button(onClick = { scan() }, enabled = !scanning) { Text(if (scanning) "正在扫描…" else "扫描已授权媒体") } }
+                    }
                 }
             } else LazyVerticalGrid(columns = GridCells.Fixed(if (listView) 1 else gridColumns), state = fileGridState,
                 modifier = Modifier.weight(1f).rowSelection(
                     fileGridState, listOf(page, openedFolder, listView, gridColumns),
                     visibleFiles.map { it.id }, selectedIds, { it }
-                ) { selectedIds = it }, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
+                ) { selectedIds = it }, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp), contentPadding = PaddingValues(bottom = 12.dp)) {
                 items(visibleFiles, key = { it.id }) { asset ->
                     val isSelected = asset.id in selectedIds
                     AssetTile(asset, isSelected, showTrash, listView, densityLevel, indexStatus = asset.contentIndexStatus(), onClick = {
@@ -2328,15 +2393,19 @@ private fun AssistantScreen(
                 }
             }
             if (selectedIds.isNotEmpty()) Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("已选 ${selectedIds.size} 项", style = MaterialTheme.typography.labelMedium)
-                    TextButton(enabled = visibleFiles.any { it.id !in selectedIds },
+                Row(Modifier.fillMaxWidth().background(markedGreen).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选 ${selectedIds.size} 项", color = Color.Black, style = MaterialTheme.typography.labelMedium)
+                    TextButton(colors = ButtonDefaults.textButtonColors(contentColor = Color.Black, disabledContentColor = Color.Black.copy(alpha = .55f)), enabled = visibleFiles.any { it.id !in selectedIds },
                         onClick = { selectedIds = visibleFiles.map { it.id }.toSet() }) { Text("全选") }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { selectedIds = emptySet() }) { Text("取消") }
+                    TextButton(colors = ButtonDefaults.textButtonColors(contentColor = Color.Black, disabledContentColor = Color.Black.copy(alpha = .55f)), onClick = { selectedIds = emptySet() }) { Text("取消") }
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = chosenFiles.isNotEmpty(), onClick = {
+                        renameQueue = chosenFiles.drop(1)
+                        chosenFiles.firstOrNull()?.let(::startRename)
+                    }) { Text("重命名") }
                     TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
                     val singleSelectedResource = if (selectedIds.size == 1) {
                         visibleFiles.firstOrNull { it.id == selectedIds.single() }
@@ -2360,6 +2429,7 @@ private fun AssistantScreen(
             }
             }
             }
+        }
         }
     }
     if (composerExpanded) Dialog(
@@ -2766,37 +2836,81 @@ private fun AssistantScreen(
             onEditText = { selectedAsset -> editingTxtAsset = selectedAsset },
         )
     }
-    editAsset?.let { asset -> AlertDialog(onDismissRequest = { editAsset = null }, title = { Text(if (asset.inTrash) "回收站别名与备注（不改原文件）" else "重命名与备注") }, text = { Column { OutlinedTextField(editName, { editName = it }, label = { Text("文件名") }); Spacer(Modifier.height(8.dp)); OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") }) } }, confirmButton = { TextButton(onClick = { scope.launch {
-        try { repository.renameAsset(asset, editName); repository.updateDetails(asset.id, editName, editNote); renameRevision++; status = "文件名与备注已保存"; editAsset = null }
-        catch (e: AssetRepository.RenameNeedsConsent) { pendingRename = asset.copy(note = editNote) to editName; editAsset = null; renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build()) }
-        catch (e: Exception) { status = e.message ?: "无法重命名文件" }
-    } }) { Text("保存") } }, dismissButton = { TextButton(onClick = { editAsset = null }) { Text("取消") } }) }
+    editAsset?.let { asset ->
+        fun cancel() { editAsset = null; renameQueue = emptyList() }
+        val extension = asset.displayName.substringAfterLast('.', "")
+        val actualName = editName.trim().let { input ->
+            if (input.isBlank() || asset.inTrash || extension.isEmpty() || input.endsWith(".$extension", true)) input
+            else "$input.$extension"
+        }
+        AlertDialog(onDismissRequest = ::cancel,
+            title = { Text(if (asset.inTrash) "回收站别名" else "重命名") },
+            text = {
+                Column {
+                    Text(asset.displayName, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    if (renameQueue.isNotEmpty()) Text("逐个改名 · 后面还有 ${renameQueue.size} 项")
+                    OutlinedTextField(editName, { editName = it }, singleLine = true, label = { Text("文件名") })
+                    if (actualName != editName.trim()) Text("保存为 $actualName", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(editNote, { editNote = it }, label = { Text("备注") })
+                }
+            },
+            confirmButton = { TextButton(enabled = actualName.isNotEmpty(), onClick = {
+                val note = editNote
+                scope.launch {
+                    try {
+                        repository.renameAsset(asset, actualName)
+                        repository.updateDetails(asset.id, actualName, note)
+                        renameRevision++
+                        status = "文件名与备注已保存"
+                        nextRename()
+                    } catch (e: AssetRepository.RenameNeedsConsent) {
+                        pendingRename = asset.copy(note = note) to actualName
+                        editAsset = null
+                        renameConsent.launch(androidx.activity.result.IntentSenderRequest.Builder(e.intentSender).build())
+                    } catch (e: Exception) { status = e.message ?: "无法重命名文件" }
+                }
+            }) { Text("保存") } },
+            dismissButton = {
+                Row {
+                    if (renameQueue.isNotEmpty()) TextButton(onClick = ::nextRename) { Text("跳过") }
+                    TextButton(onClick = ::cancel) { Text("取消") }
+                }
+            }
+        )
+    }
+    fun canMove(files: List<Asset>) = files.isNotEmpty() && Build.VERSION.SDK_INT >= 30 &&
+        files.all { !it.sourceFolder.isNullOrEmpty() && Uri.parse(it.uri).authority == MediaStore.AUTHORITY }
+    LibraryPalette(chooseMove || creatingAlbum, paintBackground = false) {
     if (chooseMove) {
-        val chosen = visibleFiles.filter { it.id in selectedIds }
+        val chosen = chosenFiles
+        LaunchedEffect(Unit) { newAlbums = repository.emptyAlbumPaths() }
         val category = chosen.map { it.category }.distinct().singleOrNull()
-        val destinations = remember(activeAssets, chosen) {
-            val sources = chosen.map { it.sourceFolder }.toSet()
-            if (category == null || Build.VERSION.SDK_INT < 30 || chosen.any {
-                    it.sourceFolder.isNullOrEmpty() || Uri.parse(it.uri).authority != MediaStore.AUTHORITY
-                }) emptyMap() else activeAssets.filter {
+        val destinations = remember(activeAssets, chosen, newAlbums) {
+            val sources = chosen.mapNotNull { it.sourceFolder }.toSet()
+            if (category == null || !canMove(chosen)) emptyMap() else activeAssets.filter {
                     it.category == category && !it.sourceFolder.isNullOrEmpty() && it.sourceFolder !in sources &&
                         Uri.parse(it.uri).authority == MediaStore.AUTHORITY
-                }.groupBy { it.sourceFolder.orEmpty() }.toSortedMap()
+                }.groupBy { it.sourceFolder.orEmpty() }.toMutableMap().apply {
+                    if (category == "IMAGE") (newAlbums - sources).forEach { putIfAbsent(it, emptyList()) }
+                }.toSortedMap()
         }
         val names = remember(destinations) { destinations.keys.groupingBy { it.trimEnd('/').substringAfterLast('/') }.eachCount() }
         Dialog(onDismissRequest = { chooseMove = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.84f), shape = RoundedCornerShape(18.dp)) {
+            Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.84f), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface)) {
                 Column(Modifier.padding(12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (category == "IMAGE") "移动到相册" else "移动到文件夹", style = MaterialTheme.typography.titleLarge,
+                        Text(if (category == "IMAGE") "移动到相册" else "移动到文件夹", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
-                        Text("已选 ${chosen.size} 项", style = MaterialTheme.typography.bodySmall)
+                        if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 480) Text("已选 ${chosen.size} 项", style = MaterialTheme.typography.bodySmall)
+                        if (category == "IMAGE" && canMove(chosen)) {
+                            TextButton(onClick = { creatingAlbum = true }) { Text("＋ 新建相册") }
+                        }
                         TextButton(onClick = { chooseMove = false }) { Text("取消") }
                     }
-                    if (destinations.isEmpty()) Text("没有可用的同类目标文件夹，请检查所选文件的来源。")
+                    if (destinations.isEmpty()) Text(if (category == "IMAGE" && canMove(chosen)) "点「新建相册」即可移入" else "请选择同一类型的本机媒体文件，移动需要 Android 11 或更高版本。")
                     else LazyVerticalGrid(
                         columns = GridCells.Adaptive(240.dp), modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items(destinations.entries.toList(), key = { it.key }) { (target, files) ->
                             val name = target.trimEnd('/').substringAfterLast('/')
@@ -2810,6 +2924,20 @@ private fun AssistantScreen(
             }
         }
     }
+    if (creatingAlbum) AlbumNameDialog(moving = chooseMove, onClose = { creatingAlbum = false }) { name ->
+        val path = repository.createAlbum(name, activeAssets.mapNotNull { it.sourceFolder }.toSet())
+        newAlbums = newAlbums + path
+        creatingAlbum = false
+        if (chooseMove && chosenFiles.isNotEmpty()) {
+            chooseMove = false
+            requestMove(chosenFiles.map { it to path }, undoing = false)
+        } else {
+            indexFilter = "all"
+            openedFolder = path
+            if (page != "folder") navigateTo("folder")
+        }
+    }
+    }
     if (confirmBulkRemove) AlertDialog(
         onDismissRequest = { confirmBulkRemove = false },
         title = { Text("批量移入回收站") },
@@ -2820,17 +2948,16 @@ private fun AssistantScreen(
 }
 
 @OptIn(ExperimentalFoundationApi::class)
-/** Green = content indexed, red = not indexed yet. Shown at the top-right corner of thumbnails and list rows. */
 @Composable
 private fun IndexStatusBadge(status: ContentIndexStatus, modifier: Modifier = Modifier) {
     val (title, background) = when (status) {
-        ContentIndexStatus.FULL -> "全索引" to Color(0xFF2E7D32)
-        ContentIndexStatus.PARTIAL -> "半索引" to Color(0xFFEF8C00)
-        ContentIndexStatus.NONE -> "未索引" to Color(0xFFC62828)
+        ContentIndexStatus.FULL -> "全索引" to markedGreen
+        ContentIndexStatus.PARTIAL -> "半索引" to Color.Black
+        ContentIndexStatus.NONE -> "未索引" to Color.White
     }
     Text(
         title,
-        color = Color.White,
+        color = if (background == Color.Black) Color.White else Color.Black,
         fontSize = 9.sp,
         lineHeight = 11.sp,
         fontWeight = FontWeight.SemiBold,
@@ -2883,26 +3010,31 @@ private fun CompactApiChoice(title: String, detail: String?, selected: Boolean, 
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun FolderPreviewCard(
     folder: String?, files: List<Asset>, listView: Boolean, compact: Boolean,
-    showParent: Boolean = true, onOpen: () -> Unit
+    showParent: Boolean = true, marked: Boolean = false, onHold: (() -> Unit)? = null, onOpen: () -> Unit
 ) {
-    val cover = remember(files) {
-        files.firstOrNull { it.category == AssetCategory.IMAGE.name }
-            ?: files.firstOrNull()
-    }
-    val accent = sectionColor(categoryLabel(cover?.category.orEmpty()))
-    Card(onClick = { onOpen() }, shape = androidx.compose.foundation.shape.CutCornerShape(10.dp), colors = cyberGlassColors(), border = BorderStroke(1.dp, accent.copy(alpha = .65f)), elevation = cyberGlassElevation(), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (cover != null) AssetThumbnail(cover, Modifier.width(if (listView) 144.dp else 104.dp).height(if (listView) 106.dp else 96.dp).clip(RoundedCornerShape(7.dp)))
-        Column(Modifier.weight(1f).padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(folderLabel(folder).trimEnd('/').substringAfterLast('/'), maxLines = if (compact) 1 else 2, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
-            if (showParent && folder?.contains('/') == true) {
-                Text(folder.trimEnd('/').substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall, maxLines = 2)
-            }
-            Text("${files.size} 项", color = accent, style = MaterialTheme.typography.bodySmall)
+    val cover = remember(files) { files.firstOrNull { it.category == "IMAGE" } ?: files.firstOrNull() }
+    val ink = if (marked) Color.Black else MaterialTheme.colorScheme.onSurface
+    val side = if (listView) 90.dp else if (compact) 78.dp else 94.dp
+    Row(Modifier.fillMaxWidth().height(side).background(if (marked) markedGreen else MaterialTheme.colorScheme.surface)
+        .librarySelection(marked).combinedClickable(onClick = onOpen, onLongClick = onHold),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(side), contentAlignment = Alignment.Center) {
+            if (cover != null) AssetThumbnail(cover, Modifier.fillMaxSize())
+            else Icon(Icons.Default.FolderOpen, null, tint = ink, modifier = Modifier.size(38.dp))
+            if (marked) SelectionMark(Modifier.align(Alignment.TopStart))
         }
+        Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+            Text(folderLabel(folder).trimEnd('/').substringAfterLast('/'), color = ink, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (showParent && folder?.contains('/') == true) {
+                Text(folder.trimEnd('/').substringBeforeLast('/'), color = ink, style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            Text("${files.size} 项", color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
     }
 }
@@ -2964,62 +3096,50 @@ private fun ImageIndexBadge(asset: Asset, modifier: Modifier = Modifier) {
         modifier.clip(RoundedCornerShape(6.dp)).semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text("O", color = if (ocr) Color(0xFF10230B) else Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
-            modifier = Modifier.background(if (ocr) Color(0xFF75F43A) else Color(0xFF454954)).padding(horizontal = 3.dp))
-        Text("A", color = Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
-            modifier = Modifier.background(if (api) Color(0xFFC62828) else Color(0xFF454954)).padding(horizontal = 3.dp))
+        Text("O", color = if (ocr) Color.Black else Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
+            modifier = Modifier.background(if (ocr) markedGreen else Color.Black).padding(horizontal = 3.dp))
+        Text("A", color = if (api) Color.Black else Color.White, style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, lineHeight = 11.sp,
+            modifier = Modifier.background(if (api) markedGreen else Color.Black).padding(horizontal = 3.dp))
     }
 }
 
 @Composable
 private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listView: Boolean, densityLevel: Int, indexStatus: ContentIndexStatus?, onClick: () -> Unit, onLongClick: () -> Unit) {
     val compact = densityLevel <= 2
-    val tileModifier = Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
-    val tileBorder = when {
-        selected -> BorderStroke(2.dp, sectionColor("聊天记录"))
-        inTrash -> BorderStroke(1.dp, sectionColor("回收站").copy(alpha = .65f))
-        else -> cyberNeonBorder()
+    val ink = if (selected) Color.Black else MaterialTheme.colorScheme.onSurface
+    val fill = if (selected) markedGreen else MaterialTheme.colorScheme.surface
+    val tile = Modifier.fillMaxWidth().librarySelection(selected).clickable(onClick = onClick)
+        .semantics { onLongClick(label = "选中文件") { onLongClick(); true } }
+    @Composable fun Preview(modifier: Modifier) {
+        Box(modifier) {
+            AssetThumbnail(asset, Modifier.fillMaxSize())
+            if (asset.category == "VIDEO") Icon(Icons.Default.PlayArrow, "播放视频",
+                Modifier.align(Alignment.Center).size(30.dp).background(Color.Black.copy(alpha = .72f), CircleShape),
+                tint = Color.White)
+            if (asset.category != "IMAGE") indexStatus?.let { IndexStatusBadge(it, Modifier.align(Alignment.TopEnd)) }
+            if (selected) SelectionMark(Modifier.align(Alignment.TopStart))
+        }
+    }
+    @Composable fun Caption(modifier: Modifier) {
+        Column(modifier.padding(horizontal = 5.dp, vertical = 2.dp), verticalArrangement = Arrangement.Center) {
+            Text(asset.userLabel ?: asset.displayName, color = ink, maxLines = if (compact) 1 else 2,
+                minLines = if (compact) 1 else 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+            if (densityLevel > 0 || inTrash) Text(
+                if (inTrash) "回收站 · 剩余 ${trashDaysLeft(asset.trashedAt)} 天" else "${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}",
+                maxLines = 1, color = ink, style = MaterialTheme.typography.labelSmall,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
     }
     if (listView) {
-        Surface(
-            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(12.dp),
-            modifier = tileModifier, border = tileBorder
-        ) {
-            Row(Modifier.padding((3 + densityLevel * 2).dp), verticalAlignment = Alignment.Top) {
-                AssetThumbnail(asset, Modifier.size((48 + densityLevel * 7).dp).clip(RoundedCornerShape(8.dp)))
-                Column(Modifier.weight(1f).padding(horizontal = (4 + densityLevel * 2).dp)) {
-                    Text((if (asset.inTrash) "回收站 · " else "") + (asset.userLabel ?: asset.displayName), maxLines = if (compact) 1 else 2)
-                    if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
-                    if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", style = MaterialTheme.typography.bodySmall)
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    if (asset.category != AssetCategory.IMAGE.name) indexStatus?.let { IndexStatusBadge(it) }
-                    if (selected) Text("已选", style = MaterialTheme.typography.labelSmall)
-                }
-            }
+        Row(tile.background(fill), verticalAlignment = Alignment.CenterVertically) {
+            Preview(Modifier.size((62 + densityLevel * 9).dp))
+            Caption(Modifier.weight(1f))
         }
-        return
-    }
-    Card(shape = visualPanelShape(9.dp), modifier = tileModifier, colors = cyberGlassColors(), border = tileBorder) {
-        Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(1.6f - densityLevel * 0.15f).clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                AssetThumbnail(asset, Modifier.fillMaxSize())
-                if (asset.category == AssetCategory.VIDEO.name) Icon(Icons.Default.PlayArrow, "播放视频", modifier = Modifier.align(Alignment.Center).size(42.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .86f), CircleShape).padding(8.dp), tint = MaterialTheme.colorScheme.primary)
-                Box(Modifier.align(Alignment.TopEnd)) {
-                    if (asset.category != AssetCategory.IMAGE.name) indexStatus?.let { IndexStatusBadge(it) }
-                }
-                if (selected || inTrash) Checkbox(
-                    checked = selected, onCheckedChange = { onLongClick() },
-                    modifier = Modifier.align(Alignment.TopStart)
-                )
-                if (asset.category == AssetCategory.AUDIO.name) Text("音频", modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = .88f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall)
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = if (compact) 5.dp else 8.dp, vertical = (2 + densityLevel).dp)) {
-                Text((if (asset.inTrash) "回收站 · " else "") + (asset.userLabel ?: asset.displayName), maxLines = if (compact) 1 else 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                if (densityLevel > 0) Text("${categoryLabel(asset.category)} · ${formatSize(asset.sizeBytes)}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (inTrash) Text("剩余 ${trashDaysLeft(asset.trashedAt)} 天", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-            }
+    } else {
+        Column(tile.background(fill)) {
+            Preview(Modifier.fillMaxWidth().aspectRatio(1.4f - densityLevel * .1f))
+            Caption(Modifier.fillMaxWidth())
         }
     }
 }
@@ -3034,8 +3154,8 @@ private fun ChatResourceResultTile(asset: Asset, rank: Int, onIndex: () -> Unit,
         shape = visualPanelShape(8.dp),
         elevation = cyberGlassElevation(),
     ) {
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AssetThumbnail(asset, Modifier.size(width = 112.dp, height = 82.dp).clip(RoundedCornerShape(8.dp)))
+        Row(Modifier.fillMaxWidth().padding(vertical = 1.dp, horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            AssetThumbnail(asset, Modifier.size(108.dp))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
                 Text("$rank. ${if (asset.inTrash) "回收站 · " else ""}${asset.userLabel ?: asset.displayName}", maxLines = 2, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                 Text("${categoryLabel(asset.category)} · ${asset.sourceFolder ?: "资源库"}", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3083,13 +3203,13 @@ private fun SearchResultRow(asset: Asset, label: String, snippet: String, query:
         headlineContent = { Text(highlightSearch(asset.userLabel ?: asset.displayName, query, current), maxLines = 2) },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text((if (asset.inTrash) "回收站 · " else "") + label, color = sectionColor(if (asset.inTrash) "回收站" else categoryLabel(asset.category)), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                Text((if (asset.inTrash) "回收站 · " else "") + label, color = if (current) Color.Black else sectionColor(if (asset.inTrash) "回收站" else categoryLabel(asset.category)), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                 Text(highlightSearch(snippet, query, current), maxLines = if (current) 6 else 4)
             }
         },
-        trailingContent = { Column { TextButton(onClick = onIndex) { Text("查看索引") }; TextButton(onClick = onRename) { Text("重命名") } } },
-        leadingContent = { AssetThumbnail(asset, Modifier.size(72.dp).clip(RoundedCornerShape(8.dp))) },
-        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = if (current) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
+        trailingContent = { Column { TextButton(onClick = onIndex, contentPadding = PaddingValues(0.dp)) { Text("查看索引", color = if (current) Color.Black else MaterialTheme.colorScheme.onSurface) }; TextButton(onClick = onRename, contentPadding = PaddingValues(0.dp)) { Text("重命名", color = if (current) Color.Black else MaterialTheme.colorScheme.onSurface) } } },
+        leadingContent = { AssetThumbnail(asset, Modifier.size(94.dp)) },
+        colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = if (current) markedGreen else MaterialTheme.colorScheme.surface, headlineColor = if (current) Color.Black else MaterialTheme.colorScheme.onSurface, supportingColor = if (current) Color.Black else MaterialTheme.colorScheme.onSurface),
         modifier = Modifier.searchFrame(current, asset.inTrash).clickable(onClick = onClick),
     )
 }
@@ -3198,18 +3318,18 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             }
         }
     }
-    Box(modifier.onSizeChanged { if (isImage) previewSize = it }.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    Box(modifier.onSizeChanged { if (isImage) previewSize = it }.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
         val preview = bitmap
         when {
             preview != null -> androidx.compose.foundation.Image(
                 preview.asImageBitmap(), asset.userLabel ?: asset.displayName,
-                modifier = Modifier.fillMaxSize(), contentScale = if (isPdf) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             )
             excerpt.isNotBlank() -> Text(
-                excerpt, modifier = Modifier.fillMaxSize().padding(5.dp), fontSize = 8.sp, lineHeight = 10.sp,
+                excerpt, modifier = Modifier.fillMaxSize().padding(2.dp), fontSize = 8.sp, lineHeight = 10.sp,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
             )
-            else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+            else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(36.dp))
         }
         if (isImage && asset.id > 0) ImageIndexBadge(asset, Modifier.align(Alignment.TopEnd))
     }

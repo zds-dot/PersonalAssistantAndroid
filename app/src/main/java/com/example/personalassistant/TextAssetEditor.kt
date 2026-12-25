@@ -95,12 +95,12 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 
-private val editorPaper = Color(0xFFF3F0E5)
-private val editorInk = Color(0xFF302D27)
-private val editorMuted = Color(0xFF716A5C)
-private val editorToolbar = Color(0xFFEDE8D8)
-private val editorLine = Color(0xFFD9D3C2)
-private val editorSelection = Color(0x334E63E6)
+private val editorPaper = Color.White
+private val editorInk = Color.Black
+private val editorMuted = Color.Black
+private val editorToolbar = Color.White
+private val editorLine = Color.Black.copy(alpha = .2f)
+private val editorSelection = markedGreen.copy(alpha = .55f)
 
 private val editorColors = listOf(
     "默认" to 0xFF302D27.toInt(),
@@ -569,7 +569,11 @@ private fun TxtBlockRow(
             Modifier
                 .fillMaxWidth()
                 .blockGestures(
-                    onTap = { pos -> onTap(offsetAt(pos)) },
+                    key = listOf(index, block.version, selRange, insetPx, vInsetPx),
+                    onTap = { pos ->
+                        val point = Offset(pos.x - insetPx, pos.y - vInsetPx)
+                        if (selRange != null || layoutResult?.openTxtTarget(context, point) != true) onTap(offsetAt(pos))
+                    },
                     onLongPress = { pos ->
                         val off = offsetAt(pos)
                         // A short haptic tick tells the user the selection started.
@@ -606,11 +610,12 @@ private fun TxtBlockRow(
  * timeout, the gesture is left to the parent list so scrolling stays native.
  */
 private fun Modifier.blockGestures(
+    key: Any,
     onTap: (Offset) -> Unit,
     onLongPress: (Offset) -> Unit,
     onDrag: (Offset) -> Unit,
 ): Modifier = this.then(
-    Modifier.pointerInput(Unit) {
+    Modifier.pointerInput(key) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val downPos = down.position
@@ -673,6 +678,7 @@ private fun paragraphAnnotated(block: TxtBlock, selRange: IntRange?, isEditing: 
             )
             i = j
         }
+        markTxtTargets(plain)
         if (!isEditing && selRange != null && !selRange.isEmpty()) {
             addStyle(SpanStyle(background = editorSelection), selRange.first.coerceIn(0, plain.length), (selRange.last + 1).coerceIn(0, plain.length))
         }
