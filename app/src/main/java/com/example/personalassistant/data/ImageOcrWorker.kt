@@ -44,9 +44,25 @@ class ImageOcrWorker(context: Context, parameters: WorkerParameters) : Coroutine
                 for (asset in pending) {
                     if (isStopped || System.currentTimeMillis() >= deadline) break
                     val description = try {
-                        val bitmap = recognizer.decodeDownscaled(applicationContext, android.net.Uri.parse(asset.uri), 2048)
-                            ?: throw java.io.IOException("图片无法解码")
-                        try { cn.zds.pocketledger.readLocalScreen(bitmap) } finally { bitmap.recycle() }
+                        val uri = android.net.Uri.parse(asset.uri)
+                        suspend fun read(bitmap: android.graphics.Bitmap): String = try {
+                            cn.zds.pocketledger.readLocalScreen(bitmap)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                        if (asset.category == "VIDEO") {
+                            val captions = linkedSetOf<String>()
+                            for (frame in loadIndexVideoFrames(applicationContext, uri)) {
+                                val bitmap = android.graphics.BitmapFactory.decodeByteArray(frame, 0, frame.size)
+                                    ?: throw java.io.IOException("无法解码视频帧")
+                                val text = read(bitmap).trim()
+                                if (text.isNotEmpty()) captions.add(text)
+                            }
+                            captions.joinToString("\n")
+                        } else {
+                            read(recognizer.decodeDownscaled(applicationContext, uri, 2048)
+                                ?: throw java.io.IOException("图片无法解码"))
+                        }
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) {
                         Log.w(TAG, "Cannot read image id=${asset.id}", e)

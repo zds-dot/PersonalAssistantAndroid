@@ -33,7 +33,7 @@ data class Asset(
 
 /** Images are complete only after both OCR and AI visual description have finished. */
 fun Asset.contentIndexStatus(): ContentIndexStatus = when (category) {
-    AssetCategory.IMAGE.name -> {
+    AssetCategory.IMAGE.name, AssetCategory.VIDEO.name -> {
         val ocrDone = lastIndexedAt != null && lastIndexedAt >= modifiedAt
         val visualDone = visualIndexedAt != null && visualIndexedAt >= modifiedAt
         when {
@@ -42,8 +42,6 @@ fun Asset.contentIndexStatus(): ContentIndexStatus = when (category) {
             else -> ContentIndexStatus.NONE
         }
     }
-    AssetCategory.VIDEO.name ->
-        if (visualIndexedAt != null && visualIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
     AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name ->
         if (searchableText.isNotBlank() && lastIndexedAt != null && lastIndexedAt >= modifiedAt) ContentIndexStatus.FULL else ContentIndexStatus.NONE
     AssetCategory.AUDIO.name ->

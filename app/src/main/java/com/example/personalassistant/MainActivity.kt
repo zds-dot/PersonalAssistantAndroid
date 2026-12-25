@@ -881,9 +881,8 @@ private fun AssistantScreen(
             val done = current.sumOf { asset ->
                 val indexed = { at: Long? -> at != null && at >= asset.modifiedAt }
                 when (asset.category) {
-                    AssetCategory.IMAGE.name -> (if (batchIndexTracksOcr && indexed(asset.lastIndexedAt)) 1 else 0) +
+                    AssetCategory.IMAGE.name, AssetCategory.VIDEO.name -> (if (batchIndexTracksOcr && indexed(asset.lastIndexedAt)) 1 else 0) +
                         (if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0)
-                    AssetCategory.VIDEO.name -> if (batchIndexTracksVisual && indexed(asset.visualIndexedAt) && asset.visualDescription.isNotBlank()) 1 else 0
                     AssetCategory.AUDIO.name -> if (batchIndexTracksAudio && indexed(asset.lastIndexedAt)) 1 else 0
                     in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) ->
                         if (indexed(asset.lastIndexedAt)) 1 else 0
@@ -1532,7 +1531,7 @@ private fun AssistantScreen(
     }
     /** Queues content indexing for selected supported media and documents. */
     fun startBatchIndex(ids: Set<Long>, mode: String) {
-        val chosen = visibleFiles.filter { it.id in ids && it.source != "media-missing" && (mode == "both" || it.category == "IMAGE" || (mode == "api" && it.category == "VIDEO")) }
+        val chosen = visibleFiles.filter { it.id in ids && it.source != "media-missing" && (mode == "both" || it.category == "IMAGE" || it.category == "VIDEO") }
         if (chosen.isEmpty()) { scope.launch { snackbarHostState.showSnackbar("所选资源没有适用此模式的可读文件") }; return }
         val images = chosen.filter { it.category == AssetCategory.IMAGE.name }
         val videos = chosen.filter { it.category == AssetCategory.VIDEO.name }
@@ -1546,7 +1545,7 @@ private fun AssistantScreen(
         batchIndexIds = chosen.map { it.id }
         batchIndexTracksVisual = imageChannelForBatch != null
         batchIndexTracksAudio = audioChannelForBatch != null
-        batchIndexTotal = (if (mode != "api") images.size else 0) + (if (imageChannelForBatch != null) visualMedia.size else 0) +
+        batchIndexTotal = (if (mode != "api") visualMedia.size else 0) + (if (imageChannelForBatch != null) visualMedia.size else 0) +
             (if (audioChannelForBatch != null) audioFiles.size else 0) + textDocs.size
         batchIndexDone = 0
         batchIndexTextActive = textDocs.isNotEmpty()
@@ -1559,7 +1558,7 @@ private fun AssistantScreen(
             scope.launch {
                 val chunks = visualMedia.chunked(VisionImageIndexWorker.MAX_SELECTED_IMAGES)
                 for (chunk in chunks) {
-                    val imageIds = chunk.filter { it.category == "IMAGE" }.map { it.id }
+                    val imageIds = chunk.map { it.id }
                     if (mode != "api" && imageIds.isNotEmpty()) {
                         repository.assetDao.resetImageOcrIndexes(imageIds)
                         ImageOcrWorker.enqueue(context, assetIds = imageIds)
@@ -1643,7 +1642,7 @@ private fun AssistantScreen(
                     }
                     if (useCloud) Text("图片或视频抽帧将分批上传至所选模型的官方批处理服务，含可读回收站文件。可能产生 API 费用。离线期间云端继续处理已提交批次，联网后回写。", style = MaterialTheme.typography.bodySmall)
                 } else Text("当前渠道使用设备后台队列。云端批处理需原厂 Gemini 或 OpenAI 视觉渠道。", style = MaterialTheme.typography.bodySmall)
-                listOf("ocr" to "仅 OCR · 本机提取图片文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
+                listOf("ocr" to "仅 OCR · 本机提取图片和视频帧文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
                     TextButton(onClick = {
                         indexRequest = null
                         if (mode != "ocr" && apiClient.activeImageChannel() == null) {
@@ -1831,7 +1830,7 @@ private fun AssistantScreen(
                     Spacer(Modifier.height(10.dp))
                     val sections = listOf(
                         "画面描述" to asset.visualDescription,
-                        "图片文字（OCR）" to asset.imageDescription,
+                        "画面文字（OCR）" to asset.imageDescription,
                         "正文或转写" to asset.searchableText,
                     ).filter { it.second.isNotBlank() }
                     if (sections.isEmpty()) Text("这条资源暂无可显示的索引内容。")
@@ -3225,7 +3224,7 @@ private fun AssetTile(asset: Asset, selected: Boolean, inTrash: Boolean, listVie
             if (asset.category == "VIDEO") Icon(Icons.Default.PlayArrow, "播放视频",
                 Modifier.align(Alignment.Center).size(30.dp).background(Color.Black.copy(alpha = .72f), CircleShape),
                 tint = Color.White)
-            if (asset.category != "IMAGE") indexStatus?.let { IndexStatusBadge(it, Modifier.align(Alignment.TopEnd)) }
+            if (asset.category != "IMAGE" && asset.category != "VIDEO") indexStatus?.let { IndexStatusBadge(it, Modifier.align(Alignment.TopEnd)) }
             if (selected) SelectionMark(Modifier.align(Alignment.TopStart))
         }
     }
@@ -3440,7 +3439,7 @@ private fun AssetThumbnail(asset: Asset, modifier: Modifier = Modifier) {
             )
             else -> Icon(categoryIcon(asset.category), null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(36.dp))
         }
-        if (isImage && asset.id > 0) ImageIndexBadge(asset, Modifier.align(Alignment.TopEnd))
+        if ((isImage || isVideo) && asset.id > 0) ImageIndexBadge(asset, Modifier.align(Alignment.TopEnd))
     }
 }
 
