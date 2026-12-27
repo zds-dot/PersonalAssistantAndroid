@@ -864,6 +864,16 @@ private fun AssistantScreen(
     }.collectAsState(initial = 0)
     val indexPrefs = remember { context.getSharedPreferences("index_scope", 0) }
     var showComputer by remember { mutableStateOf(false) }
+    val computerStatus by produceState("检测中", showApiDialog, showModelPicker, showComputer) {
+        if (showComputer || !(showApiDialog || showModelPicker)) return@produceState
+        while (true) {
+            value = if (!CodexPhotos.paired(context)) "未配对"
+            else try { if (CodexPhotos.connected(context)) "已连接" else "连接失败" }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { "连接失败" }
+            delay(12000)
+        }
+    }
     var useCodexPhotos by remember { mutableStateOf(indexPrefs.getBoolean("codexPhotos", false)) }
     var codexSearch by remember { mutableStateOf(indexPrefs.getBoolean("computerSearch", false)) }
     fun selectSearchComputer(pc: Boolean) {
@@ -871,7 +881,6 @@ private fun AssistantScreen(
         indexPrefs.edit().putBoolean("computerSearch", pc).apply()
         channelsVersion++
     }
-    fun indexChannel() = if (useCodexPhotos) CodexPhotos.channel else apiClient.activeImageChannel()
     var indexMode by remember { mutableStateOf(indexPrefs.getString("last", "both") ?: "both") }
     var indexRequest by remember { mutableStateOf<Set<Long>?>(null) }
     val indexProgress by remember(repository, indexMode) { repository.assetDao.observeIndexProgress(indexMode) }
@@ -1649,44 +1658,66 @@ private fun AssistantScreen(
                 showApiDialog = false
                 useCodexPhotos = true
                 indexPrefs.edit().putBoolean("codexPhotos", true).apply()
-                showApiDialog = false
-                indexRequest = emptySet()
+                indexRequest = indexRequest ?: emptySet()
             },
             onStop = { VisionImageIndexWorker.cancel(context) })
     }
     if (!showComputer) indexRequest?.let { ids ->
-        val supportsBatch = !useCodexPhotos && apiClient.activeImageChannel()?.supportsVisionBatch() == true
-        val provider = if (useCodexPhotos) "Codex · 电脑" else "API · " + apiClient.activeLabel()
-        var useCloud by remember(ids) { mutableStateOf(supportsBatch && visionJob.cloud && !visionJob.phase.contains("HTTP 400")) }
+        var pcSelected by remember(ids) { mutableStateOf(useCodexPhotos) }
+        val supportsBatch = !pcSelected && apiClient.activeImageChannel()?.supportsVisionBatch() == true
+        var useCloud by remember(ids, pcSelected) { mutableStateOf(false) }
+        val media = ids.isEmpty() || visibleFiles.any { it.id in ids && it.category in setOf("IMAGE","VIDEO") }
+        val mixed = ids.isEmpty() || visibleFiles.any { it.id in ids && it.category !in setOf("IMAGE","VIDEO") }
         AlertDialog(onDismissRequest = { indexRequest = null },
-            title = { Text(if (ids.isEmpty()) "全部索引" else "为选中的 ${ids.size} 项选择索引方式") },
-            text = { Column {
-                Text(if (ids.isEmpty()) "含回收站可读资源，仅补建缺失或过期的索引。" else "仅重建选中的索引，保留另一种结果。")
-                Text("文件索引 · $provider · 在 API 渠道管理中切换", style = MaterialTheme.typography.titleSmall)
-                if (useCodexPhotos) Text("图片和视频帧只发给 Codex 描述一次，消耗额度。音频在电脑转写（≤20 MB），文档由平板提取。全部索引包含回收站和新增文件。", style = MaterialTheme.typography.bodySmall)
-                else if (supportsBatch) {
+            title = { Text(if (ids.isEmpty()) "全部索引" else "索引 · 已选 ${ids.size} 项") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(true to "Codex 索引", false to "本机 API 索引").forEach { (pc, name) ->
+                        val active = pcSelected == pc
+                        val colors = if (active) ButtonDefaults.buttonColors()
+                            else ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(onClick = { pcSelected = pc }, modifier = Modifier.weight(1f),
+                            colors = colors, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text(if (active) "✓ $name" else name, maxLines = 1)
+                        }
+                    }
+                }
+                if (ids.isEmpty()) Text("含回收站和新增文件，仅补缺失或过期项。", style = MaterialTheme.typography.bodySmall)
+                if (pcSelected && media) Text("画面发给 Codex，消耗额度 · 只识别一次", style = MaterialTheme.typography.bodySmall)
+                else if (supportsBatch && media) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(useCloud, { useCloud = it })
-                        Text("使用云端批处理 · 提交后可离线")
+                        Text("云端批处理 · 可能收费")
                     }
-                    if (useCloud) Text("图片或视频抽帧将分批上传至所选模型的官方批处理服务，含可读回收站文件。可能产生 API 费用。离线期间云端继续处理已提交批次，联网后回写。", style = MaterialTheme.typography.bodySmall)
-                } else Text("当前渠道使用设备后台队列。云端批处理需原厂 Gemini 或 OpenAI 视觉渠道。", style = MaterialTheme.typography.bodySmall)
-                val options = if (useCodexPhotos) listOf(
-                    "codex" to "Codex 文件索引 · 图像、视频、音频、文档",
-                    "ocr" to "仅本机 OCR · 图片与视频帧文字"
-                ) else listOf("ocr" to "仅本机 OCR", "api" to "仅 API · 画面描述", "both" to "全部文件 · OCR、API、音频和文档")
+                }
+                val options = buildList {
+                    if (pcSelected) {
+                        add("codex" to if (mixed) "Codex · 文件索引" else "Codex · 画面描述")
+                    } else {
+                        if (media) {
+                            add("ocr" to "OCR · 本机识字，免费")
+                            add("api" to "API · 画面描述")
+                        }
+                        add("both" to if (mixed) "全部文件 · 按类型处理" else "OCR + API · 双重索引")
+                    }
+                }
                 options.forEach { (mode, label) ->
-                    TextButton(onClick = {
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
                         indexRequest = null
-                        if (mode != "ocr" && useCodexPhotos && !CodexPhotos.paired(context)) {
+                        if (mode != "ocr" && pcSelected && !CodexPhotos.paired(context)) {
                             showApiDialog = true
                             showComputer = true
-                        } else if (mode != "ocr" && indexChannel() == null && (ids.isEmpty() || visibleFiles.any { it.id in ids && it.category in setOf("IMAGE","VIDEO") })) {
+                        } else if (mode != "ocr" && !pcSelected && apiClient.activeImageChannel() == null && (ids.isEmpty() || visibleFiles.any { it.id in ids && it.category in setOf("IMAGE","VIDEO") })) {
                             scope.launch { snackbarHostState.showSnackbar("请先选择支持图片的 API 模型") }
                         } else {
                             if (mode != "ocr" && (visionJob.active || visionJob.auto)) {
                                 scope.launch { snackbarHostState.showSnackbar("画面索引已开启，请先手动停止再切换任务") }
-                                return@TextButton
+                                return@OutlinedButton
+                            }
+                            if (mode != "ocr") {
+                                useCodexPhotos = pcSelected
+                                indexPrefs.edit().putBoolean("codexPhotos", pcSelected).apply()
                             }
                             cloudBatch = supportsBatch && useCloud && mode != "ocr"
                             if (Build.VERSION.SDK_INT >= 33 && androidx.core.content.ContextCompat.checkSelfPermission(context,
@@ -1701,7 +1732,6 @@ private fun AssistantScreen(
                         }
                     }) { Text(label) }
                 }
-                if (!useCodexPhotos) Text("API 会将图片或视频关键帧发给当前模型。双重模式同时处理文档及支持的音频。", style = MaterialTheme.typography.bodySmall)
             } }, confirmButton = { TextButton(onClick = { indexRequest = null }) { Text("取消") } })
     }
     androidx.activity.compose.BackHandler(enabled = pageBackStack.isNotEmpty() || page != "chat" || selectedIds.isNotEmpty()) {
@@ -2537,7 +2567,7 @@ private fun AssistantScreen(
                         renameQueue = chosenFiles.drop(1)
                         chosenFiles.firstOrNull()?.let(::startRename)
                     }) { Text("重命名") }
-                    TextButton(onClick = { if (visibleFiles.any { it.id in selectedIds && it.category in setOf("IMAGE", "VIDEO") }) indexRequest = selectedIds else startBatchIndex(selectedIds, "both") }) { Text("索引") }
+                    TextButton(onClick = { indexRequest = selectedIds.toSet() }) { Text("索引") }
                     val singleSelectedResource = if (selectedIds.size == 1) {
                         visibleFiles.firstOrNull { it.id == selectedIds.single() }
                     } else null
@@ -2669,7 +2699,7 @@ private fun AssistantScreen(
                 // Keep the last control scrollable above the tablet taskbar and gesture area.
                 val endSpace = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 5).coerceIn(112, 224).dp
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = endSpace)) {
-                    CompactApiChoice("Codex · 电脑", "聊天与资源搜索 · 使用套餐额度", codexSearch, Modifier.fillMaxWidth()) {
+                    CompactApiChoice("Codex · 电脑", "聊天与资源搜索 · $computerStatus", codexSearch, Modifier.fillMaxWidth()) {
                         if (CodexPhotos.paired(context)) selectSearchComputer(true)
                         else { showModelPicker = false; showApiDialog = true }
                     }
@@ -2807,7 +2837,12 @@ private fun AssistantScreen(
                             CompactApiChoice("Codex · 电脑", "聊天与搜索", codexSearch, Modifier.weight(1f)) {
                                 if (CodexPhotos.paired(context)) selectSearchComputer(true) else showComputer = true
                             }
-                            TextButton(onClick = { showComputer = true }) { Text("连接电脑") }
+                            TextButton(onClick = { showComputer = true }) {
+                                val online = computerStatus == "已连接"
+                                Text(if (online) "● 已连接" else "○ $computerStatus · 连接",
+                                    color = if (online) Color(0xFF119D55) else MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         Text("文件索引 · 独立选择", style = MaterialTheme.typography.titleSmall)
                         Row(Modifier.fillMaxWidth()) {
