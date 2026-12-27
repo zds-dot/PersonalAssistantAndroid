@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import com.example.personalassistant.semantic.ImageTextRecognizer
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -17,7 +16,7 @@ internal object PdfOcrExtractor {
     suspend fun extract(context: Context, uri: Uri): String {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: throw IllegalStateException("无法打开 PDF 文件")
-        val recognizer = ImageTextRecognizer(context)
+
         return descriptor.use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 val result = StringBuilder()
@@ -30,7 +29,7 @@ internal object PdfOcrExtractor {
                         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         try {
                             page.render(bitmap, null, Matrix(), PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val text = recognizer.recognizeBitmap(bitmap)
+                            val text = cn.zds.pocketledger.readLocalScreen(bitmap)
                             if (text.isNotBlank()) {
                                 if (result.isNotEmpty()) result.append('\n')
                                 result.append(text)

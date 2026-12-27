@@ -33,7 +33,7 @@ class AudioTranscriptionIndexWorker(context: Context, parameters: WorkerParamete
                 if (isStopped) break
                 setProgress(workDataOf(KEY_PROGRESS to position, KEY_TOTAL to batch.size, KEY_REMAINING to dao.countPendingAudioIndexes()))
                 val ext = asset.displayName.substringAfterLast('.', "").lowercase()
-                val format = when (ext) {
+                val format = if (channelId == CodexPhotos.ID) ext else when (ext) {
                     "mp3", "mpga" -> "mp3"
                     "wav" -> "wav"
                     "m4a", "mp4" -> "m4a"
@@ -56,7 +56,9 @@ class AudioTranscriptionIndexWorker(context: Context, parameters: WorkerParamete
                     out.toByteArray()
                 } ?: error("无法读取音频：${asset.displayName}")
                 val mime = asset.mimeType.ifBlank { "audio/$format" }
-                val transcript = api.transcribeAudioWithChannel(bytes, mime, asset.displayName, format, channelId)
+                val transcript = if (channelId == CodexPhotos.ID) CodexPhotos.transcribe(applicationContext, bytes)
+                    else api.transcribeAudioWithChannel(bytes, mime, asset.displayName, format, channelId)
+                require(transcript.isNotBlank()) { "音频未提取到可识别的语音" }
                 dao.updateTextIndex(asset.id, transcript.take(MAX_TRANSCRIPT_CHARS), System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
             }
 
@@ -66,6 +68,8 @@ class AudioTranscriptionIndexWorker(context: Context, parameters: WorkerParamete
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (inputData.getString(KEY_CHANNEL_ID) == CodexPhotos.ID && e is java.io.IOException &&
+                !e.message.orEmpty().startsWith("Codex")) return@withContext Result.retry()
             Log.e(TAG, "Audio transcription indexing failed: ${e.message}", e)
             Result.failure(workDataOf(KEY_ERROR to (e.message ?: "音频转写失败"), KEY_REMAINING to runCatching { database.assetDao().countPendingAudioIndexes() }.getOrDefault(-1)))
         } finally { database.close() }

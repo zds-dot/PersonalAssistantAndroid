@@ -14,3 +14,16 @@ python tools/codex_photo_bridge.py
 - 在平板搜索后点击 Codex 复核，确认后由电脑复核前十张可用候选图片，并在原列表内排序。
 - 图片与视频抽帧会经电脑发送给 Codex，消耗当前账号额度。电脑需保持唤醒、在线和登录状态。仅连接测试不会上传图库。
 - 电脑任务服务与平板原有 API 渠道独立。服务使用临时目录、只读 Codex 任务及配对校验。调试版的 USB 转发可作为备用连接。
+
+## 渠道与费用
+
+在 API 渠道内配对电脑，并分别选择聊天与搜索模型、文件索引渠道。普通输入只检索本地，手动点击智能搜索才改写检索词。选择 Codex 时图片分类下可确认复核候选原图。电脑端由 Codex CLI 处理聊天、智能搜索和图片或视频帧描述，消耗登录账号额度。文件索引选 Codex 只生成一次画面描述。OCR 可单独在平板运行。支持的文档正文和 PDF 前 12 页本地读取。
+
+电脑端语音转写使用本机 CPU，不经过 Codex CLI。单文件上限 20 MB，保存最多 16000 个字符。需先安装依赖并下载公开模型，服务不自动下载模型或切换到其他渠道。以服务使用的 Python 运行。
+
+```powershell
+$base = "$env:LOCALAPPDATA\PersonalAssistantCodex"
+python -m pip install --target "$base/speech" faster-whisper==1.2.1
+python -m pip install --target "$base/speech-compat" --no-deps av==16.1.0
+python -c "import sys,os;sys.path.insert(0,os.path.join(os.environ['LOCALAPPDATA'],'PersonalAssistantCodex','speech'));from huggingface_hub import snapshot_download;snapshot_download('Systran/faster-whisper-tiny',revision='d90ca5fe260221311c53c58e660288d3deb8d356',local_dir=os.path.join(os.environ['LOCALAPPDATA'],'PersonalAssistantCodex','speech-model'),allow_patterns=['config.json','tokenizer.json','model.bin','vocabulary.txt'])"
+```

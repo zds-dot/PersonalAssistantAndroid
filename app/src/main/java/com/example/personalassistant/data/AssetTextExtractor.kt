@@ -13,7 +13,7 @@ internal object AssetTextExtractor {
     fun extract(resolver: ContentResolver, uri: Uri, displayName: String): String {
         val extension = displayName.substringAfterLast('.', "").lowercase()
         val plainTextExtensions = setOf(
-            "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "rtf",
+            "markdown", "rtf", "jsonl", "htm", "conf", "jsx", "tsx", "kts", "bash", "cmd", "sub", "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "rtf",
             "log", "ini", "conf", "cfg", "yaml", "yml", "toml", "sql", "js", "jsx", "ts", "tsx",
             "css", "java", "kt", "kts", "py", "sh", "bash", "bat", "cmd", "ps1", "properties",
             "srt", "vtt", "ass", "sub", "tex", "org"

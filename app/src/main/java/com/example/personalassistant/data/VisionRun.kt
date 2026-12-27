@@ -25,7 +25,7 @@ internal data class VisionProgress(
         "${n / 100}.${(n % 100).toString().padStart(2, '0')}%"
     }
     val label: String get() = buildString {
-        append(if (cloud) "云端" else "API")
+        append(if (model == "Codex") "Codex" else if (cloud) "云端" else "API")
         if (total > 0) append(" 处理 $processed/$total · $percent")
         append(" · 已识别 $done")
         if (cloud) append(" · 已提交 $sent")

@@ -35,7 +35,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
             if (batch.isEmpty()) break
             batch.forEach { asset ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val text = runCatching { extractSearchableText(asset) }.getOrDefault("")
+                val text = try { extractSearchableText(asset) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { "" }
                 dao.updateTextIndex(asset.id, text, System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
                 indexed++
             }
@@ -49,11 +51,9 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         ids.distinct().chunked(200).forEach { chunk ->
             dao.getMany(chunk).filter { it.source != "media-missing" && it.category in textCategories }.forEach assetLoop@{ asset ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                val text = if (asset.category == AssetCategory.PDF.name) {
-                    if (com.example.personalassistant.inference.CompatibleApiClient(context).activeImageChannel() == null)
-                        return@assetLoop
-                    runCatching { PdfOcrExtractor.extract(context, Uri.parse(asset.uri)) }.getOrDefault("")
-                } else runCatching { extractSearchableText(asset) }.getOrDefault("")
+                val text = try { extractSearchableText(asset) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { "" }
                 dao.updateTextIndex(asset.id, text, System.currentTimeMillis().coerceAtLeast(asset.modifiedAt))
                 if (text.isNotBlank()) indexed++
             }
@@ -61,7 +61,8 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         indexed
     }
     private suspend fun extractSearchableText(asset: Asset): String =
-        AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName)
+        if (asset.category == AssetCategory.PDF.name) PdfOcrExtractor.extract(context, Uri.parse(asset.uri))
+        else AssetTextExtractor.extract(context.contentResolver, Uri.parse(asset.uri), asset.displayName)
     /** Writes edited plain text back to the asset's original TXT file, keeping its charset/BOM, then refreshes metadata. */
     suspend fun saveTextAsset(asset: Asset, text: String): Asset = withContext(Dispatchers.IO) {
         val uri = Uri.parse(asset.uri)
@@ -564,7 +565,7 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     private suspend fun enqueueTrashIndexes() {
         val prefs = context.getSharedPreferences("index_scope", 0)
         val mode = prefs.getString("auto", null) ?: return
-        if (mode != "api" && dao.pendingTrashOcrIds().isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
+        if (mode in setOf("ocr", "both") && dao.pendingTrashOcrIds().isNotEmpty()) ImageOcrWorker.enqueueAllPending(context)
         if (mode != "ocr") VisionRun.wake(context)
     }
 

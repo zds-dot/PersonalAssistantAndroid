@@ -86,7 +86,7 @@ internal object CodexPhotos {
         }
     }
 
-    private fun request(context: Context, task: String, images: List<ByteArray>, query: String = "",
+    private fun request(context: Context, task: String, images: List<ByteArray>, query: String = "", audio: ByteArray? = null,
                         pairing: String? = null, address: String? = null): String {
         val settings = prefs(context)
         val hex = pairing ?: settings.getString("code", null)
@@ -119,10 +119,11 @@ internal object CodexPhotos {
                 throw IOException("Codex 电脑配对失效")
             val challenge = ByteArray(32).also { input.readFully(it) }
             output.write(mac.doFinal("client".toByteArray() + challenge))
-            val payload = JSONObject().put("task", task).put("query", query.take(500))
+            val payload = JSONObject().put("task", task).put("query", query.take(if (task == "ask") 32000 else 500))
+                .apply { if (audio != null) put("audio", Base64.encodeToString(audio, Base64.NO_WRAP)) }
                 .put("images", JSONArray(images.map { Base64.encodeToString(it, Base64.NO_WRAP) }))
                 .toString().toByteArray()
-            if (payload.size > 24000000) throw IOException("本批图片过大，请减少图片数量")
+            if (payload.size > 30000000) throw IOException("本批图片过大，请减少图片数量")
             socket.soTimeout = 315000
             output.writeInt(payload.size)
             output.write(payload)
@@ -157,6 +158,20 @@ internal object CodexPhotos {
             java.net.InetAddress.getByName(host).isSiteLocalAddress) { "请填写局域网 IPv4 地址或留空" }
         check(request(context, "ping", emptyList(), pairing = pin, address = host) == "ok")
         prefs(context).getString("host", "").orEmpty()
+    }
+
+    fun transcribe(context: Context, bytes: ByteArray): String =
+        request(context, "audio", emptyList(), audio = bytes)
+
+    suspend fun ask(
+        context: Context, prompt: String, history: List<Pair<String, String>>,
+        attachments: List<com.example.personalassistant.inference.ApiAttachmentPart>
+    ): String = withContext(Dispatchers.IO) {
+        require(attachments.all { it.kind == "image" }) { "电脑渠道仅接收图片和文本，请先为音频建索引后检索" }
+        require(attachments.size <= 10) { "一次最多传 10 张图" }
+        val transcript = history.takeLast(8).joinToString("\n") { it.first + "：" + it.second.take(1000) }
+        val content = (transcript + "\n" + prompt).takeLast(32000)
+        request(context, "ask", attachments.map { Base64.decode(it.base64Data, Base64.DEFAULT) }, content)
     }
 
     fun caption(context: Context, frames: List<ByteArray>) = request(context, "caption", frames)

@@ -58,7 +58,7 @@ fun categoryFor(mime: String?, name: String): AssetCategory {
     return when {
         m.startsWith("image/") -> AssetCategory.IMAGE
         m.startsWith("video/") -> AssetCategory.VIDEO
-        m.startsWith("audio/") -> AssetCategory.AUDIO
+        m.startsWith("audio/") || ext in setOf("mp3","wav","ogg","opus","m4a","flac","aac","amr","wma","aiff","aif","mpga","mka","caf") -> AssetCategory.AUDIO
         ext == "pdf" || m == "application/pdf" -> AssetCategory.PDF
         ext in setOf("docx", "docm", "odt") || m.contains("wordprocessingml") || m.contains("opendocument.text") -> AssetCategory.WORD
         ext in setOf("xlsx", "xlsm", "ods") || m.contains("spreadsheetml") || m.contains("opendocument.spreadsheet") -> AssetCategory.EXCEL
