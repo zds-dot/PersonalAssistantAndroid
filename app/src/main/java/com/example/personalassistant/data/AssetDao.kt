@@ -12,6 +12,21 @@ data class IndexProgress(val total: Int = 0, val complete: Int = 0, val partial:
 
 @Dao
 interface AssetDao {
+    @Query("""SELECT c.id AS cursorId, c.assetId, c.text FROM asset_chunks c JOIN assets a ON a.id=c.assetId
+        WHERE c.id > :after AND (:category IS NULL OR a.category = :category OR
+        (:category = 'TEXTLIKE' AND a.category IN ('TEXT','WORD','EXCEL','PPT','PDF'))) ORDER BY c.id LIMIT 128""")
+    suspend fun searchChunkPage(after: Long, category: String?): List<SearchChunkRow>
+
+    @Query("""SELECT id, visualDescription, imageDescription AS ocr, searchableText AS body,
+        displayName || char(10) || COALESCE(userLabel,'') || char(10) || note ||
+        char(10) || COALESCE(sourceFolder,'') || char(10) || visionLabels AS metadata
+        FROM assets WHERE id > :after AND (:category IS NULL OR category = :category OR
+        (:category = 'TEXTLIKE' AND category IN ('TEXT','WORD','EXCEL','PPT','PDF'))) ORDER BY id LIMIT 128""")
+    suspend fun searchPage(after: Long, category: String?): List<SearchRecord>
+
+    @Query("SELECT * FROM assets WHERE id IN (:ids)")
+    suspend fun matchedAssets(ids: List<Long>): List<Asset>
+
     @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 1 AND source = 'album-trash' AND uri LIKE 'file:%/.globalTrash/%'")
     suspend fun countSharedGalleryTrash(): Int
     @Query("UPDATE assets SET sourceFolder = :folder WHERE id = :id AND inTrash = 1")

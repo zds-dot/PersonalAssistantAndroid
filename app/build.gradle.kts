@@ -27,6 +27,7 @@ ksp {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":ledger"))
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full:8.1.9")
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

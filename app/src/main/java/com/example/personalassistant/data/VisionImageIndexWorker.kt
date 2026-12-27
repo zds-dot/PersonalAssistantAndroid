@@ -44,15 +44,20 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         try {
             val api = CompatibleApiClient(app)
             val channelId = prefs.getString("channel", null) ?: return@withContext Result.success()
-            val channel = api.channels().firstOrNull { it.id == channelId } ?: error("原索引渠道不可用，请恢复渠道或停止")
+            val isCodex = channelId == CodexPhotos.ID
+            val channel = if (isCodex) CodexPhotos.channel else api.channels().firstOrNull { it.id == channelId } ?: error("原索引渠道不可用，请恢复渠道或停止")
             val dao = database.assetDao()
-            val cloud = prefs.getBoolean("cloud", false)
+            val cloud = !isCodex && prefs.getBoolean("cloud", false)
+            if (isCodex && !CodexPhotos.connected(app)) {
+                save { putString("phase", "等待电脑 Codex 连接 · 自动重试") }
+                return@withContext Result.retry()
+            }
             if (cloud) check(channel.model == prefs.getString("model", "") && channel.baseUrl == prefs.getString("base", "")) { "请恢复原渠道配置" }
             val pending = if (cloud) VisionBatch(api, channel, token) else null
             val known = prefs.getString("ids", null)
             val ids = known?.split(',')?.mapNotNull(String::toLongOrNull) ?: dao.pendingVisionIds()
             if (!prefs.getBoolean("auto", false) && !prefs.getBoolean("prepared", false)) {
-                ids.chunked(MAX_SELECTED_IMAGES).forEach { dao.resetImageVisualIndexes(it) }
+                if (!isCodex) ids.chunked(MAX_SELECTED_IMAGES).forEach { dao.resetImageVisualIndexes(it) }
                 save { putBoolean("prepared", true) }
             }
             val base = prefs.getInt("baseCount", (prefs.getInt("done", 0) + prefs.getInt("failed", 0) - prefs.getInt("offset", 0)).coerceAtLeast(0))
@@ -92,7 +97,9 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 if (VisionRun.chatBusy.value) kotlinx.coroutines.delay(650)
                 val chunk = if (cloud) 5 else 1
                 val next = ids.subList(offset, minOf(offset + chunk, ids.size))
-                val media = dao.getPendingVisualIndexesForIds(next, chunk)
+                val media = if (isCodex && known != null && !prefs.getBoolean("auto", false))
+                    dao.matchedAssets(next).filter { it.category in setOf("IMAGE", "VIDEO") && it.source != "media-missing" }
+                else dao.getPendingVisualIndexesForIds(next, chunk)
                 val packed = mutableListOf<Pair<Asset, List<ByteArray>>>()
                 for (asset in media) {
                     keepGoing()
@@ -118,7 +125,8 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
                 } else if (packed.isNotEmpty()) {
                     val (asset, frames) = packed.single()
                     val answer = try {
-                        if (asset.category == "VIDEO") api.describeVideoFramesWithChannel(frames, channelId)
+                        if (isCodex) CodexPhotos.caption(app, frames)
+                        else if (asset.category == "VIDEO") api.describeVideoFramesWithChannel(frames, channelId)
                         else api.describeImageWithChannel(frames.single(), channelId)
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (e: Exception) {
@@ -173,6 +181,10 @@ class VisionImageIndexWorker(context: Context, parameters: WorkerParameters) : C
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (prefs.getString("channel", "") == CodexPhotos.ID && e.message?.startsWith("Codex") == true) {
+                save { putBoolean("active", false).putBoolean("auto", false).putString("phase", e.message.orEmpty().take(70)) }
+                return@withContext Result.success()
+            }
             if (e.message?.startsWith("云端批处理 HTTP 400") == true && prefs.getInt("sent", 0) == 0) {
                 save {
                     putBoolean("active", false).putBoolean("auto", false)

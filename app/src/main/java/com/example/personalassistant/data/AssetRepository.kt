@@ -150,8 +150,59 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
     }
     suspend fun updateCategory(ids: List<Long>, category: AssetCategory) = dao.updateCategory(ids, category.name)
 
-    suspend fun searchGlobalText(query: String, category: String?): List<Asset> =
-        dao.searchByMetadataTerm(query, category)
+    data class SearchPage(val assets: List<Asset>, val evidence: Map<Long, String>)
+
+    suspend fun searchGlobalText(
+        query: String, category: String?, expansions: List<String> = emptyList(), limit: Int? = null
+    ): SearchPage = withContext(Dispatchers.IO) {
+        val literal = dao.searchByMetadataTerm(query.trim(), category, limit ?: -1)
+        val plan = KnowledgeSearch.parse(query, expansions)
+            ?: return@withContext SearchPage(literal, emptyMap())
+        val scores = mutableMapOf<Long, KnowledgeSearch.Hit>()
+        var total = 0
+        var after = Long.MIN_VALUE
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val rows = dao.searchPage(after, category)
+            if (rows.isEmpty()) break
+            total += rows.size
+            for (row in rows) {
+                plan.match(row.visualDescription, row.ocr, row.metadata, row.body)?.let { scores[row.id] = it }
+            }
+            after = rows.last().id
+        }
+        after = Long.MIN_VALUE
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val chunks = dao.searchChunkPage(after, category)
+            if (chunks.isEmpty()) break
+            for (chunk in chunks) {
+                val hit = plan.match("", "", "", chunk.text) ?: continue
+                if (hit.score > (scores[chunk.assetId]?.score ?: 0)) scores[chunk.assetId] = hit
+            }
+            after = chunks.last().cursorId
+        }
+        val exact = literal.mapTo(hashSetOf()) { it.id }
+        val ids = plan.rank(scores, total).filterNot { it in exact }.take(limit ?: 100)
+        val assets = if (ids.isEmpty()) emptyMap() else dao.matchedAssets(ids).associateBy { it.id }
+        val ordered = literal + ids.mapNotNull(assets::get)
+        SearchPage(ordered, scores.filterKeys { it in assets || it in exact }.mapValues { (_, hit) ->
+            "${hit.source} · ${hit.excerpt}"
+        })
+    }
+
+    suspend fun retrieveResources(query: String, category: String?, expansions: List<String>): SearchPage {
+        val page = searchGlobalText(query, category, expansions, limit = 10)
+        if (page.assets.size >= 10) return page.copy(assets = page.assets.take(10))
+        val assets = page.assets.toMutableList()
+        for (phrase in (listOf(query) + expansions).distinct()) {
+            for (asset in searchByMetadata(phrase, category)) {
+                if (assets.none { it.id == asset.id }) assets.add(asset)
+                if (assets.size == 10) return page.copy(assets = assets)
+            }
+        }
+        return page.copy(assets = assets)
+    }
 
     suspend fun searchByMetadata(query: String, categoryOverride: String? = null, inferCategory: Boolean = true): List<Asset> = withContext(Dispatchers.IO) {
         val cleaned = query.trim().lowercase().filter { it.isLetterOrDigit() || it in "._-" }

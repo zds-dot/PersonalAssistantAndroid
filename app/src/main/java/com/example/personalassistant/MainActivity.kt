@@ -422,6 +422,7 @@ private fun likelyResourceRequest(text: String): Boolean = Regex("找|搜索|搜
 
 private const val TEXT_SEARCH_GROUP = "TEXTLIKE"
 private fun requestedResourceCategory(text: String): String? = when {
+    Regex("图片|照片|相片|截图|那张图|这张图|一张图|视频封面").containsMatchIn(text) -> AssetCategory.IMAGE.name
     Regex("搜视频|视频|录像|短片|影片", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.VIDEO.name
     Regex("搜音频|音频|录音|歌曲|音乐|播客", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.AUDIO.name
     Regex("搜图|图片|照片|相片|图像|截图|那张图|这张图|画面", RegexOption.IGNORE_CASE).containsMatchIn(text) -> AssetCategory.IMAGE.name
@@ -446,20 +447,27 @@ private fun historySearchTerms(text: String): Set<String> {
 }
 
 private fun searchChatHistory(messages: List<ChatMessage>, query: String, limit: Int = 30): List<Int> {
+    val plan = KnowledgeSearch.parse(query)
     val terms = historySearchTerms(query)
     if (terms.isEmpty()) return emptyList()
     return messages.indices.mapNotNull { index ->
         val text = messages[index].text.lowercase()
-        val score = if (text.contains(query.trim(), ignoreCase = true)) terms.size + 1 else terms.count { term -> text.contains(term) }
-        if (score == 0) null else index to (score * 100 + index)
-    }.sortedByDescending { it.second }.take(limit).map { it.first }
+        val score = when {
+            text.contains(query.trim(), ignoreCase = true) -> 10000
+            plan != null -> plan.match("", "", "", text)?.score ?: 0
+            else -> terms.count { term -> text.contains(term) }
+        }
+        if (score == 0) null else index to score
+    }.sortedWith(compareByDescending<Pair<Int, Int>> { it.second }.thenByDescending { it.first }).take(limit).map { it.first }
 }
 
 private fun retrieveChatMemory(messages: List<ChatMessage>, query: String): String {
+    val plan = KnowledgeSearch.parse(query)
     val indices = searchChatHistory(messages, query, 5).sorted()
     return indices.joinToString("\n") { index ->
         val message = messages[index]
-        "${if (message.fromUser) "用户" else "助手"}：${message.text.take(700)}"
+        val text = if (message.text.length > 700) plan?.match("", "", "", message.text)?.excerpt else null
+        "${if (message.fromUser) "用户" else "助手"}：${text ?: message.text.take(700)}"
     }.takeLast(3_000)
 }
 
@@ -614,6 +622,8 @@ private fun AssistantScreen(
     var searchCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AssetCategory?>(null) }
     var searchScopeMenu by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<Asset>>(emptyList()) }
+    var reviewingPhotos by remember { mutableStateOf(false) }
+    var reviewRequest by remember { mutableStateOf<Pair<String, List<Asset>>?>(null) }
     val showTrash = page == "trash"
     var densityLevel by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(2) }
     val compact = densityLevel <= 2
@@ -735,6 +745,7 @@ private fun AssistantScreen(
     val packageDirectory = remember(context) { PackageDirectory(context) }
     var packageSearchResults by remember { mutableStateOf(emptyList<PackageSearchHit>()) }
     var globalIndexSnippets by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    var resourceExcerpts by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     var renameRevision by remember { mutableIntStateOf(0) }
     var previousSearch by remember { mutableStateOf<Pair<String, AssetCategory?>?>(null) }
     LaunchedEffect(page, fileQuery, searchCategory, renameRevision) {
@@ -756,7 +767,8 @@ private fun AssistantScreen(
             val literalSnippets = repository.semanticDao.matchingIndexText(query, searchCategory?.name)
                 .distinctBy { it.assetId }.associate { it.assetId to it.text }
             globalIndexSnippets = literalSnippets
-            searchResults = lexical
+            resourceExcerpts = lexical.evidence
+            searchResults = lexical.assets
         }
     }
     var indexFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("all") }
@@ -850,6 +862,9 @@ private fun AssistantScreen(
         if (showTrash) repository.observeTrashCount() else kotlinx.coroutines.flow.flowOf(0)
     }.collectAsState(initial = 0)
     val indexPrefs = remember { context.getSharedPreferences("index_scope", 0) }
+    var showComputer by remember { mutableStateOf(false) }
+    var useCodexPhotos by remember { mutableStateOf(indexPrefs.getBoolean("codexPhotos", false)) }
+    fun indexChannel() = if (useCodexPhotos) CodexPhotos.channel else apiClient.activeImageChannel()
     var indexMode by remember { mutableStateOf(indexPrefs.getString("last", "both") ?: "both") }
     var indexRequest by remember { mutableStateOf<Set<Long>?>(null) }
     val indexProgress by remember(repository, indexMode) { repository.assetDao.observeIndexProgress(indexMode) }
@@ -1351,30 +1366,19 @@ private fun AssistantScreen(
                             .distinct().take(6).toList()
                     }.getOrDefault(emptyList())
                 } else emptyList()
-                val retrievalQueries = (listOf(message) + searchQueries).distinct()
-                val keywordFound = if (!searchLocal || hasNumber) emptyList() else when {
-                    isResourceQuery -> retrievalQueries.flatMap { repository.searchByMetadata(it, requestedCategory) }.distinctBy { it.id }
-                    previousAssets.isNotEmpty() && Regex("它|那个|这些|这几个|上面|刚才|哪个|里面|文件夹|详细", RegexOption.IGNORE_CASE).containsMatchIn(message) -> previousAssets
+                val lookup = searchLocal && isResourceQuery && !hasNumber
+                val primary = if (lookup) repository.retrieveResources(message, requestedCategory, searchQueries) else null
+                val rankedPrimary = when {
+                    primary != null -> primary.assets
+                    searchLocal && !hasNumber && previousAssets.isNotEmpty() &&
+                        Regex("它|那个|这些|这几个|上面|刚才|哪个|里面|文件夹|详细").containsMatchIn(message) -> previousAssets
                     else -> emptyList()
                 }
-                val rankedPrimary = keywordFound
-                    .sortedByDescending { asset ->
-                        val searchable = "${asset.displayName} ${asset.userLabel.orEmpty()} ${asset.note} ${asset.sourceFolder.orEmpty()} ${asset.visionLabels} ${asset.imageDescription} ${asset.visualDescription} ${asset.searchableText}".lowercase()
-                        val originalTerms = historySearchTerms(message)
-                        val original = originalTerms.count { searchable.contains(it.lowercase()) }
-                        val expanded = searchQueries.maxOfOrNull { phrase ->
-                            val terms = historySearchTerms(phrase)
-                            if (terms.isEmpty()) 0f else terms.count { searchable.contains(it.lowercase()) }.toFloat() / terms.size
-                        } ?: 0f
-                        original * 1.5f + expanded * 2f
-                    }
-                val textSupplements = if (requestedCategory != null && requestedCategory != TEXT_SEARCH_GROUP && isResourceQuery) {
-                    retrievalQueries.flatMap { repository.searchByMetadata(it, TEXT_SEARCH_GROUP) }
-                        .distinctBy { it.id }
-                        .filterNot { asset -> rankedPrimary.any { it.id == asset.id } }
-                        .take(3)
-                } else emptyList()
-                val found: List<Asset> = (rankedPrimary.take(if (textSupplements.isNotEmpty()) 7 else 10) + textSupplements).take(10)
+                val supplement = if (lookup && requestedCategory != null && requestedCategory != TEXT_SEARCH_GROUP)
+                    repository.retrieveResources(message, TEXT_SEARCH_GROUP, searchQueries) else null
+                val textSupplements = supplement?.assets.orEmpty()
+                    .filterNot { asset -> rankedPrimary.any { it.id == asset.id } }.take(3)
+                val found = (rankedPrimary.take(10 - textSupplements.size) + textSupplements).take(10)
                 if (readKind != null) {
                     val ordinal = resourceOrdinal(message)
                     val named = activeAssets.filter { asset ->
@@ -1419,9 +1423,10 @@ private fun AssistantScreen(
                     return@launch
                 }
                 val evidence = found.mapIndexed { index, asset ->
-                    val snippet = assetEvidenceSnippet(asset, message)
+                    val snippet = primary?.evidence?.get(asset.id) ?: supplement?.evidence?.get(asset.id)
+                        ?: assetEvidenceSnippet(asset, message)
                     val lane = if (textSupplements.any { it.id == asset.id }) "补充文本" else "主结果"
-                    "${index + 1}. $lane；位置：${if (asset.inTrash) "回收站（未恢复）" else "资源库"}；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；关键词匹配；命中片段：${snippet.ifBlank { "无" }}"
+                    "${index + 1}. $lane；位置：${if (asset.inTrash) "回收站（未恢复）" else "资源库"}；文件名：${asset.userLabel ?: asset.displayName}；类型：${categoryLabel(asset.category)}；来源文件夹：${asset.sourceFolder ?: "未知"}；备注：${asset.note.ifBlank { "无" }}；命中片段：${snippet.ifBlank { "无" }}"
                 }.joinToString("\n")
                 val history = previousConversation.filter { it.text.isNotBlank() &&
                     (it.fromUser || (!it.text.startsWith("正在请求 ") && !it.text.contains(" API 请求失败：") && !it.text.startsWith("已停止本轮请求")))
@@ -1539,7 +1544,7 @@ private fun AssistantScreen(
         val audioFiles = chosen.filter { it.category == AssetCategory.AUDIO.name }
         val textDocs = chosen.filter { it.category in setOf(AssetCategory.TEXT.name, AssetCategory.WORD.name, AssetCategory.EXCEL.name, AssetCategory.PPT.name, AssetCategory.PDF.name) }
         val unsupported = chosen.filter { it.category == AssetCategory.OTHER.name }
-        val imageChannelForBatch = apiClient.activeImageChannel()?.takeIf { mode != "ocr" }
+        val imageChannelForBatch = indexChannel()?.takeIf { mode != "ocr" }
         batchIndexTracksOcr = mode != "api"
         val audioChannelForBatch = apiClient.activeAudioChannel()
         batchIndexIds = chosen.map { it.id }
@@ -1592,7 +1597,7 @@ private fun AssistantScreen(
     }
     fun startAllContentIndex() {
         indexPrefs.edit().putString("auto", indexMode).apply()
-        val imageChannel = apiClient.activeImageChannel()
+        val imageChannel = indexChannel()
         val audioChannel = apiClient.activeAudioChannel()
         showIndexProgress = true
         allIndexPaused = false
@@ -1628,27 +1633,50 @@ private fun AssistantScreen(
         textIndexActive = false
     }
     val indexNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    indexRequest?.let { ids ->
-        val supportsBatch = apiClient.activeImageChannel()?.supportsVisionBatch() == true
+    if (showComputer) {
+        ComputerLinkDialog(context, visionJob, onClose = { showComputer = false },
+            onStart = {
+                showComputer = false
+                useCodexPhotos = true
+                indexPrefs.edit().putBoolean("codexPhotos", true).apply()
+                indexRequest = emptySet()
+            },
+            onStop = { VisionImageIndexWorker.cancel(context) })
+    }
+    if (!showComputer) indexRequest?.let { ids ->
+        val supportsBatch = !useCodexPhotos && apiClient.activeImageChannel()?.supportsVisionBatch() == true
+        val provider = if (useCodexPhotos) "Codex" else "API"
         var useCloud by remember(ids) { mutableStateOf(supportsBatch && visionJob.cloud && !visionJob.phase.contains("HTTP 400")) }
         AlertDialog(onDismissRequest = { indexRequest = null },
             title = { Text(if (ids.isEmpty()) "全部索引" else "为选中的 ${ids.size} 项选择索引方式") },
             text = { Column {
                 Text(if (ids.isEmpty()) "含回收站可读资源，仅补建缺失或过期的索引。" else "仅重建选中的索引，保留另一种结果。")
-                if (supportsBatch) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("画面索引", modifier = Modifier.weight(1f))
+                    listOf(false to "原 API", true to "Codex").forEach { (pc, name) ->
+                        TextButton(enabled = !visionJob.active && !visionJob.auto, onClick = {
+                            useCodexPhotos = pc
+                            indexPrefs.edit().putBoolean("codexPhotos", pc).apply()
+                        }) { Text(if (pc == useCodexPhotos) "✓ $name" else name) }
+                    }
+                }
+                if (useCodexPhotos) Text("同一 Wi-Fi 下电脑需在线，首次使用请在资源库点「连接电脑」。选中图片或视频帧将经电脑发送到 Codex，消耗套餐额度。全部索引含回收站并会持续处理新增文件。", style = MaterialTheme.typography.bodySmall)
+                else if (supportsBatch) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(useCloud, { useCloud = it })
                         Text("使用云端批处理 · 提交后可离线")
                     }
                     if (useCloud) Text("图片或视频抽帧将分批上传至所选模型的官方批处理服务，含可读回收站文件。可能产生 API 费用。离线期间云端继续处理已提交批次，联网后回写。", style = MaterialTheme.typography.bodySmall)
                 } else Text("当前渠道使用设备后台队列。云端批处理需原厂 Gemini 或 OpenAI 视觉渠道。", style = MaterialTheme.typography.bodySmall)
-                listOf("ocr" to "仅 OCR · 本机提取图片和视频帧文字", "api" to "仅 API · 图片和视频画面描述", "both" to "双重索引 · OCR 和 API").forEach { (mode, label) ->
+                listOf("ocr" to "仅 OCR · 本机提取图片和视频帧文字", "api" to "仅 $provider · 图片和视频画面描述", "both" to "双重索引 · OCR 和 $provider").forEach { (mode, label) ->
                     TextButton(onClick = {
                         indexRequest = null
-                        if (mode != "ocr" && apiClient.activeImageChannel() == null) {
+                        if (mode != "ocr" && useCodexPhotos && !CodexPhotos.paired(context)) {
+                            showComputer = true
+                        } else if (mode != "ocr" && indexChannel() == null) {
                             scope.launch { snackbarHostState.showSnackbar("请先选择支持图片的 API 模型") }
                         } else {
-                            if (visionJob.active || visionJob.auto) {
+                            if (mode != "ocr" && (visionJob.active || visionJob.auto)) {
                                 scope.launch { snackbarHostState.showSnackbar("画面索引已开启，请先手动停止再切换任务") }
                                 return@TextButton
                             }
@@ -1665,7 +1693,7 @@ private fun AssistantScreen(
                         }
                     }) { Text(label) }
                 }
-                Text("API 会将图片或视频关键帧发给当前模型。双重模式同时处理文档及支持的音频。", style = MaterialTheme.typography.bodySmall)
+                if (!useCodexPhotos) Text("API 会将图片或视频关键帧发给当前模型。双重模式同时处理文档及支持的音频。", style = MaterialTheme.typography.bodySmall)
             } }, confirmButton = { TextButton(onClick = { indexRequest = null }) { Text("取消") } })
     }
     androidx.activity.compose.BackHandler(enabled = pageBackStack.isNotEmpty() || page != "chat" || selectedIds.isNotEmpty()) {
@@ -2111,12 +2139,42 @@ private fun AssistantScreen(
                 }
             }
             } else if (page == "search") {
+                reviewRequest?.let { (question, candidates) ->
+                    val photos = candidates.filter { it.category == "IMAGE" }.take(10)
+                    AlertDialog(
+                        onDismissRequest = { reviewRequest = null },
+                        title = { Text("Codex 看图复核") },
+                        text = { Text("将搜索词和前 ${photos.size} 张候选图片（含回收站 ${photos.count { it.inTrash }} 张）经电脑发给 Codex 排序，消耗套餐额度。") },
+                        dismissButton = { TextButton(onClick = { reviewRequest = null }) { Text("取消") } },
+                        confirmButton = { TextButton(onClick = {
+                            reviewRequest = null
+                            reviewingPhotos = true
+                            scope.launch {
+                                try {
+                                    val ranked = CodexPhotos.review(context, question, candidates)
+                                    if (fileQuery == question && searchResults === candidates && page == "search") {
+                                        searchResults = ranked
+                                        snackbarHostState.showSnackbar("Codex 复核完成 · 已按相关性排序")
+                                    }
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) {
+                                    snackbarHostState.showSnackbar(e.message ?: "请检查电脑端 Codex 连接")
+                                } finally { reviewingPhotos = false }
+                            }
+                        }) { Text("开始复核") } }
+                    )
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = fileQuery, onValueChange = { fileQuery = it },
                         modifier = Modifier.weight(1f).background(if (isWarmVisualTheme()) Color(0xFFFFFFFF) else Color.Transparent, RoundedCornerShape(12.dp)), singleLine = true,
                         label = { Text("搜索聊天记录、资源库和回收站") }
                     )
+                    if (reviewingPhotos || searchResults.any { it.category == "IMAGE" }) {
+                        TextButton(enabled = !reviewingPhotos && fileQuery.isNotBlank(), onClick = {
+                            reviewRequest = fileQuery to searchResults
+                        }) { Text(if (reviewingPhotos) "复核中…" else "Codex 复核") }
+                    }
                     Box {
                         TextButton(onClick = { searchScopeMenu = true }, modifier = Modifier.border(1.dp, searchCategory?.let { sectionColor(it.label()) } ?: MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))) {
                             Text(searchCategory?.label() ?: "资源类型", maxLines = 1,
@@ -2133,16 +2191,19 @@ private fun AssistantScreen(
                         }
                     }
                 }
+                val memoryPlan = remember(fileQuery) { KnowledgeSearch.parse(fileQuery) }
                 fun chatMatches(source: List<ChatSession>) =
                     source.flatMap { session ->
                         val messages = session.messages
                         messages.flatMapIndexed { index, message ->
-                            literalSearchExcerpts(message.text, fileQuery).map { Triple(session, index, it) to message.fromUser }
+                            literalSearchExcerpts(message.text, fileQuery).ifEmpty {
+                                memoryPlan?.match("", "", "", message.text)?.let { listOf(it.excerpt) }.orEmpty()
+                            }.map { Triple(session, index, it) to message.fromUser }
                         }
                     }
                 val historyHits = remember(sessions, activeSessionId, chatMessages, fileQuery) { chatMatches(snapshotActiveSession()) }
                 val deletedHits = remember(chatTrash, fileQuery) { chatMatches(chatTrash) }
-                val assetHits = remember(searchResults, globalIndexSnippets, fileQuery) {
+                val assetHits = remember(searchResults, globalIndexSnippets, resourceExcerpts, fileQuery) {
                     searchResults.flatMap { asset ->
                         val fields = listOf(
                             "名称" to asset.displayName,
@@ -2160,6 +2221,8 @@ private fun AssistantScreen(
                         hits.ifEmpty {
                             literalSearchExcerpts(globalIndexSnippets[asset.id].orEmpty(), fileQuery)
                                 .map { Triple(asset, "索引片段", it) }
+                        }.ifEmpty {
+                            resourceExcerpts[asset.id]?.let { listOf(Triple(asset, "相关线索", it)) }.orEmpty()
                         }
                     }
                 }
@@ -2283,6 +2346,9 @@ private fun AssistantScreen(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { pickDocument() }) { Icon(Icons.Default.AttachFile, "导入文件") }
                     Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { showComputer = true }) {
+                        Text(if (visionJob.model == "Codex" && visionJob.active) "Codex · ${visionJob.processed}/${visionJob.total}" else "连接电脑")
+                    }
                     TextButton(onClick = { indexRequest = emptySet() }, enabled = !scanning) {
                         Text("全部索引")
                     }
@@ -2309,7 +2375,7 @@ private fun AssistantScreen(
                     Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = cyberGlassColors(), border = cyberNeonBorder(), elevation = cyberGlassElevation()) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(when (indexMode) { "ocr" -> "本机 OCR 进度"; "api" -> "API 画面识别进度"; else -> "双重索引进度" }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                Text(when (indexMode) { "ocr" -> "本机 OCR 进度"; "api" -> if (useCodexPhotos) "Codex 画面识别进度" else "API 画面识别进度"; else -> "双重索引进度" }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                                 TextButton(onClick = {
                                     if (allIndexActive) pauseAllContentIndex() else indexRequest = emptySet()
                                 }) { Text(if (allIndexActive) "停止" else "启动索引") }
@@ -2576,6 +2642,7 @@ private fun AssistantScreen(
                 // Keep the last control scrollable above the tablet taskbar and gesture area.
                 val endSpace = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp / 5).coerceIn(112, 224).dp
                 Column(Modifier.weight(1f).fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(bottom = endSpace)) {
+                    TextButton(onClick = { showComputer = true; showModelPicker = false }) { Text("Codex · 连接电脑") }
                     if (configuredChannels.isEmpty()) {
                         Text("请先在「管理渠道」里添加 API。", style = MaterialTheme.typography.bodyMedium)
                     } else {

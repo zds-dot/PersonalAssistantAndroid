@@ -62,7 +62,7 @@ internal object VisionRun {
         val token = java.util.UUID.randomUUID().toString()
         val prefs = prefs(context)
         // Retain remote receipts if the user has just switched to a different job.
-        val saved = CompatibleApiClient(context).channels().firstOrNull { it.id == channel } ?: return
+        val saved = if (channel == CodexPhotos.ID) CodexPhotos.channel else CompatibleApiClient(context).channels().firstOrNull { it.id == channel } ?: return
         retireBatches(context)
         prefs.edit().clear().putString(TOKEN, token).putString("channel", channel)
             .putString("model", saved.model).putString("base", saved.baseUrl)
