@@ -12,6 +12,21 @@ data class IndexProgress(val total: Int = 0, val complete: Int = 0, val partial:
 
 @Dao
 interface AssetDao {
+    @Query("SELECT COUNT(*) FROM assets WHERE inTrash = 0 AND (sourceFolder = :path OR instr(sourceFolder, :path || '/') = 1)")
+    suspend fun activeAlbumCount(path: String): Int
+
+    @Query("""
+        UPDATE assets SET
+          uri = CASE
+            WHEN instr(uri, :oldFile) = 1 THEN :newFile || substr(uri,length(:oldFile)+1)
+            WHEN instr(uri, :oldShared) = 1 THEN :newShared || substr(uri,length(:oldShared)+1)
+            ELSE uri END,
+          sourceFolder = :dest || substr(sourceFolder,length(:src)+1)
+        WHERE inTrash = 0 AND (sourceFolder = :src OR instr(sourceFolder, :src || '/') = 1)
+    """)
+    suspend fun renameAlbumPaths(src: String, dest: String, oldFile: String, newFile: String,
+                                oldShared: String, newShared: String)
+
     @Query("""SELECT c.id AS cursorId, c.assetId, c.text FROM asset_chunks c JOIN assets a ON a.id=c.assetId
         WHERE c.id > :after AND (:category IS NULL OR a.category = :category OR
         (:category = 'TEXTLIKE' AND a.category IN ('TEXT','WORD','EXCEL','PPT','PDF'))) ORDER BY c.id LIMIT 128""")

@@ -52,21 +52,21 @@ internal fun SelectionMark(modifier: Modifier) {
 }
 
 @Composable
-internal fun AlbumNameDialog(moving: Boolean, onClose: () -> Unit, onCreate: suspend (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+internal fun AlbumNameDialog(moving: Boolean, onClose: () -> Unit, original: String? = null, onCreate: suspend (String) -> Unit) {
+    var name by remember(original) { mutableStateOf(original?.substringAfterLast('/').orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = { if (!saving) onClose() },
-        title = { Text("新建相册") },
+        title = { Text(if (original == null) "新建相册" else "重命名相册") },
         text = {
             OutlinedTextField(name, { name = it; error = null }, label = { Text("相册名称") },
                 enabled = !saving, singleLine = true, isError = error != null,
-                supportingText = { Text(error ?: "保存位置  Pictures/") })
+                supportingText = { Text(error ?: (original?.let { "当前位置  $it" } ?: "保存位置  Pictures/")) })
         },
         confirmButton = {
-            TextButton(enabled = !saving && name.isNotBlank(), onClick = {
+            TextButton(enabled = !saving && name.isNotBlank() && name.trim() != original?.substringAfterLast('/'), onClick = {
                 saving = true
                 scope.launch {
                     try { onCreate(name.trim()) }
@@ -74,7 +74,7 @@ internal fun AlbumNameDialog(moving: Boolean, onClose: () -> Unit, onCreate: sus
                     catch (e: Exception) { error = e.message ?: "创建失败，请检查存储权限" }
                     finally { saving = false }
                 }
-            }) { Text(if (moving) "新建并移入" else "新建") }
+            }) { Text(if (original != null) "保存" else if (moving) "新建并移入" else "新建") }
         },
         dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("取消") } }
     )

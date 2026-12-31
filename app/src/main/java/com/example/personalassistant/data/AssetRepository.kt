@@ -282,6 +282,46 @@ class AssetRepository(private val context: Context, private val dao: AssetDao, v
         path
     }
 
+    suspend fun renameAlbum(path: String, requested: String): String = withContext(Dispatchers.IO) {
+        val name = requested.trim()
+        require(name.isNotEmpty() && !name.startsWith('.') && !name.endsWith('.') &&
+            name.toByteArray().size <= 240 && !unsafeName.containsMatchIn(name)) { "请输入有效的相册名称" }
+        val src = path.trimEnd('/')
+        require(src.contains('/') && src.split('/').none { it.isBlank() || it.startsWith('.') } &&
+            !src.startsWith("Android/", true) && !src.contains('\\')) { "系统目录或受保护目录不能改名" }
+        val dest = src.substringBeforeLast('/') + "/" + name
+        if (dest == src) return@withContext src
+        val saved = albums.getStringSet("paths", emptySet()).orEmpty().toSet()
+        val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+        val old = java.io.File(root, src)
+        val target = java.io.File(root, dest)
+        val allowed = Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()
+        val virtual = !allowed && src in saved && dao.activeAlbumCount(src) == 0
+        check(allowed || virtual) { "请先在系统设置中为本应用开启所有文件访问权限" }
+        require(saved.none { it.equals(dest, true) } && !target.exists() && dao.activeAlbumCount(dest) == 0) {
+            "同一目录已有同名文件或相册"
+        }
+        val updated = saved.mapTo(mutableSetOf()) {
+            if (it == src || it.startsWith("$src/")) dest + it.removePrefix(src) else it
+        }
+        if (!virtual) {
+            require(old.canonicalFile == old.absoluteFile && target.canonicalFile == target.absoluteFile &&
+                old.isDirectory && old.parentFile == target.parentFile) { "相册路径无效，请重新扫描" }
+            check(old.renameTo(target)) { "系统未允许修改此文件夹，请检查文件权限" }
+        }
+        try {
+            check(albums.edit().putStringSet("paths", updated).commit()) { "相册信息保存失败" }
+            dao.renameAlbumPaths(src, dest, Uri.fromFile(old).toString() + "/", Uri.fromFile(target).toString() + "/",
+                "content://"+context.packageName+".sharedfiles/shared/"+Uri.encode(src, "/")+"/",
+                "content://"+context.packageName+".sharedfiles/shared/"+Uri.encode(dest, "/")+"/")
+        } catch (e: Exception) {
+            if (!virtual && !target.renameTo(old)) error("目录已改名，索引更新失败，请重新扫描")
+            albums.edit().putStringSet("paths", saved).commit()
+            throw e
+        }
+        dest
+    }
+
     private val unsafeName = Regex("""[\\/:*?"<>|\p{Cc}]""")
 
     suspend fun renameAsset(asset: Asset, requestedName: String, consentGranted: Boolean = false) = withContext(Dispatchers.IO) {

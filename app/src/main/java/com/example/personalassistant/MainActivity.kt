@@ -634,6 +634,7 @@ private fun AssistantScreen(
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var albumSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var renameAlbumPath by remember { mutableStateOf<String?>(null) }
     var creatingAlbum by remember { mutableStateOf(false) }
     var newAlbums by remember { mutableStateOf<Set<String>>(emptySet()) }
     val inPictures = selected == AssetCategory.IMAGE && page in setOf("browse", "folder")
@@ -2119,6 +2120,9 @@ private fun AssistantScreen(
                     if (page != "library" && page != "search") Text(if (page == "browse") "${albumRows.size} 个文件夹 · ${visibleFiles.size} 项" else if (showTrash) "${trashCount + chatTrash.size} 项" else "${visibleFiles.size} 项", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (inPictures && page == "folder" && openedFolder != null) {
+                    TextButton(enabled = !scanning, onClick = { renameAlbumPath = openedFolder }) { Text("重命名") }
+                }
                 if (inPictures) TextButton(onClick = { creatingAlbum = true }) { Text("＋ 新建相册") }
             }
             if (showTrash) {
@@ -2514,6 +2518,12 @@ private fun AssistantScreen(
                 if (albumRows.isEmpty()) Text("还没有相册，点右上角新建", modifier = Modifier.align(Alignment.CenterHorizontally))
                 if (albumSelection.isNotEmpty()) {
                     SelectionBar(albumSelection.size, { albumSelection = albumKeys.toSet() }, { albumSelection = emptySet() }) {
+                        if (inPictures && albumSelection.size == 1) {
+                            TextButton(enabled = !scanning, onClick = {
+                                renameAlbumPath = albumRows.singleOrNull { it.first == albumSelection.singleOrNull() }?.first
+                                if (renameAlbumPath == null) status = "这个相册没有本地路径"
+                            }) { Text("重命名") }
+                        }
                         TextButton(enabled = chosenFiles.isNotEmpty(), onClick = { chooseMove = true }) {
                             Text("移动 ${chosenFiles.size} 项")
                         }
@@ -3147,6 +3157,20 @@ private fun AssistantScreen(
                     }
                 }
             }
+        }
+    }
+    renameAlbumPath?.let { old ->
+        AlbumNameDialog(moving = false, original = old, onClose = { renameAlbumPath = null }) { name ->
+            val updated = repository.renameAlbum(old, name)
+            if (openedFolder == old) openedFolder = updated
+            newAlbums = repository.emptyAlbumPaths()
+            pendingUndoMoves = pendingUndoMoves.map { (item, origin) ->
+                item to (if (origin == old || origin.startsWith("$old/")) updated + origin.removePrefix(old) else origin)
+            }
+            albumSelection = emptySet()
+            renameAlbumPath = null
+            renameRevision++
+            status = "已重命名为 $name"
         }
     }
     if (creatingAlbum) AlbumNameDialog(moving = chooseMove, onClose = { creatingAlbum = false }) { name ->
